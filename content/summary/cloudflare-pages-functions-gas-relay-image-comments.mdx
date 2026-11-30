@@ -50,6 +50,24 @@ Vercelの無料のHobbyプランは、2026年11月時点の公式のガイドラ
 
 サーバーでは、図形の種類、数、座標の範囲、「そのページの画像か」を検査します。
 
+## 独自ドメインを外部のDNSでつなぐなら、従来の形のPagesに作る
+
+wrangler 4.169では、`wrangler pages project create`で作ったプロジェクトが、**Workers（静的アセット）として作られました**（URLは`*.workers.dev`）。Workersに独自ドメインを付けるには、**ドメインのDNS全体をCloudflareで管理していること**が条件です。DNSをWixなど他のサービスに置いたまま、CNAMEでつなぐことはできません。
+
+従来の形のPagesなら、サブドメインは外部のDNSにCNAME（サブドメイン → `<プロジェクト>.pages.dev`）を1行足すだけでつながります。
+
+~~~bash
+# 最初の1回だけ作る
+npx wrangler pages project create my-project --production-branch main --force
+
+# 以後のデプロイ（--force は付けない）
+npx wrangler pages deploy public --project-name my-project --branch main --commit-dirty=true
+~~~
+
+設定ファイル（`wrangler.jsonc`）は、`pages_build_output_dir`を使う形に直します。
+
+手順の順番にも注意します。Cloudflareの画面でプロジェクトにカスタムドメインを追加し、次に外部のDNSにCNAMEを足し、有効になるのを待ちます。先にCNAMEだけを足しても、つながりません。
+
 ## 試し方
 
 1. 偽のGAS（Node.jsの`vm`で本物の`.gs`を読み込む）をHTTPで立てる

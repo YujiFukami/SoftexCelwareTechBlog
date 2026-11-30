@@ -24,6 +24,26 @@ export type LinkedTermTextSegment = {
 
 export const terms: TermEntry[] = [
   {
+    slug: "openstreetmap",
+    title: "OpenStreetMap",
+    category: "地図データ",
+    aliases: ["OSM", "Overpass API"],
+    summary: "だれでも編集できる、自由に使える世界の地図データです。",
+    description: ["Overpass APIを使うと、条件に合う地物（島や道路など）の形を取り出せます。", "データを配るときは、ODbLの条件に沿って出典を表示し、同じライセンスで公開します。"],
+    useCases: ["地図アプリ", "地理データの分析", "地図を使ったゲーム"],
+    references: [{ title: "OpenStreetMap", url: "https://www.openstreetmap.org/copyright" }],
+  },
+  {
+    slug: "mapshaper",
+    title: "mapshaper",
+    category: "地図データ",
+    summary: "地図の形のデータを簡略化したり、形式を変換したりするツールです。",
+    description: ["点を間引いて、地図のファイルを小さくできます。", "GeoJSONやTopoJSON、Shapefileなどの形式を相互に変換できます。"],
+    useCases: ["Web地図のデータの軽量化", "行政区域データの加工"],
+    related: ["openstreetmap"],
+    references: [{ title: "mapshaper", url: "https://github.com/mbloch/mapshaper" }],
+  },
+  {
     slug: "ime",
     title: "IME",
     category: "Windows",
