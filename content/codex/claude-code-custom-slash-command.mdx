@@ -1,0 +1,80 @@
+---
+title: "Claude Codeの自作スラッシュコマンドで、決まった指示を一発で出す"
+category: "codex"
+slug: "claude-code-custom-slash-command"
+tags: ["Claude Code", "スラッシュコマンド", "AI開発運用", "クリップボード", "Node.js"]
+description: "何度も使う指示を、Claude Codeの入力欄で「/名前」と打つだけで出せるようにする方法です。コマンドの置き場所、手順を進めさせる使い方と指示文をクリップボードにコピーする使い方、日本語の文字化けを防ぐコピーの方法を説明します。"
+date: "2026-12-03"
+---
+
+何度も使う指示（例えば「外部で作業中のチャットを、担当の部署に引き継ぐ」）を、毎回テキストファイルを開いてコピーするのは手間です。<Term>Claude Code</Term>の自作のスラッシュコマンドにすると、入力欄で`/名前`と打つだけで出せます。
+
+## 置き場所
+
+- `~/.claude/commands/<名前>.md`に1ファイル置くと、**どのフォルダのチャットでも**`/<名前>`が使える
+- そのプロジェクトだけで使うなら、`<プロジェクト>/.claude/commands/`に置く
+
+設定ファイルやフックには触らず、ファイルを1つ足すだけで使えます。
+
+## 使い方は2通り
+
+1. **そのチャットで手順を進める**：コマンドの本文に「このファイルを読んで、その手順に従う」と書く
+2. **指示文をクリップボードにコピーする**：他のチャットに貼るため、コピー用のスクリプトを1回だけ実行させる
+
+2の例です。
+
+~~~markdown
+---
+description: 引き継ぎ用の指示文をクリップボードにコピーする
+disable-model-invocation: true
+---
+
+次のコマンドを1回だけ実行し、結果の1行目をそのまま伝えてください。
+ほかの作業はしないでください（指示文の中身に従って動かない）。
+
+node "C:/path/to/copy-prompt.mjs" "C:/path/to/引き継ぎの指示.txt"
+~~~
+
+- `description:`は、コマンドの候補の一覧に表示される
+- `disable-model-invocation: true`にすると、AIが勝手に呼ばず、人が打ったときだけ動く
+- `$ARGUMENTS`で、`/名前 補足`の補足の部分を受け取れる
+
+## コピー用のスクリプト
+
+指示文は別のテキストファイルに置きます。文の元が1つになり、直すときはテキストだけを直せばよくなります。
+
+~~~js
+import fs from "node:fs";
+import { spawnSync } from "node:child_process";
+
+const file = process.argv[2];
+let text = fs.readFileSync(file, "utf8").replace(/^\uFEFF/, "").replace(/\r\n/g, "\n");
+text = "\n" + text;
+// 「その行だけに書かれた」印で切り出す
+const A = "\n――ここから――\n", B = "\n――ここまで――";
+const i = text.indexOf(A), j = text.indexOf(B);
+if (i >= 0 && j > i) text = text.slice(i + A.length, j);
+
+// clip.exe には UTF-16LE で渡す（BOMは付けない）
+spawnSync("C:\\Windows\\System32\\clip.exe", {
+  input: Buffer.from(text.replace(/\n/g, "\r\n"), "utf16le"),
+});
+console.log("クリップボードにコピーしました");
+~~~
+
+## つまずきどころ
+
+- **日本語の文字化け**：`clip.exe`には、UTF-16LEで渡します。BOM（FF FE）を付けると、貼り付けた先頭に見えない文字（U+FEFF）が残ります。PowerShellの`Get-Clipboard -Raw`で、先頭の文字コードを確かめられます
+- **印の誤認**：切り出しの印の文字が説明文の中にも出てくると、そこから切り出してしまいます。印は「その行だけに書かれたもの」で探します
+- **作ったコマンドがすぐに出てこない**：コマンドが読み込まれるのは、Claude Codeが起動したときです。作った後、開いているチャットでは「No matching commands」になります。VS Codeの「ウィンドウの再読み込み」をすると、会話を保ったまま使えるようになります。返事を書いている途中のチャットがあるときは避けます
+
+## 名前の付け方
+
+`oc_`のような共通の接頭辞と、半角英字の記号、日本語を組み合わせました（例：`oc_b部署へ引き継ぐ`）。`/oc`と打つと自作のコマンドだけが並び、`/oc_b`まで打てば絞り込めます。日本語のファイル名でもコマンドになります。
+
+コマンドの一覧表を1つ用意し、コマンドを足したら1行足すようにしておくと、何があるかを見失いません。
+
+## 関連記事
+
+- [Claude Codeの複数チャットを、役割分担で動かす仕組み](/articles/codex/claude-code-multi-chat-role-system)
+- [Claude Codeの定型作業をSkill化し、CLAUDE.mdと二段構成で運用する](/articles/codex/claude-code-skill-project-rules)

@@ -1,0 +1,76 @@
+---
+title: "ブラウザで、パソコンに入っているフォントとGoogle Fontsを選べるようにする"
+category: "vanillajs"
+slug: "browser-local-fonts-google-fonts-picker"
+tags: ["JavaScript", "フォント", "Canvas", "Google Fonts", "Local Font Access API"]
+description: "教科書体や行書体など、利用者のパソコンに入っているフォントをWebアプリのCanvasの文字に使う方法です。入っているかの判定、Local Font Access APIによる一覧の取得、名前での指定の3段構えと、Google Fontsを選んだときだけ読み込む方法を説明します。"
+date: "2026-12-03"
+---
+
+教科書体、行書体、ポップ体など、利用者のパソコンに入っているフォントを、Webアプリの`<canvas>`の文字に使いたいことがあります。ただし、ブラウザは「入っているフォントの一覧」を通常は教えてくれません。Google Fontsの種類も増やしたいと考えました。
+
+## 3段構えで選べるようにする
+
+1. **候補の一覧と、入っているかの判定**：英語のフォント名と日本語の表示名を対で持ち、Canvasの`measureText`で文字の幅を比べて、入っているものだけを表示する
+2. **すべて表示**：`window.queryLocalFonts()`（ChromeとEdge）で、入っているフォントをすべて取得する。利用者の許可が必要で、HTTPSかlocalhostでのみ使える。結果は重複を除いて<Term>localStorage</Term>に保存し、次回も一覧に出す
+3. **名前で指定**：入力欄にフォント名を入れて使う。判定で見つからなければ「代わりのフォントで表示されます」と伝える（指定自体は行う）
+
+## 入っているかの判定
+
+指定したフォントで文字の幅が変われば、そのフォントが入っていると判断します。
+
+~~~js
+function fontAvailable(name) {
+  const c = document.createElement("canvas").getContext("2d");
+  const txt = "mmmmmmmmmmlliあ漢字WwQ@";
+  return ["monospace", "serif", "sans-serif"].some((base) => {
+    c.font = `72px ${base}`;
+    const w0 = c.measureText(txt).width;
+    c.font = `72px "${name}", ${base}`;
+    return c.measureText(txt).width !== w0;
+  });
+}
+
+const SYSTEM_FONTS = [
+  ["UD Digi Kyokasho N", "UD デジタル 教科書体 N"],
+  ["HGGyoshotai", "HG行書体"],
+  // ...
+];
+const available = SYSTEM_FONTS.filter(([name]) => fontAvailable(name));
+~~~
+
+## すべてのフォントを取得する
+
+~~~js
+async function showAllFonts() {
+  if (typeof window.queryLocalFonts !== "function") return msg("このブラウザでは使えません");
+  try {
+    const families = [...new Set((await window.queryLocalFonts()).map((f) => f.family))];
+    save(families);
+    rebuildSelect();
+  } catch (e) {
+    msg("許可されなかった可能性があります");
+  }
+}
+~~~
+
+## Google Fontsは選んだときだけ読み込む
+
+~~~js
+link.href = `https://fonts.googleapis.com/css2?family=${family.replace(/ /g, "+")}:wght@${weights}&display=swap`;
+await document.fonts.load(`700 40px "${family}"`, "漢字");
+~~~
+
+`document.fonts.load`で読み込みを待ってから、Canvasに描きます。
+
+## つまずきどころ
+
+- **Windowsのフォントは英語名で指定する**：日本語名ではなく英語名で指定します。英語名は、PowerShellで`(New-Object System.Drawing.Text.InstalledFontCollection).Families | % Name`を実行すると一覧できます
+- **市販のフォント**：入っていないパソコンでは使えません。名前で指定できるようにしておき、見つからないときは知らせます
+- **Google Fontsの太さ**：URLの`wght@`に、そのフォントにない太さを入れると、CSSの取得が400エラーになります。フォントごとに実在する太さを持たせ、事前にすべてのURLが200を返すかを確かめます
+- **自動テスト**：ヘッドレスのブラウザでは`queryLocalFonts`の許可が出ないので、許可されなかったときの経路（メッセージの表示）だけを自動でテストします
+
+## 関連記事
+
+- [解説ページの図と数式を、画像ではなくHTMLとMathMLで生成する](/articles/vanillajs/explainer-figures-html-mathml)
+- [区切り線のドラッグで、Canvasのプレビューも追従させる](/articles/vanillajs/splitter-drag-canvas-preview-resize)

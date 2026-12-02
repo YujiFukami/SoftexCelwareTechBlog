@@ -1,0 +1,74 @@
+---
+title: "Wixで管理しているドメインのサブドメインに、Vercelのアプリを移転する手順"
+category: "nextjs"
+slug: "vercel-app-move-to-wix-subdomain"
+tags: ["Vercel", "Wix", "DNS", "Next.js", "Supabase", "Search Console"]
+description: "Vercelのアプリを、vercel.appのアドレスから、Wixで管理している自社ドメインのサブドメインへ移す手順です。VercelとWixのDNSの設定、Supabaseの認証の設定、旧アドレスからの安全な転送、Search Consoleのアドレス変更までをまとめます。"
+date: "2026-12-03"
+---
+
+<Term>Vercel</Term>のアプリを、`xxx.vercel.app`のアドレスから、<Term>Wix</Term>で管理している自社ドメインのサブドメイン（例：`app.example.com`）へ移す手順です。移転後も、旧アドレスのブックマーク、検索での評価、外部の連携を壊さないようにします。作業は全体で30分ほどです（DNSの反映待ちを除く）。
+
+## 1. Vercelにドメインを追加する
+
+1. プロジェクトの左メニューの「Domains」を開く（2026年の画面では、Settingsの中ではなく、プロジェクトのメニュー側にある）
+2. 「Add Existing」で`app.example.com`を入力し、Productionの環境につないで追加する
+3. 追加した行の「Invalid Configuration」を押すと、DNSに設定する値の表が開く。Typeは`CNAME`、Nameは`app`、Valueはプロジェクト専用の値で、コピーボタンで取る
+
+行の「Remove」は押さないように注意します。専用の値が見つからないときは、共通の値`cname.vercel-dns.com`でも動きました。
+
+## 2. WixのDNSにCNAMEを1行足す
+
+1. Wixのドメインの管理画面で、対象のドメインの「DNSレコードを管理」を開く
+2. CNAMEの欄にレコードを追加し、ホスト名に`app`、値に手順1のValueを入れて保存する
+
+**Aレコードや、`@`、`www`の行には触りません**。会社のサイトが止まってしまいます。
+
+## 3. 反映を確かめる
+
+~~~bash
+nslookup -type=CNAME app.example.com 8.8.8.8   # 公開DNSで確かめる
+curl -sI https://app.example.com/               # SSLの証明書はVercelが自動で発行する
+~~~
+
+## 4. Supabaseの認証の設定（使っている場合）
+
+- 認証のURLの設定で、Redirect URLsに`https://新しいドメイン/**`を追加する（既存の値は消さない）
+- アプリを新しいドメインで公開した後で、Site URLを新しいドメインに変える
+- ログインの状態はドメインごとに保存されるので、移転後は利用者全員が一度だけログインし直すことになる
+
+## 5. 旧アドレスから転送する
+
+<Term>Next.js</Term>のミドルウェア（proxy）で、旧アドレスへのアクセスを新しいドメインへ308で転送します。
+
+~~~ts
+if (request.headers.get("host") === "my-app.vercel.app") {
+  // 転送先のドメインは固定し、パスとクエリだけを差し替える
+  // （new URL(path, base) だと "//evil.example" のようなパスで外部へ飛ばされる）
+  const target = new URL(SITE_URL);
+  target.pathname = request.nextUrl.pathname;
+  target.search = request.nextUrl.search;
+  return NextResponse.redirect(target, 308);
+}
+~~~
+
+`/api/`はミドルウェアの対象から外しておくと、外部のツール（Excel VBAなど）は旧アドレスのまま動き続けます。VBAの`ServerXMLHTTP`などは、転送先へPOSTの内容を引き継がないことがあるためです。
+
+## 6. Google Search Consoleで移転を知らせる
+
+1. 新しいドメインを「URLプレフィックス」で追加し、HTMLタグで所有権を確認する（Next.jsの`metadata.verification.google`は配列で複数のコードを書ける）
+2. `sitemap.xml`を送信する
+3. URL検査でインデックス登録をリクエストする
+4. 旧プロパティの設定の「アドレス変更」で、新しいドメインを指定する（旧アドレスから新アドレスへ301か308で転送されていれば通る）
+
+## つまずきどころ
+
+- **自宅のPCだけで開けない**：DNSを設定する前に新しいアドレスを開いた端末やルーターが、「存在しない」という答えを最長1時間覚えていました。公開DNS（8.8.8.8）では引けるのに、ルーターでは引けない状態です。ルーターの再起動で解消しました。設定前にアクセスしていない他の利用者には起きません
+- **OGP画像などがログイン画面に転送される**：未ログインで取得されるもの（OGP画像、`manifest.json`、Service Worker、画像類）は、認証のミドルウェアの対象から外します
+- **名前とURLは1か所に集める**：アプリの名前とURLを1つのファイルにまとめておくと、次に変えるときが楽になります
+
+## 関連記事
+
+- [Wixブログ記事をREST APIとPythonで自動投稿する方法](/articles/wix/wix-blog-rest-api-python-auto-post)
+- [Next.js + SupabaseでOAuthログイン後にcallback routeを挟む実装パターン](/articles/nextjs/supabase-oauth-callback-route)
+- [Cloudflare Pages FunctionsでGASを中継し、ログインなしで画像に書き込んでコメントできるページを作る](/articles/summary/cloudflare-pages-functions-gas-relay-image-comments)

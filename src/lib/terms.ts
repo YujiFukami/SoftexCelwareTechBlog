@@ -24,6 +24,16 @@ export type LinkedTermTextSegment = {
 
 export const terms: TermEntry[] = [
   {
+    slug: "mathml",
+    title: "MathML",
+    category: "Web技術",
+    aliases: ["MathML Core"],
+    summary: "Webページで数式を表すためのマークアップ言語です。",
+    description: ["主要なブラウザで、外部のライブラリなしに数式を表示できます。", "数式が画像ではなく文字として残るので、拡大してもぼやけず、検索や読み上げにも対応しやすくなります。"],
+    useCases: ["技術解説ページの数式", "教材の数式表示"],
+    references: [{ title: "MathML（MDN）", url: "https://developer.mozilla.org/ja/docs/Web/MathML" }],
+  },
+  {
     slug: "openstreetmap",
     title: "OpenStreetMap",
     category: "地図データ",

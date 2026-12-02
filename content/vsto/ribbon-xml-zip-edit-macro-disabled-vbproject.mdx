@@ -1,0 +1,96 @@
+---
+title: "VSTOでxlsmのリボンXMLをzipとして直接編集し、マクロを止めて開いたブックのVBAを読む"
+category: "vsto"
+slug: "ribbon-xml-zip-edit-macro-disabled-vbproject"
+tags: ["VSTO", "C#", "リボン", "customUI", "VBA", "UI Automation"]
+description: "Custom UI Editorを使わずに、マクロ付きブックやアドインのリボン（customUI）をアドインから書き換える方法です。System.IO.Packagingでの読み書き、扱わない部品を消さないXMLの編集、マクロを止めて開いたブックのVBProjectの取り方、imageMsoの絵を透明度付きで取る方法をまとめます。"
+date: "2026-12-03"
+---
+
+マクロ付きブックやアドイン（`.xlsm`、`.xlam`）のリボン（customUI）を、Custom UI Editorを使わずに、<Term>VSTO</Term>アドインから書き換える機能を作ったときの記録です。あわせて、閉じているブックのマクロの一覧を、マクロを動かさずに読む方法も整理します。
+
+## 1. customUIをzipとして読み書きする（Excel不要）
+
+`System.IO.Packaging`（参照は`WindowsBase`、NuGet不要、.NET Framework 4.8）を使います。
+
+部品の場所は固定の値で決めず、パッケージのルートの関係（Relationship）から探します。
+
+| 形式 | 関係の種類 |
+|---|---|
+| customUI14（Office 2010以降） | `http://schemas.microsoft.com/office/2007/relationships/ui/extensibility` |
+| customUI（2007形式） | `http://schemas.microsoft.com/office/2006/relationships/ui/extensibility` |
+
+両方ある場合は、customUI14を使います。Excel 2010以降はcustomUI14だけを読むためです。どちらもなければ、`/customUI/customUI14.xml`を作り、関係を追加します。`[Content_Types].xml`は、Packagingが直します。
+
+~~~csharp
+using (var pkg = Package.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+{
+    var rel = pkg.GetRelationshipsByType(RelType14).FirstOrDefault();
+    var uri = PackUriHelper.ResolvePartUri(new Uri("/", UriKind.Relative), rel.TargetUri);
+    using (var s = pkg.GetPart(uri).GetStream(FileMode.Create, FileAccess.Write))
+    {
+        // UTF-8で書く
+    }
+}
+~~~
+
+- Excelが開いているファイルを読むときは、`new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)`を`Package.Open`に渡す。だめなら一時フォルダに写して読む
+- 書くときは、Excelでファイルを閉じてから書く。開いていると`IOException`になる。書く前に元のファイルの写しを残す
+
+## 2. XMLは元の要素を包んで編集する
+
+表形式に分解して組み立て直すと、メニュー、組み込みのタブ、Backstageなど、扱わない部品が消えてしまいます。以前作ったExcelのツールの弱点でした。
+
+部品ごとに元の`XElement`を包むクラスにして、属性を直接書き換えます。並べ替えは、`Remove`してから`AddBeforeSelf`か`AddAfterSelf`で行います。こうすると、扱わない部品は手付かずで残ります。
+
+- 文字列の連結でXMLを組まない。`&`、`<`、`"`のエスケープは`XDocument`に任せる
+- idは`XmlConvert.VerifyNCName`で確かめ、重複も調べる
+
+## 3. マクロを止めて開いたブックは、VBE.VBProjectsに出てこない
+
+マクロを動かさずに読むため、次の設定でブックを開きます。
+
+- `Application.EnableEvents = False`
+- `Application.AutomationSecurity = 3`（マクロを無効にする）
+- `Workbooks.Open`で、読み取り専用、外部参照を更新しない
+
+ただし、この開き方だと、そのブックは**`Application.VBE.VBProjects`を列挙しても出てきませんでした**。**`Workbook.VBProject`からなら届き**、コードの読み取りも、モジュールの追加もできます。
+
+終わったら、`EnableEvents`と`AutomationSecurity`を、finallyで必ず元に戻します。`Workbook_Open`が動かないことは、マーカーファイルを書くイベントを入れて確かめました。
+
+## 4. imageMsoの絵を透明度付きで取る
+
+`Application.CommandBars.GetImageMso(name, 32, 32)`が返す絵の`Handle`は、32ビットのDIBセクションです。`Image.FromHbitmap`を使うと、透明度が消えてしまいます。次の手順で画素をそのまま写すと、透明度が残ります。
+
+1. `GetObject(hbmp, sizeof(DIBSECTION))`で画素の場所を取る
+2. **上下は入れ替えない**。ヘッダーの値からは下から上の並びに見えるが、実際は上から順に並んでいた（入れ替えると絵が逆さになった）
+3. `BitmapSource.Create(..., PixelFormats.Bgra32, ...)`で作る。画素は透明度を色に掛け合わせていない形式なので、`Pbgra32`にすると薄く崩れる
+
+ほかにも、次の点に気づきました。
+
+- **線の色の塗り直し**：返ってくる絵の線の多くは、目印の灰色(212,212,212)です。実際のリボンでは、ここを文字の色に塗り直して描いています。この灰色の画素だけを濃い灰色にすると、実物と同じ見え方になります
+- **名前に合う絵がない場合**：オレンジの丸が返ります（Microsoft 365）
+- **大量の一覧**：9,000個以上の絵は、行ごとに仮想化した一覧で表示し、見えた分だけ取得して覚えておくと軽く動きます
+
+## 5. UI AutomationでVSTOの画面を試すときのコツ
+
+- Excelに属するWPFのウィンドウは、`AutomationElement.RootElement`の子の一覧に出ないことがある。`EnumWindows`で題名から探して`AutomationElement.FromHandle`に渡す。探す対象は、試験用のExcelのプロセスに絞る
+- MessageBoxのボタンが`Pane`として見えることがある。そのときはクラス名が`Button`のものを探し、`BM_CLICK`を送る
+- PowerShell 5.1は高DPIに対応していないため、座標がずれる。最初に`SetProcessDPIAware()`を呼ぶ
+- 後片付けでは、MessageBoxと画面を閉じてから`Quit`する。モーダルの画面が残っていると、Excelが終了しない
+
+## 6. Excelと並べて使う画面は、WinFormsのFormに載せる
+
+VSTOからWPFの`Window`をモードレスで開くと、キーボードの入力が効きませんでした（文字が打てない、Ctrl+AがExcelに取られる）。`ElementHost.EnableModelessKeyboardInterop`だけでは直りません。
+
+中身をWPFの`UserControl`にし、WinFormsの`Form`に`ElementHost`で載せる形にします。子の画面やメッセージは、そのFormを親にします。
+
+もう1つの落とし穴として、TreeViewの項目のHeaderを別の項目に付け替えると、「既に別の要素の論理子です」という例外が出ます。これが日本語入力の途中で起きると、Excelごと落ちました。Headerは元の項目から外してから付け替え、入力のたびに動く処理はtryで囲みます。
+
+UI Automationの`SetValue`で試すとキーボードを通らないので、この不具合を見逃しました。本物のキー入力（SendInput）でも試します。
+
+## 関連記事
+
+- [VSTO Ribbon XMLで既存のOfficeタブへボタンを追加する](/articles/vsto/ribbon-idmso-existing-tab)
+- [VSTOでWPF UIを独立ウィンドウ表示するWinForms Form + ElementHostパターン](/articles/vsto/winforms-elementhost-wpf-window)
+- [VSTOで、セル範囲をブックを変えずに重ね表示で強調する](/articles/vsto/range-overlay-highlight-no-change)

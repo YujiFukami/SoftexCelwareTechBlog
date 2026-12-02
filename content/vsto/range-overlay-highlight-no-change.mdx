@@ -1,0 +1,53 @@
+---
+title: "VSTOで、セル範囲をブックを変えずに重ね表示で強調する"
+category: "vsto"
+slug: "range-overlay-highlight-no-change"
+tags: ["VSTO", "C#", "WinForms", "Excel", "UI"]
+description: "名前定義の範囲などを目立たせたいとき、セルの色や図形を使うとブックが変更ありになり、元に戻す履歴も消えます。Excelのウィンドウの上に、透明でクリックを素通しするウィンドウを重ねて枠を描く方法と、位置の計算、スクロールへの追従を説明します。"
+date: "2026-12-03"
+---
+
+名前定義の範囲などのセル範囲を目立たせたいとき、セルの色、条件付き書式、図形を使うと、ブックが「変更あり」になり、Excelの元に戻す履歴も消えます。範囲を選択して見せる方法では、利用者の今の選択が消え、名前ごとの色分けもできません。
+
+そこで、<Term>VSTO</Term>アドインで、Excelのウィンドウの上に**透明でクリックを素通しするWinFormsのウィンドウ**を重ね、範囲の位置に色付きの枠とラベルを描くことにしました。ブックには何も書き込みません。
+
+## 1. 重ねるウィンドウの作り方
+
+- `BackColor`と`TransparencyKey`を同じ色（マゼンタ）にする。この色の部分は透明になり、クリックも下へ抜ける
+- `CreateParams`の拡張スタイルに、`WS_EX_LAYERED`、`WS_EX_TRANSPARENT`、`WS_EX_TOOLWINDOW`、`WS_EX_NOACTIVATE`を付ける
+- `ShowWithoutActivation`を`true`にし、`WndProc`で`WM_NCHITTEST`に`HTTRANSPARENT`を返す
+- 表示後に`SetWindowLongPtr(overlay, GWLP_HWNDPARENT, excelHwnd)`で、Excelのウィンドウの持ち物にする。Excelと一緒に前後し、他のアプリの上には出なくなる
+- 描画のアンチエイリアスは切る。透明の色と混ざって、ピンクのにじみが出るため。文字も`SingleBitPerPixelGridFit`で描く
+
+## 2. 位置の計算
+
+- `ActiveWindow.Panes`は、**番号で**回す。`foreach`はCOMの列挙に対応しておらず、`InvalidCastException`になる。`Areas`も同じ
+- Paneごとに、`Intersect(area, pane.VisibleRange)`で範囲が見えているかを調べる
+- 見えていれば、**範囲の外枠をまるごと**`pane.PointsToScreenPixelsX`と`PointsToScreenPixelsY`で画面の座標にし、**Paneの見えている部分で切り抜いて**描く
+
+「見えている部分との重なり」の形で描くと、ウィンドウ枠の固定の線や、画面の端に余計な線が出ました。外枠をまるごと変換してから切り抜くと、正しく描けます。
+
+## 3. スクロールへの追従
+
+- スクロールのイベントはないので、60msごとに位置を計算し、**変わったときだけ**描き直す
+- アクティブなシートが対象のシートでなければ描かない。Excelが最小化されていたら隠す
+- Excelがセルの編集中などでCOMの呼び出しを拒んだら、その回は飛ばす
+
+## 4. 選択を変えずに、見えていない範囲へスクロールする
+
+`Application.Goto`は選択が変わるので使いません。最後のPaneの`VisibleRange`の行と列の範囲から外れている**向きだけ**、`ActiveWindow.ScrollRow`と`ScrollColumn`を変えます。端で半分だけ見えている行や列は、見えていないものとして扱います。
+
+## 確かめたこと
+
+スクロール、拡大率150%、ウィンドウ枠の固定とスクロールの組み合わせ、別のシートへの切り替え、飛び地の範囲、画面外の範囲を試しました。強調を表示しても、ブックの`Saved`は`True`のままでした。
+
+## そのほかの注意点
+
+- **最初の表示位置**：浮いたウィンドウ（一覧など）の最初の位置は、`Screen.FromHandle(excelHwnd)`の画面で決めます。モニターが複数あるPCで`Screen.PrimaryScreen`を使うと、Excelと離れた画面に出ます
+- **テストの撮影で前面に出すとき**：試験用のExcelを`SetForegroundWindow`で前に出すと、利用者のキー入力が試験用のExcelに入ってしまいます。`SetWindowPos`で一番上に表示するだけにし（アクティブにしない）、撮影したら元に戻します
+- **UI Automationでのチェックボックス**：`TogglePattern.Toggle()`では、WPFのCheckBoxの`Click`イベントが来ません。切り替えは`Checked`と`Unchecked`のイベントで受けます
+
+## 関連記事
+
+- [VSTOでxlsmのリボンXMLをzipとして直接編集し、マクロを止めて開いたブックのVBAを読む](/articles/vsto/ribbon-xml-zip-edit-macro-disabled-vbproject)
+- [VSTOアドインで独立UIを出す3つのホスティングパターン](/articles/vsto/vsto-independent-form-hosting-patterns)
