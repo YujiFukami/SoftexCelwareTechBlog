@@ -32,6 +32,7 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
     : DEFAULT_OG_IMAGE;
 
   return {
+    alternates: { canonical: `/cases/${slug}` },
     title: `${caseStudy.title} | 開発事例`,
     description: caseStudy.summary,
     openGraph: {

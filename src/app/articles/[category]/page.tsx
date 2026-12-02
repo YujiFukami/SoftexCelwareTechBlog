@@ -22,6 +22,7 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
   return {
     title: `${label} の記事一覧`,
     description: `${label}に関する開発テクニック・ノウハウ記事の一覧`,
+    alternates: { canonical: `/articles/${category}` },
   };
 }
 

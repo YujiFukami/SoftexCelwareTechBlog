@@ -15,7 +15,27 @@ export type TermEntry = {
   related?: string[];
   googleQuery?: string;
   references?: TermReference[];
+  /** 検索結果に出すタイトル（未指定なら既定の形） */
+  seoTitle?: string;
+  /** 検索結果に出す説明文（未指定なら既定の形） */
+  seoDescription?: string;
 };
+
+/** 用語ページの検索結果用タイトル */
+export function termSeoTitle(term: TermEntry): string {
+  return term.seoTitle ?? `${term.title}とは？意味と使う場面`;
+}
+
+/** 用語ページの検索結果用の説明文（要約＋1文目の説明＋使う場面） */
+export function termSeoDescription(term: TermEntry): string {
+  if (term.seoDescription) return term.seoDescription;
+  const parts = [term.summary];
+  if (term.description[0] && term.description[0] !== term.summary) parts.push(term.description[0]);
+  if (term.useCases.length > 0) parts.push(`使う場面：${term.useCases.slice(0, 3).join("、")}。`);
+  let text = parts.join("");
+  if ([...text].length > 140) text = [...text].slice(0, 138).join("") + "…";
+  return text;
+}
 
 export type LinkedTermTextSegment = {
   text: string;
@@ -1706,6 +1726,8 @@ export const terms: TermEntry[] = [
   },
   {
     slug: "github-releases",
+    seoTitle: "GitHub Releasesとは？EXEやZIPを配布する仕組みと使い方",
+    seoDescription: "GitHub Releasesは、タグに紐づけてEXEやZIPなどの配布ファイルとリリースノートを公開できるGitHubの機能です。成果物をGitの履歴に入れずにバージョンごとに配布する考え方と、常に最新版へ案内するリンクの作り方を説明します。",
     title: "GitHub Releases",
     category: "配布",
     aliases: ["GitHub Release", "Release"],
@@ -1713,6 +1735,7 @@ export const terms: TermEntry[] = [
     description: [
       "GitHub Releasesは、タグに紐づけてZIP、EXE、インストーラーなどの配布ファイルを公開できる機能です。",
       "配布物をGit履歴に直接含めず、バージョンごとの成果物として管理できます。",
+      "リポジトリのURLの末尾を「/releases/latest」にすると、いつでも最新のリリースのページへ案内できます。",
     ],
     useCases: ["Windows EXEのZIP配布", "バージョンごとの配布ファイル管理", "リリースノートとダウンロード導線をまとめる"],
     related: ["github-pages", "github-actions", "pyinstaller"],
@@ -2065,6 +2088,8 @@ export const terms: TermEntry[] = [
   },
   {
     slug: "parser",
+    seoTitle: "Parser（パーサー）とは？構文解析の意味とLexerとの違い",
+    seoDescription: "Parser（パーサー、構文解析器）は、トークンの並びから宣言や関数、ブロックなどの構造を読み取る処理です。Lexerとの違いと、VBAのコード解析で関数一覧の作成や参照解析の前処理に使う例を説明します。",
     title: "Parser",
     reading: "パーサー",
     category: "コード解析",
@@ -2072,6 +2097,7 @@ export const terms: TermEntry[] = [
     description: [
       "Parserは構文解析器とも呼ばれます。",
       "Lexerが分けたトークンを使って、関数、引数、宣言、ブロック構造などを解釈します。",
+      "Lexerが文字の並びを単語（トークン）に分ける処理であるのに対し、Parserはトークンの並びから文法上の構造を組み立てる処理です。",
     ],
     useCases: ["コード構造の抽出", "関数一覧の作成", "参照解析の前処理"],
     related: ["lexer", "resolver", "symboltable"],
@@ -2495,6 +2521,8 @@ export const terms: TermEntry[] = [
   },
   {
     slug: "crlf",
+    seoTitle: "CRLFとは？LFとの違いと、batやVBAで困る場面",
+    seoDescription: "CRLFは、CR（キャリッジリターン）とLF（ラインフィード）の2文字で表すWindowsの改行コードです。LFとの違いと、batファイルがLFの改行で誤動作する例、VBAに取り込むファイルでの注意点を説明します。",
     title: "CRLF",
     category: "改行コード",
     aliases: ["CRLF改行", "Windows改行"],
@@ -2502,6 +2530,7 @@ export const terms: TermEntry[] = [
     description: [
       "CRLFは、キャリッジリターンとラインフィードの2文字で表すWindows系の改行コードです。",
       "batファイルではCRLF前提の構文解釈になるため、LFだけで保存するとifブロックなどが壊れることがあります。",
+      "LinuxやmacOSで標準のLFは改行を1文字で表すため、同じテキストでも保存した環境によって改行コードが変わります。多くのエディターでは、画面の下の表示でどちらで保存されているかを確認できます。",
     ],
     useCases: ["batファイルの安定実行", "Windows向けスクリプト配布", "VBAインポート用ファイル作成"],
     related: ["bat-file", "lf"],
@@ -2763,12 +2792,15 @@ export const terms: TermEntry[] = [
   },
   {
     slug: "recharts",
+    seoTitle: "Rechartsとは？Reactでグラフを作るライブラリの特徴",
+    seoDescription: "Rechartsは、Reactのコンポーネントとして折れ線グラフや円グラフを組み立てられるライブラリです。データの配列を渡すだけで描ける仕組みと、Next.jsのダッシュボードで使う場面、円グラフに割合を表示する例を紹介します。",
     title: "Recharts",
     category: "Web開発",
     summary: "Reactで折れ線グラフや円グラフなどを作るためのグラフ描画ライブラリです。",
     description: [
       "Rechartsは、Reactコンポーネントとしてグラフを組み立てられるライブラリです。",
       "ダッシュボードや集計画面で、データの傾向を視覚的に見せたいときに使います。",
+      "グラフの種類ごとにLineChartやPieChartなどの部品が用意されていて、データの配列を渡すだけで描画できます。",
     ],
     useCases: ["円グラフに割合を表示する", "作業時間や売上の推移をグラフ化する", "Next.jsアプリにグラフを組み込む"],
     related: ["nextjs"],
@@ -2792,12 +2824,15 @@ export const terms: TermEntry[] = [
   },
   {
     slug: "resolver",
+    seoTitle: "Resolverとは？コード解析で名前の参照先を決める処理",
+    seoDescription: "Resolverは、コードの中の名前が、実際にどの関数や変数、宣言を指すのかを決める処理です。Parserとの関係と、VBAの解析で同名の関数を区別し、使われていないコードを見つける使い方を説明します。",
     title: "Resolver",
     category: "コード解析",
     summary: "コード中の名前が、実際にはどの関数・変数・宣言を指すのかを解決する処理です。",
     description: [
       "Resolverは、Parserが取り出した構造やLexerが見つけた識別子をもとに、参照先を決める役割を持ちます。",
       "VBA解析では、同名の関数や外部ライブラリのPublicシンボルを区別するために重要です。",
+      "例えば、同じ名前の関数が複数のモジュールにあるとき、呼び出しがどちらを指しているかは、スコープや修飾の有無から決まります。",
     ],
     useCases: ["未使用コード検出", "参照グラフの作成", "外部プロジェクトのPublicシンボル解決"],
     related: ["lexer", "parser", "symboltable"],
@@ -3344,6 +3379,8 @@ export const terms: TermEntry[] = [
   },
   {
     slug: "procedure",
+    seoTitle: "プロシージャとは？VBAのSubとFunctionの違い",
+    seoDescription: "プロシージャは、VBAでSubやFunctionとして名前を付けた処理のまとまりです。SubとFunctionの違い、戻り値の有無、1つのプロシージャを1つの目的に絞って再利用しやすくする考え方を説明します。",
     title: "プロシージャ",
     category: "Excel VBA",
     aliases: ["Subプロシージャ", "Functionプロシージャ", "Procedure"],
@@ -3351,6 +3388,7 @@ export const terms: TermEntry[] = [
     description: [
       "プロシージャは、SubやFunctionで作る処理のまとまりです。",
       "1つのプロシージャを1つの目的に絞ると、呼び出しや再利用がしやすくなります。",
+      "Subは処理を実行するだけで値を返さず、Functionは戻り値を返します。標準モジュールのPublicなFunctionは、ワークシートの関数としてセルから呼び出すこともできます。",
     ],
     useCases: ["処理の分割", "共通処理の再利用", "VBAコードの整理"],
     related: ["vba", "module", "argument", "return-value"],
@@ -3372,6 +3410,8 @@ export const terms: TermEntry[] = [
   },
   {
     slug: "argument",
+    seoTitle: "引数とは？意味と、VBAでの値の渡し方",
+    seoDescription: "引数は、関数やプロシージャに呼び出し側から渡す値です。戻り値との違い、VBAの参照渡し（ByRef）と値渡し（ByVal）、部品として読みやすくする引数の付け方を説明します。",
     title: "引数",
     category: "プログラミング基礎",
     aliases: ["Argument", "パラメータ", "Parameter"],
@@ -3379,6 +3419,8 @@ export const terms: TermEntry[] = [
     description: [
       "引数は、処理に必要な値を呼び出し側から渡すための入口です。",
       "引数名と型を明確にすると、部品として何を受け取る処理なのかが読みやすくなります。",
+      "処理の結果を呼び出し元へ返す値は、引数ではなく戻り値と呼びます。",
+      "VBAでは、引数の渡し方に参照渡し（ByRef）と値渡し（ByVal）があり、指定しない場合は参照渡しになります。",
     ],
     useCases: ["共通関数への値渡し", "入力値の明確化", "処理の汎用化"],
     related: ["procedure", "return-value", "paramarray"],
@@ -3386,6 +3428,8 @@ export const terms: TermEntry[] = [
   },
   {
     slug: "return-value",
+    seoTitle: "戻り値とは？意味と、VBAのFunctionで値を返す方法",
+    seoDescription: "戻り値は、関数が処理の結果として呼び出し元へ返す値です。VBAのFunctionで関数名に代入して値を返す方法と、成功か失敗かを返すなど、戻り値の意味を明確にする考え方を説明します。",
     title: "戻り値",
     category: "プログラミング基礎",
     aliases: ["返り値", "Return value"],
@@ -3393,6 +3437,7 @@ export const terms: TermEntry[] = [
     description: [
       "戻り値は、Functionなどの処理結果を呼び出し元へ返すための値です。",
       "VBAの汎用部品では、成功失敗をBooleanで返す、加工済み配列を返す、Rangeを返すなど、戻り値の意味を明確にしておくことが重要です。",
+      "VBAのFunctionでは、関数名に値を代入すると、それが戻り値になります。Subプロシージャは戻り値を返しません。",
     ],
     useCases: ["入力チェック結果", "変換結果の受け取り", "処理成功可否の判定"],
     related: ["procedure", "argument", "boolean"],
@@ -3658,6 +3703,8 @@ export const terms: TermEntry[] = [
   },
   {
     slug: "immediate-window",
+    seoTitle: "イミディエイトウィンドウとは？VBAでの表示方法と使い方",
+    seoDescription: "イミディエイトウィンドウは、VBAのDebug.Printの出力を確かめたり、式をその場で実行したりするVBEのウィンドウです。Ctrl+Gでの表示方法と、「?」を使った値の確認など、開発中の使い方を説明します。",
     title: "イミディエイトウィンドウ",
     category: "Excel VBA",
     aliases: ["Immediate Window"],
@@ -3665,6 +3712,7 @@ export const terms: TermEntry[] = [
     description: [
       "イミディエイトウィンドウは、VBAの実行中にDebug.Printで出した値を確認するときによく使います。",
       "計算結果の検算や、変数の中身を素早く確認したい場面で便利です。",
+      "VBEのメニューの「表示」から開くか、Ctrl+Gで表示できます。「?」に続けて式を書いてEnterを押すと、その場で式の値を確かめられます。",
     ],
     useCases: ["Debug.Printの確認", "計算結果の検算", "VBA開発中の動作確認"],
     related: ["vba", "debug-print"],
@@ -3771,6 +3819,8 @@ export const terms: TermEntry[] = [
   },
   {
     slug: "convergence",
+    seoTitle: "収束とは？数列の極限と、数値実験で確かめる考え方",
+    seoDescription: "収束は、数列や計算の結果が、項を進めるほど一定の値に近づいていく性質です。極限との関係と、Excelなどで途中の値を並べて、収束しそうかを数値実験で確かめる考え方を説明します。",
     title: "収束",
     category: "数学",
     aliases: ["極限", "収束先", "convergence"],
@@ -3778,6 +3828,7 @@ export const terms: TermEntry[] = [
     description: [
       "収束は、計算を続けるほど値がある一定の数に近づくことを表します。",
       "数値実験では、途中結果が安定して同じ値へ近づくかを見ることで、証明前の見通しを立てられます。",
+      "近づいていく先の値を極限と呼びます。途中の値を表に並べ、差が小さくなっていくかを見ると、収束しそうかの見当を付けられます。",
     ],
     useCases: ["数列の極限確認", "無限積の検算", "反復計算の安定性確認"],
     related: ["infinite-product", "numerical-experiment"],

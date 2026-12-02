@@ -6,6 +6,8 @@ import {
   getLinkedTermTextSegments,
   getRelatedTerms,
   getTermBySlug,
+  termSeoDescription,
+  termSeoTitle,
 } from "@/lib/terms";
 import { DEFAULT_OG_IMAGE, SITE_NAME, TWITTER_CARD } from "@/lib/seo";
 
@@ -22,12 +24,16 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const term = getTermBySlug(slug);
   if (!term) return {};
 
+  const title = termSeoTitle(term);
+  const description = termSeoDescription(term);
+
   return {
-    title: `${term.title}とは`,
-    description: term.summary,
+    title,
+    description,
+    alternates: { canonical: `/terms/${slug}` },
     openGraph: {
-      title: `${term.title}とは`,
-      description: term.summary,
+      title,
+      description,
       type: "article",
       siteName: SITE_NAME,
       url: `/terms/${slug}`,
@@ -35,8 +41,8 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
     },
     twitter: {
       card: TWITTER_CARD,
-      title: `${term.title}とは`,
-      description: term.summary,
+      title,
+      description,
       images: [DEFAULT_OG_IMAGE.url],
     },
   };

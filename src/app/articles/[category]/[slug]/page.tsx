@@ -16,7 +16,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import type { Metadata } from "next";
 import type { ComponentPropsWithoutRef } from "react";
-import { DEFAULT_OG_IMAGE, SITE_NAME, TWITTER_CARD } from "@/lib/seo";
+import { DEFAULT_OG_IMAGE, SITE_NAME, SITE_URL, TWITTER_CARD } from "@/lib/seo";
 
 type Props = {
   params: Promise<{ category: string; slug: string }>;
@@ -59,6 +59,7 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
   return {
     title: article.meta.title,
     description: article.meta.description,
+    alternates: { canonical: `/articles/${category}/${slug}` },
     openGraph: {
       title: article.meta.title,
       description: article.meta.description,
@@ -67,6 +68,7 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
       url: `/articles/${category}/${slug}`,
       images: [image],
       publishedTime: article.meta.date,
+      modifiedTime: article.meta.updated ?? article.meta.date,
       tags: article.meta.tags,
     },
     twitter: {
@@ -84,9 +86,45 @@ export default async function ArticlePage({ params }: Props) {
   if (!article) notFound();
 
   const { meta, content } = article;
+  const pageUrl = `${SITE_URL}/articles/${meta.category}/${meta.slug}`;
+  const categoryLabel = categoryLabels[meta.category] || meta.category;
+  const jsonLd = [
+    {
+      "@context": "https://schema.org",
+      "@type": "BlogPosting",
+      headline: meta.title,
+      description: meta.description,
+      datePublished: meta.date,
+      dateModified: meta.updated ?? meta.date,
+      inLanguage: "ja",
+      mainEntityOfPage: pageUrl,
+      url: pageUrl,
+      image: new URL(meta.image ?? DEFAULT_OG_IMAGE.url, SITE_URL).toString(),
+      keywords: meta.tags.join(", "),
+      articleSection: categoryLabel,
+      author: { "@type": "Organization", name: "Softex Celware", url: SITE_URL },
+      publisher: { "@type": "Organization", name: "Softex Celware", url: SITE_URL },
+    },
+    {
+      "@context": "https://schema.org",
+      "@type": "BreadcrumbList",
+      itemListElement: [
+        { "@type": "ListItem", position: 1, name: "Home", item: SITE_URL },
+        { "@type": "ListItem", position: 2, name: "記事", item: `${SITE_URL}/articles` },
+        { "@type": "ListItem", position: 3, name: categoryLabel, item: `${SITE_URL}/articles/${meta.category}` },
+        { "@type": "ListItem", position: 4, name: meta.title, item: pageUrl },
+      ],
+    },
+  ];
 
   return (
     <div className="mx-auto max-w-3xl px-4 py-10">
+      <script
+        type="application/ld+json"
+        dangerouslySetInnerHTML={{
+          __html: JSON.stringify(jsonLd).replace(/</g, "\\u003c"),
+        }}
+      />
       {/* Breadcrumb */}
       <nav className="text-sm text-gray-500 mb-6 flex items-center gap-1">
         <Link href="/" className="hover:text-blue-600">
@@ -112,6 +150,9 @@ export default async function ArticlePage({ params }: Props) {
             {categoryLabels[meta.category] || meta.category}
           </span>
           <span className="text-xs text-gray-400">{meta.date}</span>
+          {meta.updated && meta.updated !== meta.date && (
+            <span className="text-xs text-gray-400">（更新 {meta.updated}）</span>
+          )}
         </div>
         <h1 className="text-2xl md:text-3xl font-bold text-gray-900 mb-3">
           {meta.title}
