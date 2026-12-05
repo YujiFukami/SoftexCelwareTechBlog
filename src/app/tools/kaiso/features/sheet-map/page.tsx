@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { KaisoCode, KaisoGuidePage, KaisoNote, KaisoSection, KaisoSteps } from "@/components/KaisoToolNav";
+import { KaisoCode, KaisoGuidePage, KaisoImage, KaisoNote, KaisoSection, KaisoSteps, KaisoVideo } from "@/components/KaisoToolNav";
 
 export const metadata: Metadata = {
   title: "シートの地図（Excelのミニマップ）",
@@ -29,6 +29,7 @@ export default function KaisoSheetMapPage() {
             <>もう一度「シートの地図」を押すと閉じます。</>,
           ]}
         />
+        <KaisoVideo src="/tools/kaiso/videos/sheet-map.mp4" poster="/tools/kaiso/images/sheet-map.png" caption="地図をクリックすると、その所へ画面が動きます（見本のデータ）。" />
       </KaisoSection>
 
       <KaisoSection title="地図の見方">
@@ -39,6 +40,7 @@ export default function KaisoSheetMapPage() {
           <li><strong>色の面</strong>：セルの塗りつぶしの色、テーブル（ListObject）の範囲です。図形も描きます。</li>
         </ul>
         <p>地図を右クリックすると「色の見方」で色の意味を確かめられます。</p>
+        <KaisoImage src="/tools/kaiso/images/sheet-map.png" alt="シートの右端に出たシートの地図" caption="右端の縦長の窓が地図です。青い枠が今見えている所、赤い点が選んでいるセルです。" />
       </KaisoSection>
 
       <KaisoSection title="動き">

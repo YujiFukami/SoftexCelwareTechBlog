@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { KaisoCode, KaisoGuidePage, KaisoNote, KaisoSection, KaisoSteps } from "@/components/KaisoToolNav";
+import { KaisoCode, KaisoGuidePage, KaisoImage, KaisoNote, KaisoSection, KaisoSteps, KaisoVideo } from "@/components/KaisoToolNav";
 
 export const metadata: Metadata = {
   title: "リボンエディターでマクロをExcelのリボンに登録",
@@ -30,6 +30,8 @@ export default function KaisoRibbonEditorPage() {
             <>「保存」を押すと、ブックのリボンが書き換わります。開き直すと、作ったタブが Excel のリボンに出ます。</>,
           ]}
         />
+        <KaisoImage src="/tools/kaiso/images/ribbon-editor.png" alt="リボンエディターの画面" caption="ファイルを読み込んだところ。上がリボンの見本、左がボタンにできるマクロ、真ん中がリボンの並び、右が選んだ部品の設定です（見本のファイル）。" />
+        <KaisoVideo src="/tools/kaiso/videos/ribbon-editor.mp4" poster="/tools/kaiso/images/ribbon-editor-added.png" caption="グループを選んで、マクロを選び、「ボタンとして追加 →」を押すと、見本のリボンにすぐ出ます。" />
       </KaisoSection>
 
       <KaisoSection title="ボタンにできるマクロ">
@@ -40,6 +42,7 @@ export default function KaisoRibbonEditorPage() {
         <p>
           一覧は、モジュールごとの階層とまとめた一覧を切り替えられ、コードの順・名前順・日付の新しい順に並べ替えられます。
         </p>
+        <KaisoImage src="/tools/kaiso/images/ribbon-editor-added.png" alt="ボタンを足した後のリボンエディター" caption="「PDFで保存」を足したところ。右の欄で文字・大きさ・アイコンを変えられます。保存するまでファイルは変わりません。" />
       </KaisoSection>
 
       <KaisoSection title="保存のときに起きること">

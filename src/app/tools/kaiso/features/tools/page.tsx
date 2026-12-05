@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { KaisoGuidePage, KaisoNote, KaisoSection } from "@/components/KaisoToolNav";
+import { KaisoGuidePage, KaisoImage, KaisoNote, KaisoSection } from "@/components/KaisoToolNav";
 
 export const metadata: Metadata = {
   title: "階層化フォームの便利な道具（列の番号・イベント・範囲の画像）",
@@ -27,6 +27,7 @@ export default function KaisoToolsPage() {
           <li>「列の番号」を押すと出て、もう一度押すと消えます。</li>
           <li>表示形式（R1C1 形式）は切り替えないので、数式の見た目は変わりません。</li>
         </ul>
+        <KaisoImage src="/tools/kaiso/images/tools-column-numbers.png" alt="列の見出しの下に列の番号が出ている画面" caption="列の見出しのすぐ下に、黄色の小さな札で番号が出ます。" />
       </KaisoSection>
 
       <KaisoSection id="events" title="イベントのオン・オフ">
@@ -40,6 +41,7 @@ export default function KaisoToolsPage() {
         <KaisoNote title="こんなときに">
           「シートを変えても Worksheet_Change が動かない」というときは、イベントがオフのままになっていることがあります。ボタンの色を見れば、すぐ確かめられます。
         </KaisoNote>
+        <KaisoImage src="/tools/kaiso/images/tools-events-onoff.png" alt="イベントのボタン。左がオン（赤）、右がオフ（青）" caption="左：イベントがオンのとき（赤）。右：オフのとき（青）。ボタンの文字も「オン中」「オフ中」に変わります。" />
       </KaisoSection>
 
       <KaisoSection id="range-image" title="範囲を画像で保存">

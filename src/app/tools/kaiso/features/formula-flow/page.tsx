@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { KaisoCode, KaisoGuidePage, KaisoNote, KaisoSection, KaisoSteps } from "@/components/KaisoToolNav";
+import { KaisoCode, KaisoGuidePage, KaisoImage, KaisoNote, KaisoSection, KaisoSteps, KaisoVideo } from "@/components/KaisoToolNav";
 
 export const metadata: Metadata = {
   title: "数式の流れ（Excelの参照元・参照先を矢印で表示）",
@@ -29,6 +29,7 @@ export default function KaisoFormulaFlowPage() {
             <>もう一度「数式の流れ」を押すと閉じます。</>,
           ]}
         />
+        <KaisoVideo src="/tools/kaiso/videos/formula-flow.mp4" poster="/tools/kaiso/images/formula-flow.png" caption="選ぶセルを 合計 → 消費税 → 小計 → 明細の小計 と変えていくと、番号と矢印がついてきます（見本のデータ）。" />
       </KaisoSection>
 
       <KaisoSection title="できること">
@@ -43,6 +44,7 @@ export default function KaisoFormulaFlowPage() {
         <KaisoNote title="Excel 標準のトレースとの違い">
           Excel のトレースの矢印はセルに残り、消すまで表示されたままです。数式の流れはアドインの窓に重ねて描くだけなので、閉じれば何も残りません。
         </KaisoNote>
+        <KaisoImage src="/tools/kaiso/images/formula-flow.png" alt="数式の流れの画面。合計のセルの元が番号と矢印で出ている" caption="合計（D11）を選んだところ。①小計と②消費税が元で、「作り方」に今の値で置き換えた式が出ます。" />
       </KaisoSection>
 
       <KaisoSection title="VBAから切り替える">

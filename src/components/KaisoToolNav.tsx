@@ -161,3 +161,23 @@ export function KaisoCode({ children }: { children: string }) {
     <pre className="overflow-x-auto rounded-lg bg-gray-900 p-4 text-sm leading-6 text-gray-100"><code>{children}</code></pre>
   );
 }
+
+// 操作の様子の短い動画 (音なし・くり返し)。poster は動画の最初の絵の代わりの静止画
+export function KaisoVideo({ src, poster, caption }: { src: string; poster?: string; caption: string }) {
+  return (
+    <figure className="overflow-hidden rounded-lg border border-gray-200 bg-white">
+      <video
+        src={src}
+        poster={poster}
+        className="h-auto w-full"
+        autoPlay
+        loop
+        muted
+        playsInline
+        controls
+        preload="metadata"
+      />
+      <figcaption className="border-t border-gray-100 px-4 py-3 text-sm leading-6 text-gray-600">{caption}</figcaption>
+    </figure>
+  );
+}
