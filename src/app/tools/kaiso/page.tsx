@@ -66,10 +66,10 @@ export default function KaisoTopPage() {
             開発事例を見る
           </Link>
           <Link
-            href="/tools/kaiso/releases/v3-1-0-54"
+            href="/tools/kaiso/releases/v3-1-0-58"
             className="rounded border border-gray-200 px-5 py-2.5 text-sm font-medium text-gray-700 hover:bg-gray-50"
           >
-            v3.1.0.54 更新内容
+            v3.1.0.58 更新内容
           </Link>
         </div>
       </header>
@@ -119,8 +119,26 @@ export default function KaisoTopPage() {
           <Link href="/tools/kaiso/troubleshoot" className="rounded bg-white p-4 text-sm font-medium text-blue-700 ring-1 ring-blue-100 hover:bg-blue-50">
             FAQ
           </Link>
-          <Link href="/tools/kaiso/releases/v3-1-0-54" className="rounded bg-white p-4 text-sm font-medium text-blue-700 ring-1 ring-blue-100 hover:bg-blue-50">
-            v3.1.0.54 更新内容
+          <Link href="/tools/kaiso/features/command" className="rounded bg-white p-4 text-sm font-medium text-blue-700 ring-1 ring-blue-100 hover:bg-blue-50">
+            コマンド欄
+          </Link>
+          <Link href="/tools/kaiso/features/ribbon-editor" className="rounded bg-white p-4 text-sm font-medium text-blue-700 ring-1 ring-blue-100 hover:bg-blue-50">
+            リボンエディター
+          </Link>
+          <Link href="/tools/kaiso/features/name-list" className="rounded bg-white p-4 text-sm font-medium text-blue-700 ring-1 ring-blue-100 hover:bg-blue-50">
+            名前定義の一覧
+          </Link>
+          <Link href="/tools/kaiso/features/formula-flow" className="rounded bg-white p-4 text-sm font-medium text-blue-700 ring-1 ring-blue-100 hover:bg-blue-50">
+            数式の流れ
+          </Link>
+          <Link href="/tools/kaiso/features/sheet-map" className="rounded bg-white p-4 text-sm font-medium text-blue-700 ring-1 ring-blue-100 hover:bg-blue-50">
+            シートの地図
+          </Link>
+          <Link href="/tools/kaiso/features/tools" className="rounded bg-white p-4 text-sm font-medium text-blue-700 ring-1 ring-blue-100 hover:bg-blue-50">
+            便利な道具（列の番号・イベント・範囲の画像）
+          </Link>
+          <Link href="/tools/kaiso/releases/v3-1-0-58" className="rounded bg-white p-4 text-sm font-medium text-blue-700 ring-1 ring-blue-100 hover:bg-blue-50">
+            v3.1.0.58 更新内容
           </Link>
         </div>
       </section>

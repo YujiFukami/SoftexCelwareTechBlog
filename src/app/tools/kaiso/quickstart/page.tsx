@@ -10,7 +10,7 @@ export const metadata: Metadata = {
 
 const steps = [
   "解析したいExcelブックを開く",
-  "開発タブから階層化フォームを開く",
+  "「階層化フォーム」タブから階層化フォームを開く",
   "読み込み / 更新でVBAプロジェクトを解析する",
   "プロジェクト、モジュール、プロシージャを選ぶ",
   "検索で目的の処理を絞り込む",
@@ -58,10 +58,10 @@ export default function KaisoQuickstartPage() {
         <div>
           <h2 className="mb-3 text-2xl font-bold text-gray-900">2. 階層化フォームを開く</h2>
           <p className="mb-4 text-sm leading-7 text-gray-700">
-            Excelの開発タブから「フォームを開く」を押します。初回起動時は、まだ解析結果が読み込まれていない状態です。
+            Excelのリボンの「階層化フォーム」タブから「フォームを開く」を押します。初回起動時は、まだ解析結果が読み込まれていない状態です。
           </p>
           <div className="grid gap-6">
-            <KaisoImage src="/tools/kaiso/images/03-02.jpg" alt="フォームを開くボタン" caption="開発タブの階層化フォームグループから起動します。" />
+            <KaisoImage src="/tools/kaiso/images/03-02.jpg" alt="フォームを開くボタン" caption="「フォームを開く」ボタンから起動します（画面は v3.1.0.57 までの開発タブのものです。v3.1.0.58 からは専用の「階層化フォーム」タブにあります）。" />
             <KaisoImage src="/tools/kaiso/images/03-03.jpg" alt="階層化フォーム初回起動直後" caption="初回表示では、読み込み前の空のペインが表示されます。" />
           </div>
         </div>

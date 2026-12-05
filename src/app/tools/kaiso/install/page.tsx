@@ -68,7 +68,7 @@ export default function KaisoInstallPage() {
             STEP 2: Excelの開発タブを表示する
           </h2>
           <p className="mb-4 text-sm leading-7 text-gray-700">
-            開発タブを表示しておくと、階層化フォームの起動ボタンとマクロのセキュリティ設定にアクセスしやすくなります。
+            開発タブを表示しておくと、マクロのセキュリティ設定（次の STEP）にアクセスしやすくなります。
           </p>
           <KaisoImage src="/tools/kaiso/images/02-12.jpg" alt="Excelで開発タブを表示する手順" caption="リボンを右クリックし、リボンのユーザー設定から開発タブを有効にします。" />
         </div>
@@ -103,9 +103,9 @@ export default function KaisoInstallPage() {
             STEP 5: Excelで起動確認する
           </h2>
           <p className="mb-4 text-sm leading-7 text-gray-700">
-            Excelを開き、開発タブに「階層化フォーム」グループが表示されていれば導入完了です。
+            Excelを開き、リボンに「階層化フォーム」タブが表示されていれば導入完了です（v3.1.0.57 までは、開発タブの中の「階層化フォーム」グループでした）。
           </p>
-          <KaisoImage src="/tools/kaiso/images/02-11.jpg" alt="階層化フォームの起動ボタン" caption="開発タブにフォームを開くボタンが表示されます。" />
+          <KaisoImage src="/tools/kaiso/images/02-11.jpg" alt="階層化フォームの起動ボタン" caption="「フォームを開く」ボタンが表示されます（画面は v3.1.0.57 までの開発タブのものです。v3.1.0.58 からは専用の「階層化フォーム」タブにあります）。" />
         </div>
 
         <div>
