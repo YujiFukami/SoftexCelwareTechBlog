@@ -17,12 +17,13 @@ const pages = [
   { href: "/tools/kaiso/customize", label: "設定" },
   { href: "/tools/kaiso/vba-api", label: "VBA連携" },
   { href: "/tools/kaiso/troubleshoot", label: "FAQ" },
-  { href: "/tools/kaiso/releases/v3-1-0-58", label: "更新情報" },
+  { href: "/tools/kaiso/releases/v3-1-0-59", label: "更新情報" },
 ];
 
-// リボンの「階層化フォーム」タブの道具 (v3.1.0.58〜)
+// リボンの「階層化フォーム」タブの道具 (v3.1.0.58〜。v3.1.0.59 で目的別のグループに並べ替え)
 const toolPages = [
   { href: "/tools/kaiso/features/ribbon-editor", label: "リボンエディター" },
+  { href: "/tools/kaiso/features/command-launcher", label: "コマンド呼び出し" },
   { href: "/tools/kaiso/features/name-list", label: "名前定義の一覧" },
   { href: "/tools/kaiso/features/formula-flow", label: "数式の流れ" },
   { href: "/tools/kaiso/features/sheet-map", label: "シートの地図" },

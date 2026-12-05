@@ -61,7 +61,7 @@ export default function KaisoQuickstartPage() {
             Excelのリボンの「階層化フォーム」タブから「フォームを開く」を押します。初回起動時は、まだ解析結果が読み込まれていない状態です。
           </p>
           <div className="grid gap-6">
-            <KaisoImage src="/tools/kaiso/images/tools-ribbon-tab.png" alt="リボンの階層化フォームタブ" caption="「階層化フォーム」タブ。左の「フォームを開く」で起動します。右の「ツール」には、リボンエディターや数式の流れなどの道具が並びます（v3.1.0.58）。" />
+            <KaisoImage src="/tools/kaiso/images/tools-ribbon-tab.png" alt="リボンの階層化フォームタブ" caption="「階層化フォーム」タブ。左の「VBA」グループの「フォームを開く」で起動します。右には「シートを見る」「便利な道具」「ヘルプ」のグループが並びます（v3.1.0.59）。" />
             <KaisoImage src="/tools/kaiso/images/03-03.jpg" alt="階層化フォーム初回起動直後" caption="初回表示では、読み込み前の空のペインが表示されます。" />
           </div>
         </div>
