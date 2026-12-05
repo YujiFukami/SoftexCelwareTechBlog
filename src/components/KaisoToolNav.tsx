@@ -1,5 +1,6 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
+import { KaisoNavLinks } from "./KaisoNavLinks";
 
 const pages = [
   { href: "/tools/kaiso", label: "概要" },
@@ -19,7 +20,7 @@ const pages = [
   { href: "/tools/kaiso/releases/v3-1-0-58", label: "更新情報" },
 ];
 
-// リボンの「ツール」グループの機能 (v3.1.0.58〜)
+// リボンの「階層化フォーム」タブの道具 (v3.1.0.58〜)
 const toolPages = [
   { href: "/tools/kaiso/features/ribbon-editor", label: "リボンエディター" },
   { href: "/tools/kaiso/features/name-list", label: "名前定義の一覧" },
@@ -29,41 +30,7 @@ const toolPages = [
 ];
 
 export function KaisoToolNav() {
-  return (
-    <nav className="mb-8 rounded-lg border border-gray-200 bg-gray-50 p-3">
-      <div className="flex flex-wrap gap-2">
-        {pages.map((page) => (
-          <Link
-            key={page.href}
-            href={page.href}
-            className="rounded border border-gray-200 bg-white px-3 py-1.5 text-sm font-medium text-gray-700 hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700"
-          >
-            {page.label}
-          </Link>
-        ))}
-        <a
-          href="https://yujifukami.github.io/IKI-Kaiso-VSTO/"
-          target="_blank"
-          rel="noopener noreferrer"
-          className="rounded bg-blue-600 px-3 py-1.5 text-sm font-medium text-white hover:bg-blue-700"
-        >
-          ダウンロード
-        </a>
-      </div>
-      <div className="mt-2 flex flex-wrap items-center gap-2 border-t border-gray-200 pt-2">
-        <span className="px-1 text-xs font-medium text-gray-500">ツール</span>
-        {toolPages.map((page) => (
-          <Link
-            key={page.href}
-            href={page.href}
-            className="rounded border border-gray-200 bg-white px-3 py-1.5 text-sm font-medium text-gray-700 hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700"
-          >
-            {page.label}
-          </Link>
-        ))}
-      </div>
-    </nav>
-  );
+  return <KaisoNavLinks pages={pages} toolPages={toolPages} downloadUrl="https://yujifukami.github.io/IKI-Kaiso-VSTO/" />;
 }
 
 export function KaisoImage({
