@@ -29,3 +29,14 @@ For articles in `content/vba` that explain reusable Excel VBA generic procedures
 8. Short summary.
 
 Do not add customization examples by default. Keep the article focused on "when to use it", "how to call it", and "what the code is doing".
+
+## Kaiso Tool Guide Pages (owned by the Kaiso project)
+
+The Kaiso (階層化フォーム) tool guide is edited and published directly by the Kaiso development project, from its own clone. Article work must not edit these paths:
+
+- `src/app/tools/kaiso/**`
+- `src/components/KaisoToolNav.tsx`
+- `public/tools/kaiso/**`, `public/downloads/tools/kaiso/**`
+- The `/tools/kaiso` entries in `src/app/sitemap.ts`, the Kaiso card in `src/app/tools/page.tsx`, and the case entry with `toolGuideUrl: "/tools/kaiso"` in `src/lib/cases.ts`
+
+The Kaiso project, in turn, edits only those paths. Kaiso commits start with `Kaiso guide: `. Stage files by name (never `git add -A` or `publish_articles.bat`) and `git pull --rebase` before pushing.
