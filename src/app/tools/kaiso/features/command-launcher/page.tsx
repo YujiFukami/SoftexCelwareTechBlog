@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { KaisoGuidePage, KaisoNote, KaisoSection, KaisoSteps } from "@/components/KaisoToolNav";
+import { KaisoGuidePage, KaisoImage, KaisoNote, KaisoSection, KaisoSteps } from "@/components/KaisoToolNav";
 
 export const metadata: Metadata = {
   title: "コマンド呼び出し（Ctrl+Shift+P で機能を呼ぶ）",
@@ -35,6 +35,7 @@ export default function KaisoCommandLauncherPage() {
       }
     >
       <KaisoSection title="使い方">
+        <KaisoImage src="/tools/kaiso/images/command-launcher-use.png" alt="リボンの「コマンド呼び出し」か Ctrl+Shift+P で、画面の左下に入力欄が出る。言葉を打って実行し、［▼ 一覧］で登録済みの言葉を見る" caption="リボンのボタンか Ctrl+Shift+P で入力欄を出し、言葉を打って実行します。［▼ 一覧］（Ctrl+L）で登録済みの言葉を確かめられます。" />
         <KaisoSteps
           steps={[
             <>Ctrl+Shift+P を押します（リボンの「階層化フォーム」タブ →「VBA」グループの「コマンド呼び出し」でも出ます）。入力欄はステータスバーのすぐ上に出て、まわりが一瞬黄色く光ります。</>,
@@ -72,6 +73,7 @@ export default function KaisoCommandLauncherPage() {
       </KaisoSection>
 
       <KaisoSection id="register" title="リボンから選んで言葉を登録する">
+        <KaisoImage src="/tools/kaiso/images/command-launcher-register.png" alt="［▼］→「リボンから選んで言葉を登録」→ リボンの太字ボタンを選ぶ → 言葉 bold を登録 → 一覧に出る" caption="例：ホームタブの「太字」を言葉 bold で登録すると、次からは Ctrl+Shift+P →「bold」の 2 ステップで呼べます。" />
         <KaisoSteps
           steps={[
             <>リボンの「コマンド呼び出し」の［▼］→「リボンから選んで言葉を登録…」を押します（入力欄の［＋ 登録］か、言葉 add でも）。下に案内の帯が出ます。</>,
@@ -91,6 +93,7 @@ export default function KaisoCommandLauncherPage() {
       </KaisoSection>
 
       <KaisoSection id="hotkey" title="呼び出しのキーを変える">
+        <KaisoImage src="/tools/kaiso/images/command-launcher-hotkey.png" alt="［▼］→「呼び出しのキーを変える」で、新しいキーを決める画面が開く" caption="［▼］→「呼び出しのキーを変える…」で、呼び出しのキーを決める画面が開きます。" />
         <KaisoSteps
           steps={[
             <>リボンの「コマンド呼び出し」の［▼］→「呼び出しのキーを変える…」を押します（入力欄の右の［⌨］か、言葉 key でも）。</>,
