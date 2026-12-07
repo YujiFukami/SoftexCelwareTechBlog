@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { KaisoGuidePage, KaisoNote, KaisoSection, KaisoSteps } from "@/components/KaisoToolNav";
+import { KaisoGuidePage, KaisoImage, KaisoNote, KaisoSection, KaisoSteps, KaisoVideo } from "@/components/KaisoToolNav";
 
 export const metadata: Metadata = {
   title: "セルの色（決めた色でセルを塗る）",
@@ -26,6 +26,8 @@ export default function KaisoCellColorPage() {
       }
     >
       <KaisoSection title="使い方">
+        <KaisoVideo src="/tools/kaiso/videos/cell-color.mp4" poster="/tools/kaiso/images/cell-color-movie-poster.png" caption="数量のセルを選んで［入力］を押すと黄色に塗られ、［戻す］で元に戻ります（見本のデータ）。" />
+        <KaisoImage src="/tools/kaiso/images/cell-color-ribbon.png" alt="リボンの「階層化」タブの「セルの色」グループ。色のボタン（入力・計算式・外部参照）、戻す、設定" caption="「階層化」タブの「セルの色」グループ。色のボタンの四角は、登録した色で表示されます。" />
         <KaisoSteps
           steps={[
             <>塗りたいセルを選びます（離れた範囲もまとめて選べます）。</>,
@@ -61,6 +63,7 @@ export default function KaisoCellColorPage() {
             </tbody>
           </table>
         </div>
+        <KaisoImage src="/tools/kaiso/images/cell-color-result.png" alt="見積の表で、数量を黄、単価を青、金額と合計を緑に塗り分けた所" caption="塗り分けの例：数量＝入力（黄）、単価＝外部参照（青）、金額・小計・合計＝計算式（緑）。" />
         <p>色のボタンは 6 個までリボンに並びます。7 個目からは［ほかの色］の中に入ります。</p>
       </KaisoSection>
 
@@ -74,6 +77,7 @@ export default function KaisoCellColorPage() {
       </KaisoSection>
 
       <KaisoSection id="settings" title="色を登録・変更する">
+        <KaisoImage src="/tools/kaiso/images/cell-color-settings.png" alt="セルの色の設定の画面。左に登録した色の一覧、右に名前・言葉・色。色を選ぶメニューを開いた所" caption="［設定］の画面。左で色を足す・消す・並べ替え、右で名前・言葉・色を決めます。" />
         <KaisoSteps
           steps={[
             <>「セルの色」グループの［設定］を押します。</>,
