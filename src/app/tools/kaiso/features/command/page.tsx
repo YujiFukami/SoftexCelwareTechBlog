@@ -33,7 +33,7 @@ export default function KaisoCommandPage() {
     >
       <KaisoSection title="使い始め方">
         <ol className="list-decimal space-y-2 pl-5">
-          <li>リボンの「階層化フォーム」タブ →「フォームを開く」で階層化フォームを開き、解析します。</li>
+          <li>リボンの「階層化」タブ →「フォームを開く」で階層化フォームを開き、解析します。</li>
           <li>フォームの「コマンド」タブを開きます。</li>
           <li>入力欄にコマンドを打って Enter を押します。結果は下の出力欄に出ます。</li>
           <li>結果の行をダブルクリックすると、VBE のその場所が開きます。</li>

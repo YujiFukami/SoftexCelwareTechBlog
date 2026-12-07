@@ -103,9 +103,9 @@ export default function KaisoInstallPage() {
             STEP 5: Excelで起動確認する
           </h2>
           <p className="mb-4 text-sm leading-7 text-gray-700">
-            Excelを開き、リボンに「階層化フォーム」タブが表示されていれば導入完了です（v3.1.0.57 までは、開発タブの中の「階層化フォーム」グループでした）。
+            Excelを開き、リボンに「階層化」タブが表示されていれば導入完了です（v3.1.0.57 までは、開発タブの中の「階層化フォーム」グループでした）。
           </p>
-          <KaisoImage src="/tools/kaiso/images/02-11.jpg" alt="階層化フォームの起動ボタン" caption="「フォームを開く」ボタンが表示されます（画面は v3.1.0.57 までの開発タブのものです。v3.1.0.58 からは専用の「階層化フォーム」タブにあります）。" />
+          <KaisoImage src="/tools/kaiso/images/02-11.jpg" alt="階層化フォームの起動ボタン" caption="「フォームを開く」ボタンが表示されます（画面は v3.1.0.57 までの開発タブのものです。v3.1.0.58 からは専用の「階層化」タブにあります）。" />
         </div>
 
         <div>

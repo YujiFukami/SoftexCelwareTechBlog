@@ -38,7 +38,7 @@ export default function KaisoCommandLauncherPage() {
         <KaisoImage src="/tools/kaiso/images/command-launcher-use.png" alt="リボンの「コマンド呼び出し」か Ctrl+Shift+P で、画面の左下に入力欄が出る。言葉を打って実行し、［▼ 一覧］で登録済みの言葉を見る" caption="リボンのボタンか Ctrl+Shift+P で入力欄を出し、言葉を打って実行します。［▼ 一覧］（Ctrl+L）で登録済みの言葉を確かめられます。" />
         <KaisoSteps
           steps={[
-            <>Ctrl+Shift+P を押します（リボンの「階層化フォーム」タブ →「VBA」グループの「コマンド呼び出し」でも出ます）。入力欄はステータスバーのすぐ上に出て、まわりが一瞬黄色く光ります。</>,
+            <>Ctrl+Shift+P を押します（リボンの「階層化」タブ →「VBA」グループの「コマンド呼び出し」でも出ます）。入力欄はステータスバーのすぐ上に出て、まわりが一瞬黄色く光ります。</>,
             <>言葉を打つと、合う候補に絞られます。候補があれば一覧が自動で出ます。</>,
             <>Enter で実行します。Tab で候補の言葉を補い（続けて押すと次の候補）、↑↓ で選び、Esc で閉じます。</>,
           ]}
