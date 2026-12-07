@@ -1,0 +1,25 @@
+/* 階層化フォームの使い方のページのボタン・カードの動き (2026-12-07)。.kaiso-ui の中だけに効く。
+   ページ上部のナビ (KaisoNavLinks) は自前のクラスで動きを付けているので、ここでは除く。 */
+.kaiso-ui main a.rounded:not(nav a),
+.kaiso-ui a.rounded:not(nav a),
+.kaiso-ui a.rounded-lg:not(nav a) {
+  transition: transform 150ms ease-out, box-shadow 150ms ease-out, background-color 150ms ease-out, border-color 150ms ease-out;
+}
+.kaiso-ui a.rounded:not(nav a):hover,
+.kaiso-ui a.rounded-lg:not(nav a):hover {
+  transform: translateY(-2px);
+  box-shadow: 0 6px 14px rgba(37, 99, 235, 0.18);
+}
+.kaiso-ui a.rounded:not(nav a):active,
+.kaiso-ui a.rounded-lg:not(nav a):active {
+  transform: translateY(0) scale(0.97);
+  box-shadow: 0 1px 3px rgba(37, 99, 235, 0.2);
+}
+.kaiso-ui a.rounded:not(nav a):focus-visible,
+.kaiso-ui a.rounded-lg:not(nav a):focus-visible {
+  outline: 2px solid #60a5fa;
+  outline-offset: 2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .kaiso-ui a { transition: none !important; transform: none !important; }
+}
