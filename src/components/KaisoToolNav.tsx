@@ -17,7 +17,7 @@ const pages = [
   { href: "/tools/kaiso/customize", label: "設定" },
   { href: "/tools/kaiso/vba-api", label: "VBA連携" },
   { href: "/tools/kaiso/troubleshoot", label: "FAQ" },
-  { href: "/tools/kaiso/releases/v3-1-0-60", label: "更新情報" },
+  { href: "/tools/kaiso/releases/v3-1-0-61", label: "更新情報" },
 ];
 
 // リボンの「階層化」タブの道具 (v3.1.0.58〜。v3.1.0.59 で目的別のグループに並べ替え)
@@ -30,6 +30,7 @@ const toolPages = [
   { href: "/tools/kaiso/features/tools", label: "便利な道具" },
   { href: "/tools/kaiso/features/cell-color", label: "セルの色" },
   { href: "/tools/kaiso/features/bookmark", label: "ブックマーク" },
+  { href: "/tools/kaiso/features/feedback", label: "ご意見・ご要望" },
 ];
 
 export function KaisoToolNav() {
