@@ -1,0 +1,150 @@
+---
+title: "VSTOで数式の参照元・参照先を矢印と動く点線で重ねて見せる"
+category: "vsto"
+slug: "formula-flow-precedents-dependents-overlay"
+tags: ["VSTO", "C#", "WinForms", "Excel", "GDI+", "UpdateLayeredWindow"]
+description: "Excel標準の参照元のトレースは矢印がブックに残り、値も番号も出ません。数式を自分で読んで参照のつながりを作り、透明度つきの重ね窓に番号・矢印・動く点線を描く方法と、作るときにはまった所をまとめます。"
+date: "2026-12-08"
+---
+
+Excelの［参照元のトレース］は便利ですが、矢印がシートに残り、どのセルがどの値で計算に効いているのかまでは分かりません。そこで、<Term>VSTO</Term>アドインで、選んだセルの参照元と参照先を、番号・矢印・動く点線でExcelの上に重ねて見せる機能を作りました。
+
+この記事では、参照のつながりの作り方、透明度つきの重ね窓、動く点線の描き方と、作るときにはまった所を説明します。公開ツール「[階層化フォーム](/tools/kaiso)」の「[数式の流れ](/tools/kaiso/features/formula-flow)」として使えるようにした機能です。
+
+## 標準のトレースとの違い
+
+| | 標準のトレース | 今回の重ね表示 |
+|---|---|---|
+| ブック | 矢印がシートに残る | 何も書かない（重ね窓に描くだけ） |
+| 番号 | なし | ①②…（一覧と同じ番号） |
+| 値 | なし | 「作り方」として `①3600 × (1 + ②0.1) ＝ 3960` |
+| さかのぼり | 1段ずつ押す | 元の元まで一度に（段数と個数に上限） |
+| 別のシート | 点線とシートの絵だけ | 一覧に出る。そのシートを開くと枠と番号 |
+| 選んだ物 | 区別なし | 一覧で選んだセルの矢印だけが動き、ほかは薄く |
+
+ブックに書かないので、元に戻す履歴も消えず、保存済みの状態も変わりません。重ね窓の基本は「[VSTOで、セル範囲をブックを変えずに重ね表示で強調する](/articles/vsto/range-overlay-highlight-no-change)」と同じです。
+
+## 参照のつながりを作る
+
+数式を自分で読む方法と、Excelに聞く方法を組み合わせました。
+
+| 何を | どうやって | 理由 |
+|---|---|---|
+| セルの参照元 | `Formula2` を字句解析 | 別のシートの参照や名前も取れる。参照の位置が分かるので「作り方」の文が作れる |
+| 範囲（B5:B7）の参照元 | `Range.DirectPrecedents` | 範囲の中の各セルの参照をまとめて取れる（同じシートだけ） |
+| 参照先 | `Range.DirectDependents` | 全セルを自分で読むと重い（同じシートだけ） |
+| 名前 | シートの `Names`、次にブックの `Names` から `RefersToRange` | 定数や数式の名前は範囲でないので線にしない |
+
+- `DirectPrecedents` と `DirectDependents` は、見つからないときに例外を投げます。try/catchで包みます。
+- 参照先は、並んだセルが1つの範囲（`E2:G2`）で返ります。20セルまではセル1つずつに分けると、先の先で範囲が重なって分かりにくくなるのを防げます。
+
+数式の字句解析（<Term>Lexer</Term>）では、次の点に気をつけました。
+
+- 文字列 `"A1"` と配列定数 `{…}` の中は参照として見ない
+- `LOG10(` は関数。`ABCD1` や `XFE1` は列の範囲外なので名前として扱う
+- `3:5` は行の範囲で、数ではない
+- `A1#`（スピル）、`'It''s'!B2`、`[Book.xlsx]Sheet1!A1`（別のブック）、`Sheet1:Sheet3!B2`（3D参照）、`表1[金額]`（構造化参照）
+
+字句解析の部分はExcelがなくても動く形にして、自動テストで確かめられるようにしました。
+
+## 透明度つきの重ね窓
+
+最初は、マゼンタを透明にする `TransparencyKey` の重ね窓を使いました。しかし、この方式でアンチエイリアス（ぼかし）を使うと、線のふちがピンクににじみます。矢印の曲線をきれいに描くため、1ピクセルずつ透明度を持てる `UpdateLayeredWindow` の窓に変えました。
+
+~~~csharp
+// CreateParams: WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE
+// WndProc: WM_NCHITTEST に HTTRANSPARENT を返し、クリックを Excel へ素通しする
+public void Present(Bitmap bmp /* Format32bppArgb */, Point at)
+{
+    IntPtr screen = GetDC(IntPtr.Zero), mem = CreateCompatibleDC(screen);
+    IntPtr hb = bmp.GetHbitmap(Color.FromArgb(0)), old = SelectObject(mem, hb);
+    var size = new SIZE { W = bmp.Width, H = bmp.Height };
+    var src = new POINT();
+    var dst = new POINT { X = at.X, Y = at.Y };
+    var blend = new BLENDFUNCTION { Op = 0, Flags = 0, Alpha = 255, Format = 1 /* AC_SRC_ALPHA */ };
+    UpdateLayeredWindow(Handle, screen, ref dst, ref size, mem, ref src, 0, ref blend, 2 /* ULW_ALPHA */);
+    SelectObject(mem, old); DeleteObject(hb); DeleteDC(mem); ReleaseDC(IntPtr.Zero, screen);
+}
+~~~
+
+- 窓の大きさは、Excelの窓全体ではなく、シートの見えている所だけにします。毎回描く絵が小さくて済みます。
+- 初めて出すときは、`Show()` の前に `Bounds` を合わせます。`Show()` が窓の大きさを `Bounds` に戻すためです。
+- 描画は `Graphics` に `TranslateTransform(-area.X, -area.Y)` をかけて、画面の座標のまま描きます。
+- 文字は `TextRenderingHint.AntiAliasGridFit` で描きます。ClearTypeは透明の上では使えません。番号は塗った丸の上に書きます。
+
+## 動く点線を描く
+
+GDI+のペンの `DashOffset` を少しずつ変えると、点線が流れて見えます。
+
+~~~csharp
+pen.DashStyle = DashStyle.Custom;
+float u = 7 * s / width, v = 5 * s / width;     // DashPattern はペンの幅を 1 とした単位
+pen.DashPattern = new[] { u, v };
+float period = u + v;
+pen.DashOffset = period - (phase / 12f) * period; // phase を 0→12 と増やす＝オフセットが減る＝元→先へ流れる
+~~~
+
+- `DashOffset` を増やすと、模様は**始点の方へ**ずれます。元から先へ流したいときは、オフセットを減らします。
+- タイマーは40ms。Excelへの位置の問い合わせは2回に1回にし、点線は毎回描き直します。動く線が無いときは描き直しません。
+- 線の下に白い太い線を敷くと、セルの罫線や文字の上でも見えます。
+
+## 矢印のつなぎ方
+
+最初は「相手が右なら右の辺から左の辺へ、下なら下の辺から上の辺へ」と順に当てていました。すると、斜め下の隣のセル（E2からD5）で「相手が左」と判定され、列の境目に沿った縦線になりました。
+
+横のすき間と縦のすき間を比べ、大きい方の向きでつなぐと自然になります。
+
+~~~csharp
+float gx = Math.Max(b.Left - a.Right, a.Left - b.Right);
+float gy = Math.Max(b.Top - a.Bottom, a.Top - b.Bottom);
+if (gx >= gy) { /* 左右の辺どうしをつなぐ */ } else { /* 上下の辺どうしをつなぐ */ }
+~~~
+
+同じ列や同じ行どうしは、遠いほど大きくふくらむ弧にします。見せ方の考え方は「[数式導出をSTEPで見せる学習UIの作り方](/articles/vanillajs/formula-derivation-step-ui)」のWeb版と同じです。
+
+## 見えていないセルは描かない
+
+ウィンドウ枠の固定で隠れたセルを、スクロールする枠の座標で測ると、固定された上の枠の中の違う所を指してしまいます。どの枠（Pane）の `VisibleRange` とも重ならないセルは、枠も番号も線も描きません（一覧には出します）。番号の丸は、見えている所の中に収めて、1行目やA列で切れないようにしました。
+
+## つまずきどころ
+
+### DirectPrecedentsが選択の変更イベントを出す
+
+範囲に `DirectPrecedents` を聞くと、選択は変わらないのに `SheetSelectionChange` が来ます。選んだセルについていく作りだと、作り直すたびにまたイベントが来て、作り直しが止まらなくなりました。作っている間はフラグを立て、その間に来た `SheetSelectionChange` と `SheetChange` は無視します。
+
+試験用に「作り直した回数」を外から見られるようにしておくと、こうした繰り返しにすぐ気づけます。
+
+### 外のPowerShellから直接呼ぶと窓が固まる
+
+試験で、PowerShellから `COMAddIns.Item(...).Object` のメソッドを直接呼ぶと、窓の `Shown` が来ない、窓が応答しない、終了時にExcelが応答なしになる、という症状が出ました。外からの呼び出しがExcelの画面のスレッドで動かないためです。詳しくは「[VSTOアドインを外から呼ぶと固まる原因と、ClrMDで止まった所を見る方法](/articles/vsto/external-com-call-ui-thread-freeze-clrmd)」にまとめました。
+
+試験では、ブックにVBAの関数を入れて `$xl.Run()` で呼ぶと、画面のスレッドで動きます。
+
+~~~vb
+Function FlowToggle() As Boolean
+    FlowToggle = Application.COMAddIns("MyAddin").Object.ToggleFormulaFlow
+End Function
+~~~
+
+念のため、アドイン側も `Shown` に頼らず、`form.Show()` の直後に開始処理を呼ぶ形にしました。
+
+### 試験の撮影で画面から写さない
+
+画面からそのまま写す（`CopyFromScreen`）と、試しのExcelが前に出ていないときに、ほかのアプリの画面が写ることがありました。窓ごとに `PrintWindow(hwnd, hdc, 2)`（PW_RENDERFULLCONTENT）で絵にし、Excelの窓の絵の上に重ねる方が安全です。ただし、`UpdateLayeredWindow` の重ね窓は `PrintWindow` では写らないことがあるので、その部分は試験用の文字の出力で確かめました。撮影の工夫は「[VSTOアドインの使い方ページ用に、画面写真と短い動画を自動で撮る](/articles/vsto/auto-capture-usage-screenshots-videos)」にまとめています。
+
+### そのほか
+
+- WinFormsの `CheckBox` は<Term>UI Automation</Term>のToggleに対応していません。子窓を `EnumChildWindows` で探して `BM_CLICK` を送ります。
+- 1000行の数式から参照されるセルでも、参照先は範囲1つにまとまって返るので、数十msで済みました。
+
+## ほかへの使い方
+
+- 条件付き書式や入力規則の `Formula1` を同じ字句解析で読めば、どこを見ている書式かを矢印で出せます。
+- グラフの `SeriesCollection(i).Formula` の参照を拾えば、グラフから元の範囲へ矢印を引けます。
+- 名前定義の範囲の強調も、この透明度つきの重ね窓に乗せ替えると、ぼかし付きで描けます。
+
+## 関連記事
+
+- [VSTOで、セル範囲をブックを変えずに重ね表示で強調する](/articles/vsto/range-overlay-highlight-no-change)
+- [数式導出をSTEPで見せる学習UIの作り方](/articles/vanillajs/formula-derivation-step-ui)
+- [VSTOアドインを外から呼ぶと固まる原因と、ClrMDで止まった所を見る方法](/articles/vsto/external-com-call-ui-thread-freeze-clrmd)

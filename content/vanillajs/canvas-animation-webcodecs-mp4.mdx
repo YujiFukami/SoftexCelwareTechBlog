@@ -1,0 +1,99 @@
+---
+title: "CanvasのアニメーションをWebCodecsでMP4に保存する（サーバー不要）"
+category: "vanillajs"
+slug: "canvas-animation-webcodecs-mp4"
+tags: ["Canvas", "WebCodecs", "MP4", "H.264", "Vanilla JS", "動画書き出し"]
+description: "ブラウザのCanvasで動くアニメーションを、サーバーを使わずにMP4（H.264）で保存する方法です。1コマずつ描いてVideoEncoderで圧縮し、mp4-muxerで詰めるので、重い絵でもコマが飛びません。"
+date: "2026-12-08"
+---
+
+ブラウザの Canvas で動く作図ツールのアニメーションを、X などに載せるために MP4 で保存したいことがあります。静的サイトなので、サーバーで変換はできません。
+
+この記事では、<Term>WebCodecs</Term> の `VideoEncoder` と、小さなライブラリ mp4-muxer を使い、ブラウザだけで MP4 を作る方法を紹介します。
+
+## よくある方法の問題
+
+| 方法 | 問題 |
+|---|---|
+| `canvas.captureStream()` と `MediaRecorder` | 画面で再生しながら録るので、1コマが重いとコマが飛び、長さもずれる。Chrome の既定は WebM |
+| ffmpeg.wasm | 30MB 級で、ページが重くなる |
+
+## 1コマずつ描いて圧縮する
+
+実時間で録るのではなく、「コマ番号 → 時刻」で1コマずつ作ります。重い模様でもコマは飛びません。作る時間が延びるだけです。
+
+使う部品は mp4-muxer（MIT ライセンス、1ファイル約 74KB）です。`npm pack mp4-muxer@5` で取得し、`build/mp4-muxer.js` とライセンスを `vendor/` に置きます。読み込むとグローバルに `Mp4Muxer` ができます。ページを重くしないよう、動画ボタンを押したときだけ `script` 要素を足して読み込みます。後継に Mediabunny がありますが、この用途では mp4-muxer で問題なく動きます。
+
+~~~js
+// 使える形を選ぶ（H.264 を優先し、だめなら VP9 などへ）
+const candidates = ['avc1.640032', 'avc1.4d0032', 'avc1.42e032'];
+let config;
+for (const codec of candidates) {
+  const c = { codec, width: 1080, height: 1080, bitrate: 12_000_000, framerate: 30, avc: { format: 'avc' } };
+  if ((await VideoEncoder.isConfigSupported(c)).supported) { config = c; break; }
+}
+
+const muxer = new Mp4Muxer.Muxer({
+  target: new Mp4Muxer.ArrayBufferTarget(),
+  video: { codec: 'avc', width: 1080, height: 1080, frameRate: 30 },
+  fastStart: 'in-memory'   // moov を先頭に置き、SNS やブラウザですぐ再生できるようにする
+});
+
+let encodeError = null;
+const encoder = new VideoEncoder({
+  output: (chunk, meta) => muxer.addVideoChunk(chunk, meta),
+  error: (e) => { encodeError = e; }
+});
+encoder.configure(config);
+
+const canvas = document.createElement('canvas');  // 使い回す
+canvas.width = canvas.height = 1080;
+for (let i = 0; i < frameCount; i++) {
+  drawFrame(canvas, i / (frameCount - 1));         // そのコマを描く
+  const frame = new VideoFrame(canvas, {
+    timestamp: Math.round(i * 1e6 / fps),
+    duration: Math.round(1e6 / fps)
+  });
+  encoder.encode(frame, { keyFrame: i % (fps * 2) === 0 });
+  frame.close();                                   // 閉じないとメモリがあふれる
+  do { await new Promise(r => setTimeout(r, 0)); } // 画面の更新と「やめる」を受け付ける
+  while (encoder.encodeQueueSize > 4);             // 圧縮が追いつくまで待つ
+}
+await encoder.flush();
+muxer.finalize();
+const blob = new Blob([muxer.target.buffer], { type: 'video/mp4' });
+~~~
+
+できた <Term>Blob</Term> は、`URL.createObjectURL` で `a` 要素のリンクにしてダウンロードさせます。
+
+## 作るときの気配り
+
+- `typeof VideoEncoder === 'undefined'` のブラウザ（古い Safari や Firefox など）では、「Chrome か Edge でお試しください」と出します。
+- 作っている間は、進み具合の窓と「やめる」ボタンを出します。終わったら、押す前の模様と表示位置に戻します。
+- 線幅は PNG 保存と同じく、画面で見えている割合で描きます（`画面の線幅 × 1080 / 画面の表示幅`）。
+- 12Mbps・1080×1080 で、細い線が何千本ある模様でも、5 秒の動画が約 5MB でした。
+
+## つまずきどころ
+
+### ヘッドレス Chrome で測ると極端に遅い
+
+`--disable-gpu` を付けた<Term>ヘッドレス</Term>の Chrome で試すと、2 秒の動画に 100 秒かかりました。遅いのは圧縮ではありません。`new VideoFrame(canvas)` のときに、溜まっていた Canvas の描画（細い線何千本）がソフトウェアで実行されるためです。
+
+さらに、進み具合の窓（全面の半透明の膜）を出すと、後ろの画面の Canvas も毎回描き直され、もっと遅くなります。GPU ありで測ると 1 コマ約 11ms で、5 秒の動画が 2.2 秒で作れました。速さを測るときは `--disable-gpu` を外してください。
+
+### できた MP4 を自動で確かめる
+
+- `HTMLAnchorElement.prototype.click` を差し替えて、ダウンロードされる Blob の URL を横取りします。
+- 先頭 4〜8 バイト目が `ftyp` になっているかを見ます。
+- `video` 要素の `loadedmetadata` で長さと大きさを確かめます。
+- `currentTime` を動かして `drawImage` で Canvas に写し、中のコマを目で見ます。
+
+### シェルのバッククォート
+
+bash の `node -e "..."` の中にバッククォートを書くと、コマンドとして実行されて消えてしまいます。スクリプトはファイルに書いてから実行する方が安全です。
+
+## 関連記事
+
+- [1px未満の細い線をCanvasで描き、重なった所ほど濃くする方法](/articles/vanillajs/canvas-subpixel-line-segment-overlap)
+- [スピログラフ系の曲線を自動でなめらかに動かし続ける](/articles/vanillajs/spirograph-auto-play-smooth)
+- [Canvasで複数要素を1枚に合成してPNGダウンロードする方法](/articles/vanillajs/canvas-export)

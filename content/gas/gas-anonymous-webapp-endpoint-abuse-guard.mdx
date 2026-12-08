@@ -1,0 +1,143 @@
+---
+title: "GASで匿名の受け口を公開しても荒らされにくくする設計"
+category: "gas"
+slug: "gas-anonymous-webapp-endpoint-abuse-guard"
+tags: ["GAS", "Webアプリ", "セキュリティ", "LockService", "スクリプトプロパティ"]
+description: "配布するアプリから匿名で意見を送る受け口を、GASのWebアプリ（アクセス「全員」）で公開するときの守り方を解説します。URLや合言葉が知られる前提で、できることの絞り方、回数制限、通知、シートへの安全な書き込みが分かります。"
+date: "2026-12-08"
+---
+
+配布するアプリ（Excelアドインなど）から、名前を出さずに意見を送ってもらう受け口を作りたいことがあります。手軽なのは、<Term>Google Apps Script</Term>の<Term>Webアプリ</Term>をアクセス「全員（匿名を含む）」で公開する方法です。
+
+ただし、配ったアプリの中身は読まれます。この記事では、URLも合言葉も知られる前提で、荒らされにくくする守り方をまとめます。
+
+## 前提：秘密はアプリに入れられない
+
+- 配ったDLLやスクリプトは読まれます。GASのURLや合言葉は、いずれ知られると考えます。
+- APIキーやサービスアカウントの鍵をアプリに入れて守る作りはできません。
+
+そのため、**守りは全部GASの側で行います**。
+
+## 1. 受け口でできることを絞る
+
+受け口の処理は「1行足す」と「持ち主に知らせる」だけにします。読む・消す・直す処理は入れません。
+
+こうしておけば、URLを知られても、たまった意見は読めません。スクリプトには `@OnlyCurrentDoc` も付け、触れるのを紐づいたシートだけにします。
+
+たまった物を見る画面が欲しくなっても、受け口のスクリプトには足しません。別のスクリプトを作り、公開範囲を自分だけにします（詳しくは[画像の記事](/articles/gas/gas-drive-file-scope-image-cell-preview)で触れます）。
+
+## 2. 確かめる順を決める
+
+届いた内容は、次の順で確かめます。
+
+| 順 | 確かめること | 例 |
+| --- | --- | --- |
+| 1 | 形 | JSONとして読めるか、値の種類、送り主の番号の形 |
+| 2 | 合言葉 | アプリに入れた合言葉と一致するか |
+| 3 | 文字数 | 本文が上限を超えていないか |
+| 4 | 回数 | 送り主ごと・全体の上限を超えていないか |
+
+だめなときは `{ ok: false, reason }` だけを返します。中の様子（件数や設定値）は返しません。合言葉は知られる前提なので、機械的な送り付けを減らす程度の役割と考えます。
+
+## 3. 回数はスクリプトプロパティで数える
+
+回数は<Term>スクリプトプロパティ</Term>に日付ごとのキーで持ち、<Term>LockService</Term>の中で数えます。
+
+| 単位 | 上限の例 |
+| --- | --- |
+| 送り主1人・1分 | 1件 |
+| 送り主1人・1日 | 5件 |
+| 全体・1日 | 200件 |
+
+~~~js
+function countUp_(key, limit) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    const props = PropertiesService.getScriptProperties();
+    const n = Number(props.getProperty(key) || 0);
+    if (n >= limit) return false;
+    props.setProperty(key, String(n + 1));
+    return true;
+  } finally {
+    lock.releaseLock();
+  }
+}
+~~~
+
+- <Term>CacheService</Term>は最長6時間しか持たないので、1日の数には使えません。
+- 日が変わったら、前の日のキーを消します。消さないとプロパティがたまり続けます。
+
+## 4. 知らせの宛先は公開した人に固定する
+
+新しい意見が届いたら、持ち主にメールで知らせます。宛先は `Session.getEffectiveUser().getEmail()`（公開した人）に固定します。
+
+送られた中身から宛先を取ってはいけません。他人へメールを送る踏み台にされます。本文は文字だけにします。
+
+- 1日20通を超えたら、メールは送らず数だけ数えます。毎朝の時間トリガーで「ほかN件」の1通にまとめて送ります。
+- `noReply` オプションはGoogle Workspaceの人しか使えないので付けません。
+
+## 5. シートに書くときの注意
+
+- 日時の列のほかは、書式なしテキスト（`@`）にしてから書きます。
+- 先頭が `=` `+` `-` `@` の値には、頭に `'` を付けます。`=HYPERLINK(…)` のような値も文字のまま入ります。
+- 最後の行は `getLastRow()` ではなく、A列の `getNextDataCell(SpreadsheetApp.Direction.UP)` で求めます。書式だけ入った行に引きずられません。
+
+## 6. 試しと本物を、同じ公開のまま分ける
+
+URLに `?t=1` を付けたときは「試し」シートに書き、回数も別に数え、メールの件名に【試し】を付けます。配るアプリは付けません。
+
+試しも本物も、確かめる内容と上限は同じです。`?t=1` を悪用されても、本物のシートには何も起きません。
+
+## 7. 公開の手順
+
+`appsscript.json` は次の形にします。
+
+~~~json
+{
+  "webapp": {
+    "executeAs": "USER_DEPLOYING",
+    "access": "ANYONE_ANONYMOUS"
+  },
+  "oauthScopes": [
+    "https://www.googleapis.com/auth/spreadsheets.currentonly",
+    "https://www.googleapis.com/auth/script.send_mail",
+    "https://www.googleapis.com/auth/userinfo.email",
+    "https://www.googleapis.com/auth/script.scriptapp"
+  ]
+}
+~~~
+
+- `script.scriptapp` は、毎朝のまとめ用トリガーを作るために入れています。
+- `clasp push` のあと、デプロイを作ります。
+- **最初の1回は、持ち主がエディタで関数（トリガーを作る関数など）を実行して許可を出します**。これをしないと、呼び出した側にGoogleの許可画面のHTMLが返ります。
+- 本番は試し用とは別のデプロイにします。直すときは `clasp redeploy` で同じデプロイIDを更新し、URLを変えません。
+
+## アプリの側のポイント
+
+| 項目 | やり方 |
+| --- | --- |
+| 送り方 | `text/plain` でJSONを送る |
+| 転送 | GASは302で別のホストへ回すので、自動の転送を有効にする |
+| 返事の確かめ | JSONでなければ（許可画面・ログイン画面）「思っていない返事」として扱う |
+| 待ち時間 | 10秒まで |
+| プロキシ | OSのプロキシ設定を使う |
+| 送る前 | 送る中身を全部見せてから送る |
+| 送り主の番号 | PCごとの乱数。名前やPC名は入れない |
+
+## 試し方
+
+- 公開する前に、Node.jsの `vm` に `SpreadsheetApp`・`PropertiesService`・`MailApp` などの作り物を入れて、受け口のコードを動かします。時計を進めれば、回数の上限や日の切り替わりも確かめられます。
+- Windowsでコマンドラインから日本語を引数で送ると、文字化けすることがあります。受け口の問題ではありません。日本語はファイルから送るか、アプリと同じ処理から送ります。
+
+## つまずきどころ
+
+- 許可を出す前に呼ぶと、JSONではなく許可画面のHTMLが返ります。アプリ側で「JSONでない返事」を失敗として扱っておくと、原因に早く気づけます。
+- CacheServiceで1日の回数を数えると、6時間で消えて上限が効かなくなります。
+- 宛先や件名を送られた値から組み立てると、踏み台になります。
+
+## 関連記事
+
+- [GASで二重送信を防ぐ実装パターン：LockServiceと失敗時ロールバック](/articles/gas/gas-lockservice-double-submit-rollback)
+- [claspでGASを安全にpushし、既存のWebアプリURLを維持して再デプロイする](/articles/gas/clasp-gas-push-redeploy-safe)
+- [GASで受け取った画像をDriveに置き、シートに見本を出す](/articles/gas/gas-drive-file-scope-image-cell-preview)

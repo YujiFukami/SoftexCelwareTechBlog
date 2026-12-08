@@ -5,6 +5,7 @@ slug: "playwright-electron-run-as-node"
 tags: ["Electron", "Playwright", "VS Code", "環境変数", "テスト"]
 description: "VS Codeの拡張機能として動くAIエージェントなどから、PlaywrightでElectronアプリを起動すると「Process failed to launch!」になる原因と対処です。原因は引き継がれた環境変数ELECTRON_RUN_AS_NODEでした。"
 date: "2026-11-25"
+updated: "2026-12-08"
 ---
 
 VS Codeの拡張機能として動くAIエージェント（Claude Codeなど）から、<Term>Playwright</Term>の`_electron.launch()`を実行すると、`Error: Process failed to launch!`となり、<Term>Electron</Term>アプリを起動できないことがありました。
@@ -45,7 +46,40 @@ await app.close();
 - 開発版（`electron.exe`とプロジェクトフォルダ）と、ビルド済みのEXEの両方で、同じスクリプトを使い回せる。環境変数で切り替える
 - データを変える操作をするので、テスト用のデータベースで行い、終わったら元に戻す
 
+## 保存・開くの画面を、確かめのときだけ差し替える
+
+`dialog.showSaveDialog`や`dialog.showOpenDialog`はOSの画面なので、Playwrightでは押せません。`app.evaluate`でメインプロセスの`dialog`を差し替えると、アプリのコードを1行も変えずに、本当の保存の流れを通して確かめられます。
+
+~~~js
+await app.evaluate(({ dialog }, savePath) => {
+  globalThis.__asked = [];
+  dialog.showSaveDialog = async (_win, o) => {
+    globalThis.__asked.push(o.defaultPath); // 保存の画面に最初に出した名前を覚える
+    return { canceled: false, filePath: savePath ?? o.defaultPath };
+  };
+  dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [savePath] });
+}, "C:/work/test/本棚A.json");
+
+// …保存のボタンを押す…
+
+// 保存の画面に出した名前を確かめる
+const asked = await app.evaluate(() => globalThis.__asked);
+~~~
+
+`app.evaluate`の第1引数には、メインプロセスで`require("electron")`した結果が渡されるので、`dialog`をそのまま書き換えられます。
+
+「利用者が保存の画面で別の名前を付けた」場合に、付けた名前が画面や出力に反映されるかは、この差し替えでしか確かめられません。環境変数で保存先を固定するやり方では、名前を付ける場合を通らないためです。
+
+## `Process failed to launch!`が環境変数のせいではないとき
+
+`ELECTRON_RUN_AS_NODE`を消しても同じエラーになる場合は、Electron本体が入っていない可能性があります。`npm install`のあとの処理が走らず、`node_modules/electron/dist`が空のことがありました。次のコマンドで本体を取得し、`node_modules/electron/path.txt`ができれば直っています。
+
+~~~bash
+node node_modules/electron/install.js
+~~~
+
 ## 関連記事
 
 - [Electronアプリの入力欄のdatalistを、絞り込み付きの自作プルダウンに置き換える](/articles/electron/datalist-custom-picker)
+- [Electronアプリの紹介動画の素材をPlaywrightで自動録画する](/articles/electron/electron-app-promo-video-auto-recording)
 - [electron-builderでwinCodeSignの展開に失敗する（シンボリックリンクを作れない）](/articles/electron/electron-builder-wincodesign-symlink)

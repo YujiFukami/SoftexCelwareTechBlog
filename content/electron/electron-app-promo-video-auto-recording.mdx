@@ -1,0 +1,125 @@
+---
+title: "Electronアプリの紹介動画の素材をPlaywrightで自動録画する"
+category: "electron"
+slug: "electron-app-promo-video-auto-recording"
+tags: ["Electron", "Playwright", "FFmpeg", "画面録画", "CDP", "動画"]
+description: "Electronアプリの操作画面を、PlaywrightとCDPのスクリーンキャストで1920×1080（縦は1080×1920）の動画にする方法です。カーソルの表示、狙った場所のクリック、FFmpegでのmp4化、時刻のずれの注意点まで分かります。"
+date: "2026-12-08"
+---
+
+アプリの紹介動画やポートフォリオに、実際の操作画面の録画を入れたいことがあります。手で画面録画すると、操作のもたつき、通知の写り込み、解像度のばらつきが出がちです。
+
+この記事では、<Term>Electron</Term>アプリを<Term>Playwright</Term>で動かしながら、カーソル付きで1920×1080（縦長は1080×1920）の素材を自動で録る方法をまとめます。
+
+## なぜ recordVideo ではないのか
+
+| 方法 | 長所 | 短所 |
+| --- | --- | --- |
+| Playwright の `recordVideo` | 手軽 | 画質が低め |
+| CDP の `Page.startScreencast` | 高画質。コマの時刻も取れる | カーソルが写らない。mp4 化は自分でする |
+
+紹介動画の素材にするなら、CDP（<Term>Chrome DevTools Protocol</Term>）のスクリーンキャストを使い、カーソルは自分で描くのがおすすめです。
+
+## 1. 描く大きさを決める
+
+アプリ側は、環境変数で窓の大きさを変えられるようにしておきます（main で `useContentSize: true`、メニューは `win.setMenu(null)`）。そのうえで、CDP で描く細かさを指定します。
+
+~~~js
+const cdp = await page.context().newCDPSession(page);
+await cdp.send("Emulation.setDeviceMetricsOverride", {
+  width: 1600, height: 900, deviceScaleFactor: 1.2, mobile: false, // → 1920×1080
+});
+// 縦長は width: 540, height: 960, deviceScaleFactor: 2 → 1080×1920
+~~~
+
+`deviceScaleFactor` を上げると、文字やボタンが大きいまま高解像度で描かれます。窓が画面より小さくても、描く大きさは指定どおりになります。
+
+## 2. スクリーンキャストで録って、FFmpegでつなぐ
+
+~~~js
+const frames = [];
+cdp.on("Page.screencastFrame", async (f) => {
+  const file = `frames/${String(frames.length).padStart(5, "0")}.jpg`;
+  fs.writeFileSync(file, Buffer.from(f.data, "base64"));
+  frames.push({ file, t: f.metadata.timestamp });
+  await cdp.send("Page.screencastFrameAck", { sessionId: f.sessionId });
+});
+await cdp.send("Page.startScreencast", { format: "jpeg", quality: 92 });
+// …操作…
+await cdp.send("Page.stopScreencast");
+~~~
+
+画面が変わらない間はコマが来ません。そこで、<Term>FFmpeg</Term> の concat 用リストに「コマごとの長さ（次のコマとの時刻の差）」を書いて埋めます。
+
+~~~js
+const lines = frames.map((f, i) => {
+  const next = frames[i + 1];
+  const dur = next ? next.t - f.t : 0.6; // 最後のコマは固定の長さにする
+  return `file '${f.file}'\nduration ${dur.toFixed(3)}`;
+});
+fs.writeFileSync("list.txt", lines.join("\n"));
+~~~
+
+~~~bash
+ffmpeg -f concat -safe 0 -i list.txt \
+  -vf "fps=30,scale=1920:1080:flags=lanczos,format=yuv420p" \
+  -c:v libx264 -crf 17 out.mp4
+~~~
+
+## 3. カーソルを描く
+
+スクリーンキャストにはマウスカーソルが写らないので、ページに矢印を足します。
+
+- `position: fixed; pointer-events: none;` で一番手前に置いた矢印の<Term>SVG</Term>
+- `window` の `mousemove`（capture）で位置を動かす
+- `mousedown` でオレンジの輪を広げて消す（クリックした印）
+
+Playwright の `mouse.move` を、なめらかな曲線の上で16ミリ秒ごとに刻んで動かすと、人が操作しているように見えます。
+
+## 4. 狙った場所を押す
+
+3Dの画面では、押したい点の画面座標が分かりません。そこで、**確かめ用のときだけ** window に関数を出します。
+
+- 「世界の座標 → 画面の座標」を返す関数
+- 自作の移動の矢印の位置と大きさ
+- カメラを注視点のまわりに回す・寄る関数
+
+起動時のURLに `?selftest` が付いたときだけ出すようにすれば、通常の利用には影響しません。カーソルで探す動きは録画に写ってしまうので、点は計算で求めてまっすぐ押します。カメラも `setTimeout` で少しずつ動かし、急に飛ばないようにします。
+
+## 5. 静止画は録画から抜き出す
+
+Electron では `page.screenshot()` が CSS の大きさ（1600×900）でしか撮れません。フルサイズの静止画は、録画の mp4 から抜き出します。
+
+~~~bash
+ffmpeg -ss 12.5 -i out.mp4 -frames:v 1 still.png      # 12.5秒の所
+ffmpeg -sseof -0.2 -i out.mp4 -frames:v 1 last.png    # 最後の所
+~~~
+
+## Webアプリで同じことをする場合
+
+ヘッドレスのブラウザ（<Term>Puppeteer</Term> など）でWebアプリを撮るときも、考え方は同じです。
+
+- `page.setViewport({ width: 1280, height: 720, deviceScaleFactor: 1.5 })` と、`Page.startScreencast` の `maxWidth: 1920, maxHeight: 1080` で1920×1080のコマが来る
+- Webアプリの `page.screenshot()` は deviceScaleFactor が効くので、静止画はそのまま撮れる（Electron と違う所）
+- カーソルの部品は `evaluateOnNewDocument`（Playwright なら `addInitScript`）で入れる
+- 画質より手軽さを取るなら `recordVideo` でも十分。`ffmpeg-win64.exe` が無いと言われたら `npx playwright install ffmpeg` で入る
+
+## つまずきどころ
+
+- **最初のコマの時刻が古いことがある**。`startScreencast` 直後の1コマ目は、ページを開いた頃の時刻のことがあります。「録った時間」から最後のコマの長さを決めると、最後が数秒止まった動画になります。最後のコマは固定の長さにし、`ffprobe` で長さが操作の時間と合うかを見ます。
+- **ランダムな結果が映えないことがある**。「おまかせ」系のボタンは、押す直前に `Math.random` を種つきの乱数に差し替え、先にいくつか試して見栄えのよい種を選んでおきます。
+- **スクロールで固定の帯の裏に隠れる**。`scrollIntoView({ block: "nearest" })` だと、sticky の帯の下に要素が来て別の物を押すことがあります。端に近いときだけ `block: "center"` にします。
+- **画面写しにカーソルが残る**。マウスを画面の外へ動かしても、矢印の要素は最後の位置に残ります。静止画の前に `visibility: hidden` にします。
+- **WebGL の録画は長くなる**。ソフトウェア描画では、台本の時間より長い録画になります。編集側に「早送りしてよい」と伝えます。
+
+## 運用のポイント
+
+- 録画の台本はアプリのフォルダに入れず、作業用の一時フォルダに置く。アプリに足すのは「確かめのときだけ出す入口」だけにする
+- 編集で切り出し・早回しする前提で、少し長めに、ゆっくり撮る
+- 撮る前に、画面に出る名前などを見せる用に整える。個人名や顧客のデータが写っていないか、全部の録画からコマを抜き出して目で確かめる（`fps=6/長さ,scale=480:-1,tile=3x2` で6コマの一覧が作れる）
+
+## 関連記事
+
+- [VS Codeの拡張機能からPlaywrightでElectronアプリを起動できないときの対処](/articles/electron/playwright-electron-run-as-node)
+- [Electron＋React Three FiberでCADアプリを作る土台と3Dのハマりどころ](/articles/electron/electron-r3f-cad-foundation-pitfalls)
+- [納品時の操作録画から、機密を隠した短いPR動画を作る手順](/articles/hyperframes/screen-recording-redaction-pr-video)

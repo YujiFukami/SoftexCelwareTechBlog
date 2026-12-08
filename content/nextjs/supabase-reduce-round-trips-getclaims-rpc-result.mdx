@@ -1,0 +1,199 @@
+---
+title: "Supabaseの往復を減らし、Next.jsの画面とボタン操作を速くする"
+category: "nextjs"
+slug: "supabase-reduce-round-trips-getclaims-rpc-result"
+tags: ["Supabase", "Next.js", "getClaims", "RPC", "パフォーマンス", "JWT"]
+description: "Supabaseが遠いリージョンにあると、ログイン確認と読み直しの往復が積み重なり、画面もボタンも遅くなります。getClaimsで認証サーバーへの問い合わせをなくし、RPCの戻り値で画面を更新して、操作を約2秒から約0.5秒にした方法を説明します。"
+date: "2026-12-08"
+---
+
+<Term>Next.js</Term>と<Term>Supabase</Term>（`@supabase/ssr`）で作った作業記録アプリで、「画面を開くのが遅い」「ボタンの反応が遅い」と感じていました。調べると、問い合わせ1回が約0.5秒かかり、その往復が直列で4回ほど積み重なっていました。
+
+この記事では、ログイン確認の往復をなくす方法と、操作の後に読み直さず画面を更新する方法を説明します。変更後は、ボタン操作が約2秒から約0.5秒になりました。
+
+## 何が遅かったか
+
+Supabaseのプロジェクトのリージョンが利用者から遠い（例：日本からシドニー）と、問い合わせ1回に約0.5秒かかります。本番で測った値です。画面を開くたび、ボタンを押すたびに、次の往復が順番に走っていました。
+
+| 場面 | 往復の中身 | 合計 |
+|---|---|---|
+| 画面を開く | proxyの`getUser()`、画面の`getUser()`、勤務日の取得、履歴の取得 | 約2秒 |
+| ボタンを押す | RPC、`getUser()`、勤務日の取得、履歴の取得（読み直し） | 約2秒 |
+
+1回ごとの処理は軽くても、往復の回数がそのまま待ち時間になります。そこで、往復の回数を減らすことにしました。
+
+## 対策1：ログイン確認で認証サーバーに問い合わせない
+
+`auth.getUser()`は、毎回Supabaseの認証サーバーに問い合わせます。確実ですが、遠いリージョンでは1回ごとに約0.5秒かかります。
+
+### 画面（ブラウザ）側は、端末内のセッションを使う
+
+ブラウザ側では`getUser()`をやめ、端末内に保存されたセッションから利用者を取ります。通信は発生しません。
+
+~~~ts
+// lib/supabase/session.ts
+import type { SupabaseClient, User } from "@supabase/supabase-js";
+
+export async function getSessionUser(supabase: SupabaseClient): Promise<User | null> {
+  const { data: { session } } = await supabase.auth.getSession();
+  return session?.user ?? null;
+}
+~~~
+
+これで安全性が下がらないのは、データの保護をデータベースの<Term>RLS</Term>が担っているからです。データベースは、リクエストに付いたトークンの署名を検証してから行を返します。端末内の`user.id`を書き換えても、トークンそのものは本人のものなので、他人のデータには触れません。
+
+### サーバー（proxy / middleware）側は、getClaimsを使う
+
+サーバー側の<Term>Middleware</Term>（Next.js 16ではproxy）では、`getUser()`を`getClaims()`に置き換えます。
+
+~~~ts
+const { data } = await supabase.auth.getClaims();
+const user = data?.claims ?? null;
+if (!user) {
+  // ログイン画面へ転送する
+}
+~~~
+
+`getClaims()`の動きは、プロジェクトの署名の鍵の種類で変わります。
+
+| 鍵の種類 | `getClaims()`の動き |
+|---|---|
+| 非対称鍵（ES256など） | 公開鍵で署名を手元で検証する。公開鍵はプロセスの中で使い回すので、通常は通信しない |
+| 旧来の共有鍵（HS256） | 自動で`getUser()`と同じ問い合わせに戻る（遅いが安全） |
+
+プロジェクトが非対称鍵かどうかは、次のURLで確かめられます。`"alg":"ES256"`の鍵があれば、手元で検証されます。
+
+~~~bash
+curl https://<プロジェクトのref>.supabase.co/auth/v1/.well-known/jwks.json
+~~~
+
+トークンの期限が切れていれば、`getClaims()`の中でセッションが更新され、`setAll`でCookieに書き戻されます。この点は`getUser()`のときと同じです。
+
+違いが1つだけあります。別の端末でログアウトしても、<Term>JWT</Term>の期限（既定で1時間）までは、ページを開けてしまいます。ただし、データベース側はもともとJWTの検証だけで判断しているので、データの保護の強さは変わりません。
+
+### サーバーで利用者を確定する処理ではgetSessionを使わない
+
+Route Handlerなど、サーバー側で「この利用者の操作として書き込む」ような処理では、`getSession()`を使ってはいけません。Cookieは利用者が書き換えられるので、署名を検証しない`getSession()`の値は信用できないためです。サーバー側は`getClaims()`か`getUser()`を使います。
+
+## 対策2：操作の後に読み直さず、RPCの戻り値で画面を更新する
+
+ボタンを押した後、<Term>RPC</Term>で書き込み、そのあと勤務日と履歴を読み直していました。この読み直しをやめます。
+
+### RPCに更新後の行を返させる
+
+RPCが、更新した勤務日と、新しく作った履歴の行を返すようにしておきます。画面の側では、**データベースと同じ計算**で手元の状態を更新する純粋な関数を作ります。
+
+~~~ts
+type History = {
+  id: string;
+  task_name: string;
+  started_at: string;
+  ended_at: string | null;
+  duration_sec: number | null;
+  sort_order: number;
+};
+
+type RpcResult = {
+  work_day: WorkDay;
+  history: History;
+  closed_history_id: string | null;
+  first_task: boolean;
+};
+
+// 手元の状態を更新する。食い違いの疑いがあれば null を返す
+export function applyStart(state: State, r: RpcResult): State | null {
+  const maxOrder = Math.max(0, ...state.histories.map((h) => h.sort_order));
+  if (r.history.sort_order !== maxOrder + 1) return null; // 別の端末で増えている
+
+  const active = state.histories.find((h) => h.ended_at === null);
+  if ((active?.id ?? null) !== r.closed_history_id) return null; // 閉じた作業が違う
+
+  const histories = state.histories.map((h) => {
+    if (h.id !== r.closed_history_id) return h;
+    // データベースと同じ計算で閉じる
+    const end = Math.max(Date.parse(h.started_at), Date.parse(r.history.started_at));
+    return {
+      ...h,
+      ended_at: new Date(end).toISOString(),
+      duration_sec: Math.max(0, Math.floor((end - Date.parse(h.started_at)) / 1000)),
+    };
+  });
+  return { ...state, workDay: r.work_day, histories: [...histories, r.history] };
+}
+~~~
+
+### 食い違いの疑いがあれば、従来どおり読み直す
+
+手元の計算が合っている保証がないときは、無理に合わせません。`null`を返して、従来どおりデータベースから読み直します。
+
+- 新しい履歴の`sort_order`が、手元の最大値＋1になっていない（別の端末で操作された）
+- RPCが閉じた履歴のIDと、手元で進行中の履歴のIDが違う
+- 勤務日が変わったのに「その日の最初の作業」になっていない、二重に退勤している、など
+
+~~~ts
+const result = await supabase.rpc("start_task", params);
+const next = applyStart(state, result.data);
+if (next) {
+  setState(next);
+  void fetchData(); // リアルタイム購読などがあるなら、裏で整合させる（待たせない）
+} else {
+  await fetchData(); // 食い違いの疑い。従来どおり読み直す
+}
+~~~
+
+画面にリアルタイムの購読や、フォーカス時の再取得がある場合は、手元に反映した後に`void fetchData()`で裏で読み直します。利用者は待たされず、最終的にはデータベースの値にそろいます。
+
+## 本番に触れずに確かめる
+
+### 手元の計算とデータベースの一致を確かめる
+
+<Term>PGlite</Term>で本物のRPCを流し、「手元で計算した状態」と「データベースから読み直した状態」を突き合わせるテストを作りました。作業の開始、切り替え、退勤などを順に流し、毎回一致することを確かめます。
+
+Node.js 22.18以降（または24）は、`.ts`のファイルをそのままimportできます。`@/`の別名は、`module.register`のresolveフックで解決しました。
+
+~~~bash
+node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./tests/db/alias-hooks.mjs tests/db/apply-state.test.mjs
+~~~
+
+### 変更の前後で体感の速さを比べる
+
+偽のSupabaseをlocalhostに立て、すべての応答をわざと0.5秒遅らせて、本番の遠さを再現しました。偽のサーバーの作り方は、次の点に気をつけます。
+
+- ES256の鍵のペアを作り、公開鍵（JWKS）を`/auth/v1/.well-known/jwks.json`で返す。署名付きのJWTをセッションに入れると、`getClaims()`の手元検証まで本番と同じように通る
+- OPTIONS（CORSの事前確認）は遅らせない。本番ではブラウザがキャッシュするため
+- `/auth/v1/user`は、正しいトークンのときだけ200を返す。そうしないと、署名なし（`alg:none`）の偽のトークンでも通ってしまい、検証の意味がなくなる
+
+変更前のコードは`git worktree add --detach ../app-before HEAD`で別のフォルダに取り出し、`npm ci`して並べて起動しました。<Term>Puppeteer</Term>で「ボタンを押してから、次に押せるようになるまで」の時間を測ります。
+
+あわせて、改ざんしたトークン、署名のないトークン、Cookieなしのそれぞれで、proxyがログイン画面へ転送することも確かめました。
+
+## 結果
+
+遅延0.5秒を再現した環境で測った値です。
+
+| 操作 | 変更前 | 変更後 |
+|---|---|---|
+| 入力画面を開く | 1.7秒 | 0.7秒 |
+| 出勤 | 2.1秒 | 0.55秒 |
+| 作業の切り替え | 2.1秒（通信4回） | 0.55秒（通信1回） |
+| 退勤 | 2.1秒 | 0.53秒 |
+
+## つまずきどころ
+
+- **Puppeteerで別のボタンが押される**：`handle.click()`は座標でクリックするので、スマホ表示の下部の固定ナビが重なっていると、そちらが押されます。`handle.evaluate((b) => b.click())`を使います
+- **正しいトークンまで弾かれる**：偽のサーバーを再起動して、同じ`kid`で別の鍵を作ると、Next.jsのdevサーバーが古い公開鍵をキャッシュしたままになります。devサーバーも再起動します（鍵をファイルに固定してもよい）
+- **通信の回数が多く見える**：devモードではReactのStrictModeで、最初の取得が2回走ります。回数を数えるときは差し引きます
+
+## 次の一手
+
+今回は手を付けていませんが、さらに速くする方法として次があります。
+
+- 画面を開くときの複数の取得を、1つのRPCにまとめる（往復を1回にする）
+- 前回の表示を端末に保存してすぐ表示し、裏で新しい値に更新する
+- 根本的には、Supabaseを利用者に近いリージョンへ移す（新しいプロジェクトとデータの移行が必要）
+
+## 関連記事
+
+- [Supabaseの作業切替をRPCにまとめ、途中失敗と二重登録を防ぐ](/articles/nextjs/supabase-atomic-work-actions-rpc)
+- [偽のSupabaseを立てて、ログイン後の画面を本番に触れずにPuppeteerで検証する](/articles/nextjs/fake-supabase-puppeteer-logged-in-pages)
+- [PGliteでSupabaseのSQL・RLSをDockerなしでローカル検証する](/articles/nextjs/pglite-supabase-rls-testing)

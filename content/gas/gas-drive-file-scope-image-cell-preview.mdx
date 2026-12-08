@@ -1,0 +1,117 @@
+---
+title: "GASで受け取った画像をDriveに置き、シートに見本を出す"
+category: "gas"
+slug: "gas-drive-file-scope-image-cell-preview"
+tags: ["GAS", "Google Drive", "drive.file", "CellImage", "スプレッドシート"]
+description: "GAS Webアプリで受け取った画像を、drive.fileの権限だけでDriveに保存し、シートには小さな見本を表示する方法を解説します。Drive画像を非公開のまま、data: URLのセル画像でひと目で確認できます。"
+date: "2026-12-08"
+---
+
+配布するアプリから送られた画像を、<Term>Google Apps Script</Term>のWebアプリで受け取りたいことがあります。画像は<Term>Google Drive</Term>に置き、シートでは中身をひと目で見たいところです。
+
+ところが、Driveの全部に触れる権限は広すぎます。また、Driveの画像は非公開なので、シートに URL を入れても表示されません。この記事では、`drive.file` の権限だけで保存し、シートには小さな見本を出す方法を紹介します。
+
+## 困ったこと
+
+| やりたいこと | そのままだと |
+| --- | --- |
+| 画像をDriveに置く | `drive` の権限（Drive全体に触れる）は広すぎる |
+| シートで画像を見る | 非公開の画像は `=IMAGE(url)` でもセルの画像でも表示されない |
+
+## 方針
+
+1. 権限は `drive.file`（GASが自分で作ったファイルとフォルダにだけ触れる）にする。
+2. 送る側で小さな見本（幅320pxのJPEG）を作り、元の画像と一緒に送る。
+3. 見本は `data:` のURLでセルの画像にする。元の画像は非公開のままにする。
+
+## drive.fileで保存する
+
+`appsscript.json` の `oauthScopes` に `https://www.googleapis.com/auth/drive.file` を入れ、拡張サービスの Drive v3 を有効にします。
+
+置き場所のフォルダは、GASが自分で作ります。人が作ったフォルダには、`drive.file` では置けません。作ったフォルダのIDは<Term>スクリプトプロパティ</Term>に覚えておき、ゴミ箱に入れられていたら作り直します。作ったあとで人がフォルダを別の場所へ移しても、GASは使い続けられます。
+
+~~~js
+function imageFolder_() {
+  const props = PropertiesService.getScriptProperties();
+  let id = props.getProperty('IMAGE_FOLDER_ID');
+  if (id) {
+    try {
+      const f = Drive.Files.get(id, { fields: 'id,trashed' });
+      if (!f.trashed) return id;
+    } catch (e) { /* 見つからなければ作り直す */ }
+  }
+  // フォルダを作るときはメディアの引数を付けない（null を渡すと失敗する）
+  const folder = Drive.Files.create({
+    name: '受け取った画像',
+    mimeType: 'application/vnd.google-apps.folder',
+  });
+  props.setProperty('IMAGE_FOLDER_ID', folder.id);
+  return folder.id;
+}
+
+function saveImage_(blob, name) {
+  const meta = { name, parents: [imageFolder_()] };
+  return Drive.Files.create(meta, blob, { fields: 'id' }).id;
+}
+~~~
+
+## drive.fileの許可は、別に求める
+
+`drive.file` の許可は、ほかの関数を実行しても求められないことがあります。実際に、トリガーを作る関数を実行しても許可の画面が出ず、Webアプリで「drive.files.create を呼び出す権限がありません」となりました。
+
+許可を求めるだけの関数を作り、エディタで1回実行してもらいます。
+
+~~~js
+function authorizeDrive() {
+  ScriptApp.requireScopes(ScriptApp.AuthMode.FULL, [
+    'https://www.googleapis.com/auth/drive.file',
+  ]);
+  console.log(imageFolder_()); // ついでにフォルダを作っておく
+}
+~~~
+
+そのあと、Webアプリを公開し直します。
+
+## シートには data: URLの見本を出す
+
+見本の<Term>base64</Term>文字列から、セルの画像を作ります。
+
+~~~js
+const ci = SpreadsheetApp.newCellImage()
+  .setSourceUrl('data:image/jpeg;base64,' + b64)
+  .setAltTextTitle('画像1')
+  .build();
+sh.getRange(r, col).setValue(ci);
+~~~
+
+- 試したところ、約90,000文字（68KBのJPEG）の見本も入り、表示されました。
+- セルの画像にはリンクを付けられません。元の画像へのリンクは別の列にリッチテキストで書きます。複数あるときは1枚ずつ改行で区切り、折り返しを有効にします。
+- 見本も受け取った側で確かめます。文字列であること、大きさの上限、先頭のバイト（JPEGは `FF D8 FF`、PNGは `89 50 4E 47`）を見ます。
+
+## 失敗しても黙らない
+
+- 画像を置けなくても、文章は受け付けます。理由はシートに書きます（try/catch）。
+- 見本を入れられなかったセルにも、一言書きます。空のままにしません。
+- 全体で1日の枚数に上限を付けます（スクリプトプロパティで数える）。
+- 列を後から増やしたり並べ替えたりしたときは、見出しの値で前の形を見分け、見出しだけ書き直します。
+
+## たまった画像を見る画面を作るとき
+
+自分だけが見る画面を作るときは、次の点に注意します。
+
+- **受け口のスクリプトに読む処理を足さない**。受け口が「全員」に公開されていると、読む処理も公開URLから動いてしまいます。同じシートに2つ目のスクリプトを付け、公開範囲は `"access": "MYSELF"` にします。念のため、`Session.getActiveUser().getEmail()` と `Session.getEffectiveUser().getEmail()` が同じかも確かめます。
+- **drive.fileはスクリプトごと**。受け口が `drive.file` で置いた画像は、別のスクリプトからは `drive.file` では読めません。見る画面のスクリプトには `drive.readonly` を付け、`DriveApp.getFileById(id).getThumbnail()` を `data:` のURLにして返します。読むのは、シートのリンクにある画像だけにします。
+- **セルの画像から元の絵は取り出せない**。`data:` のURLで入れたセルの画像でも、`getUrl()` は元のURLを返しませんでした。`getContentUrl()` のURLは、Webアプリの画面からは開けませんでした。
+- **許可を足したら、エディタで1回実行する**。Webアプリを開いても許可の画面は出ませんでした。その許可を使う関数（例: `DriveApp.getRootFolder()` を呼ぶだけの関数）を1回実行します。
+- 行を書き換えるときは、送り主の番号などで行を確かめてから書きます。見ている間に行がずれても、違う行に書きません。
+
+## つまずきどころ
+
+- `Drive.Files.create` でフォルダを作るとき、メディアの引数に `null` を渡すと失敗します。引数ごと省きます。
+- 実際の送信で、1枚目の見本だけ表示されないことが1回ありました。エラーは出ておらず、原因は分かっていません。リンクの列があれば元の画像は開けるので、リンクの列は必ず作っておきます。
+
+## 関連記事
+
+- [GASで匿名の受け口を公開しても荒らされにくくする設計](/articles/gas/gas-anonymous-webapp-endpoint-abuse-guard)
+- [GAS スプレッドシートのセル画像表示3方式を比較する](/articles/gas/spreadsheet-cell-image-display-options)
+- [GASでDrive画像をthumbnail URLで表示する方法](/articles/gas/drive-image-thumbnail-url)

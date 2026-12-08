@@ -1,0 +1,114 @@
+---
+title: "ExcelをLibreOffice無しで画像にする（openpyxl＋ヘッドレスChrome）"
+category: "python-windows"
+slug: "xlsx-to-image-openpyxl-html-headless-chrome"
+tags: ["Python", "openpyxl", "Excel", "HTML", "Chrome", "説明資料"]
+description: "説明資料に載せるExcelの画面を、LibreOfficeもExcelの自動操作も使わずに画像にする方法です。openpyxlで読んだ内容をHTMLの表に作り直し、ヘッドレスChromeで撮ります。列幅や結合、罫線を写すコツと、載せてはいけない値を画像の中だけ置き換える方法も説明します。"
+date: "2026-12-08"
+---
+
+お客様向けの説明ページに、「アプリから出力されるExcelの様式」の画面を載せたいことがあります。しかし、手元のPCにLibreOfficeが無く、<Term>Excel</Term>を自動で開いて撮るのも重い処理です。さらに、様式の中に事業所の名前や番号など、載せてはいけない値が入っていることもあります。
+
+この記事では、<Term>openpyxl</Term>でxlsxを読み、HTMLの表に作り直して、ヘッドレスの<Term>Chrome</Term>で画像にする方法を説明します。
+
+## 全体の流れ
+
+1. openpyxlでxlsxを読み、印刷範囲の列と行だけをHTMLの表に作り直す
+2. 載せてはいけないセルの値は、HTMLを作るときに架空の値に置き換える
+3. ヘッドレスのChromeでHTMLを開き、PNGに撮る
+4. 必要なら<Term>Pillow</Term>で赤枠や番号を描き足す
+
+~~~bash
+python xl2html.py 出力.xlsx シート名 out.html
+chrome --headless=new --hide-scrollbars --window-size=1130,1280 --screenshot=out.png file:///C:/work/out.html
+~~~
+
+元のxlsxは書き換えません。置き換えるのは画像の中だけです。
+
+## HTMLの表に写す内容
+
+| Excelの情報 | HTMLでの写し方 |
+|---|---|
+| 印刷範囲（`print_area`） | その範囲の列と行だけを出す |
+| 列幅 | `colgroup`の`col`に幅をpxで書く（幅×7＋5くらい） |
+| 行の高さ | `tr`の高さをpt×1.333のpxで書く |
+| 結合セル | `rowspan`・`colspan`にし、隠れるセルは出さない |
+| 罫線 | 細・中・太・点線・二重を、CSSの`border`に対応させる |
+| 太字・文字の大きさ・寄せ・塗り | `font-weight`、`font-size`、`text-align`、`background` |
+| 時間（`timedelta`） | `h:mm`の形にする |
+| 日付の表示形式が`d` | 日だけを出す |
+
+### 列幅は範囲を展開する
+
+openpyxlの`column_dimensions`は、「B:BL」のような範囲を1つのキーで持つことがあります。キーの列だけを見ると、ほとんどの列が既定の幅になり、横に長く崩れます。`min`から`max`までを展開します。
+
+~~~python
+dw = ws.sheet_format.defaultColWidth or 8.43
+W = {c: (dw, False) for c in range(1, C + 1)}
+for k, d in ws.column_dimensions.items():
+    lo, hi = (d.min or 0), (d.max or 0)
+    if not lo:
+        lo = hi = column_index_from_string(k)
+    for c in range(lo, min(hi, C) + 1):
+        W[c] = (d.width if d.width else dw, bool(d.hidden))
+cw = [0 if W[c][1] else int(W[c][0] * 7 + 5) for c in range(C0, C + 1)]
+~~~
+
+実際の様式では、展開しないと幅が3634pxになり、展開すると1098pxで元の見た目に近くなりました。
+
+### 結合セルは右下の端の罫線も見る
+
+結合セルの罫線は、左上のセルだけでなく、下端と右端のセルに付いていることがあります。下と右の罫線は、結合範囲の端のセルから取ります。
+
+~~~python
+b = cell.border
+st.append("border-top:" + bd(b.top))
+st.append("border-left:" + bd(b.left))
+st.append("border-bottom:" + bd(ws.cell(r + rs - 1, c).border.bottom if rs > 1 else b.bottom))
+st.append("border-right:" + bd(ws.cell(r, c + cs - 1).border.right if cs > 1 else b.right))
+~~~
+
+### 題名は右の空セルへはみ出させる
+
+Excelでは、折り返しの指定が無い1セルの文字は、右隣の空セルへはみ出して表示されます。HTMLの表ではセルの幅で折り返されるので、題名が縦に崩れます。折り返しの指定が無く、結合もしていない1行の文字には、`white-space:nowrap;overflow:visible`を付けます。
+
+~~~python
+a = cell.alignment
+if not (a and a.wrap_text) and rs == 1 and cs == 1 and isinstance(cell.value, str) and "\n" not in cell.value:
+    st.append("white-space:nowrap;overflow:visible")
+~~~
+
+## 載せてはいけない値を、画像の中だけ置き換える
+
+セル番地と、代わりに表示する値を辞書に書いておき、HTMLを作るときに差し替えます。
+
+~~~python
+MASK = {
+    "AW4": "（会社名）",  # 隠したいセルと、代わりに出す値
+}
+# 番号の欄は、1セルずつ架空の数字にする
+for i, col in enumerate(["BB", "BC", "BD", "BE", "BF", "BG", "BH", "BI", "BJ", "BK"]):
+    MASK[col + "3"] = "1234567890"[i]
+
+text = MASK.get(cell.coordinate, fmt(cell.value, cell.number_format))
+h.append(f'<td{attrs} style="{";".join(st)}">{html.escape(text)}</td>')
+~~~
+
+セルの値は必ず`html.escape`してからHTMLに入れます。値に`<`や`&`が入っていると、表が崩れるためです。
+
+## 説明用の描き足し
+
+- **赤枠と番号**：Pillowで、角の丸い赤枠と、左上に赤い丸の番号を描き足すと、「ここに何が出るか」を説明しやすくなります
+- **シートの見出し**：Excelの下にあるシートのタブはHTMLに無いので、必要ならPillowで描き足します。「出力がシートごとに分かれる」ことの説明に使えます
+
+## つまずきどころ
+
+- **文字が大きく、折り返しが増える**：文字の大きさをpt×1.33のpxにすると、Excelより大きく見えて折り返しが増えました。×1.18くらいにすると見た目が近くなります
+- **WindowsのbashでPythonを書くと文字が壊れる**：bashのヒアドキュメントでPythonのコードを書くと、`'\n'`や、バックスラッシュの後に数字が続く部分（8進数として解釈される）で文字が壊れることがありました。コードはエディターなどで`.py`のファイルとして保存してから実行します
+- **数式のセル**：openpyxlで普通に読むと、数式のセルは`=`で始まる式の文字列になります。この方法では空欄として出しています。計算結果を出したい場合は、`load_workbook(src, data_only=True)`で、Excelが最後に保存したときの値を読みます
+
+## 関連記事
+
+- [Excelのセル範囲だけを安全に画像化して、実績紹介に使う](/articles/powershell/excel-range-safe-capture-image)
+- [記事の流れ図と注釈画像をYAML・固定HTMLから作る](/articles/python-windows/yaml-html-png-article-figures)
+- [openpyxlで読めないxlsmのハイパーリンクをXMLから取り出す](/articles/python-windows/openpyxl-xlsm-hyperlink-xml)

@@ -1,0 +1,91 @@
+---
+title: "GASからDiscordへの投稿が「HTTP 429: error code: 1015」で失敗する原因"
+category: "gas"
+slug: "gas-discord-webhook-429-1015"
+tags: ["GAS", "Discord", "Webhook", "UrlFetchApp", "エラー対処"]
+description: "GASからDiscord Webhookへの投稿が、ときどき「HTTP 429: error code: 1015」で失敗する原因を解説します。GASの共有IPが一時的に止められる仕組みと、取りこぼしを出さずに送り直す設計が分かります。"
+date: "2026-12-08"
+---
+
+<Term>Google Apps Script</Term>の `UrlFetchApp` から <Term>Discord</Term> の<Term>Webhook</Term>へ投稿すると、ときどき次のエラーで失敗することがあります。
+
+~~~text
+Discordへの投稿に失敗しました。HTTP 429: error code: 1015
+~~~
+
+数十秒おきに数回しか送っていないのに起き、成功する回と失敗する回が混ざります。この記事では、このエラーの正体と、取りこぼしを出さずに送り直す設計をまとめます。
+
+## 原因：GASの共有IPが一時的に止められている
+
+`error code: 1015` は、Discordの手前にある Cloudflare が、送信元のIPアドレスを一時的に止めたときの応答です。Discord自体のレート制限とは別物です。
+
+| 応答 | 正体 | 本文 |
+| --- | --- | --- |
+| 429（Discordのレート制限） | Webhookごとの送りすぎ | JSONで `retry_after` が返る |
+| 429 + `error code: 1015` | 送信元IPごとの一時的な締め出し | JSONではない（文字列やHTML） |
+
+GASの通信は、世界中のGAS利用者と**共有しているGoogleのIPアドレス**から出ます。ほかの人が同じIPからDiscordへ大量に送ると、IPごと止められ、巻き添えで失敗します。自分のコードの誤りではありません。
+
+また、実行のたびに送信元のIPが変わることがあります。そのため「止められたIPに当たった回だけ失敗する」という、不規則な失敗になります。
+
+## retry_afterを読む再試行では直らない
+
+Discordのレート制限に合わせて、`retry_after` を読んで待つ再試行を入れていることがあります。しかし1015の応答はJSONではないので、`retry_after` が読めません。
+
+既定の待ち時間（数秒）で再試行しても、同じ実行の中では同じIPのままです。結局全部失敗し、1回の実行が8秒ほどかかって終わります。
+
+~~~js
+function postToDiscord_(webhookUrl, content) {
+  const res = UrlFetchApp.fetch(webhookUrl, {
+    method: 'post',
+    contentType: 'application/json',
+    payload: JSON.stringify({ content }),
+    muteHttpExceptions: true,
+  });
+  const code = res.getResponseCode();
+  if (code >= 200 && code < 300) return { ok: true };
+  const body = res.getContentText();
+  // 1015 は IP ごとの締め出し。同じ実行の中で再試行しても効かない
+  const blocked = code === 429 && /error code:\s*1015/.test(body);
+  return { ok: false, code, blocked, body: body.slice(0, 200) };
+}
+~~~
+
+`blocked` のときは、その場での再試行をやめ、あとで送り直す側へ回します。
+
+## 解決策（手軽な順）
+
+1. **時間をおいてやり直す**。別の実行なら通ることが多いです。利用者が押せる「もう一度実行」ボタンを付けるのが手軽です。
+2. **送れなかったものをためて、あとで送り直す**。時間主導トリガーで定期的に送り直せば、通知の取りこぼしがなくなります。
+3. **GAS以外から送る**。<Term>Chrome拡張機能</Term>から直接送る（自分のPCの回線を使う）、<Term>Cloudflare Workers</Term>などを中継にする、といった方法です。共有IPの巻き添えが根本からなくなります。
+
+どの方法でも、Discordのレート制限そのものは守ります。送る量が多いときは、間隔を空けて順に送ります。
+
+## 送り直しを安全にするポイント
+
+- **「送信済み」の記録は、Discordへの投稿が成功してから書く**。順番が逆だと、失敗した分が送信済み扱いになり、永久に届きません。
+- そうしておけば、失敗した対象をもう一度取得して送っても、二重投稿になりません。送り直しが<Term>冪等性</Term>を持つ形になります。
+- 結果を表で見せている場合、やり直したときは**その行だけ**を差し替えます。ほかの対象の結果は残します。
+
+~~~js
+function handleTarget_(target) {
+  const item = fetchLatest_(target);           // 送る内容を取る
+  if (isAlreadySent_(target.id, item.key)) return { status: 'skip' };
+  const r = postToDiscord_(target.webhookUrl, item.text);
+  if (!r.ok) return { status: 'failed', detail: r }; // 記録しない → 次回また送る
+  saveHistory_(target.id, item.key);           // 成功してから記録する
+  return { status: 'sent' };
+}
+~~~
+
+## つまずきどころ
+
+- 「429だから自分が送りすぎた」と考えて、送る間隔ばかり広げても直りません。本文に `error code: 1015` があるかを見て、Discordのレート制限と区別します。
+- 失敗の記録に応答の本文を全部残すと、HTMLが長く入ります。先頭の数百文字に切って残します。
+- Webhook URLは秘密の値です。ログや画面に出さず、<Term>スクリプトプロパティ</Term>などに置きます。
+
+## 関連記事
+
+- [動画の書き出しをロックファイルで順番待ちにし、完成した動画をDiscordへ送る](/articles/audio/render-lock-discord-webhook)
+- [Chrome拡張機能とGAS連携を止まりにくくする運用設計](/articles/gas/chrome-extension-gas-resume-batch-status-design)
+- [Chrome拡張でPCを開かなかった日の定期取得を後から取りに行く](/articles/vanillajs/chrome-extension-alarms-missed-days-catch-up)

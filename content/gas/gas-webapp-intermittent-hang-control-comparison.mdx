@@ -1,0 +1,219 @@
+---
+title: "GAS Webアプリが時々止まる原因を、空の比べ物で切り分ける"
+category: "gas"
+slug: "gas-webapp-intermittent-hang-control-comparison"
+tags: ["GAS", "Webアプリ", "LockService", "clasp", "curl", "パフォーマンス", "トラブルシュート"]
+description: "GASのWebアプリが2回に1回止まるとき、Google側の問題か自分の作りの問題かを、空のWebアプリと並べて測って切り分ける方法です。長い裏の処理が鍵を握り続ける問題の直し方と、最後の手段の引っ越し手順もまとめます。"
+date: "2026-12-08"
+---
+
+<Term>Google Apps Script</Term>で作った<Term>Webアプリ</Term>が、ログイン画面すら出なかったり、くるくる回ったまま進まなかったりすることがあります。2回に1回も起きると、「Google側の一時的な遅れ」なのか「自分のプロジェクトの作り」なのかが分かりません。
+
+この記事では、中身が空のWebアプリを「比べ物」として作り、同じ条件で交互に測って原因を切り分ける方法をまとめます。実際に、裏の処理が鍵を握り続けていた問題と、それでも直らなかったときの引っ越しまでを紹介します。
+
+## 症状と、まず疑うこと
+
+| 症状 | 見え方 |
+|---|---|
+| ログイン画面が出ない | 真っ白のまま |
+| 読み込みが終わらない | くるくる回ったまま |
+| 頻度 | 2回に1回以上 |
+
+「GASの限界だから、別の仕組みへ乗り換えよう」と決める前に、**本当にGoogle側の問題なのか**を確かめます。比べないまま方針転換を決めないことが大切です。
+
+## 切り分けの手順
+
+1. **素の `/exec` を curl で10〜20回測る**
+   - シートを読まずに一言だけ返す入口を使う
+   - 鍵やパスワードの付いたURLは使わない
+   - `-L` は付けない（転送先で止まり、測れなくなることがある）
+2. **同じGoogleアカウントに、中身が空のWebアプリを作る**
+   - 単独のスクリプトと、スプレッドシートに付いたスクリプトの2種類を作る
+3. **交互に測って、結果を読む**
+
+| 結果 | 判断 |
+|---|---|
+| 比べ物も止まる | Google側か、アカウント全体の問題 |
+| 比べ物は止まらず、自分のだけ止まる | 自分のプロジェクトで動いている処理が詰まらせている |
+
+4. 自分のコード（大きいファイルなど）だけを比べ物に入れても止まらなければ、コードの大きさは関係ありません。その場合は、**裏で動いている処理**を疑います。
+
+### 比べ物の作り方と測り方
+
+<Term>clasp</Term>で比べ物を作ります。
+
+~~~bash
+# 比べ物を作る（終わったら消してよい）
+clasp create --type standalone --title "速さの比べ物（消してよい）"   # 単独
+clasp create --type sheets     --title "速さの比べ物2（消してよい）"  # スプレッドシートに付いたもの
+
+# appsscript.json の webapp 設定
+#   "webapp": { "executeAs": "USER_DEPLOYING", "access": "ANYONE_ANONYMOUS" }
+# Code.js
+#   function doGet(){ return HtmlService.createHtmlOutput('<p>ok</p>'); }
+
+clasp push --force && clasp create-deployment --description ctrl
+~~~
+
+同じ時間帯で比べるため、比べ物と自分のWebアプリを**交互に**測ります。止まったときは `000` と25秒が出ます。
+
+~~~bash
+for i in $(seq 1 12); do
+  a=$(curl -s -o /dev/null -w "%{http_code}/%{time_total}" --max-time 25 "$CTRL")
+  b=$(curl -s -o /dev/null -w "%{http_code}/%{time_total}" --max-time 25 "$MINE")
+  echo "比べ物 $a   自分 $b"
+done
+~~~
+
+## 実例1：裏の処理が鍵を握り続けていた
+
+シフト管理のWebアプリで測ったところ、次の結果になりました。
+
+| 対象 | 結果 |
+|---|---|
+| 空の比べ物 | 18回とも0.6〜1.0秒で返った |
+| 自分のWebアプリ | 10回中7回、30秒たっても返らなかった |
+
+裏では、次の2つの処理が動いていました。
+
+- **カレンダー同期**：10分ごと、1回最大4分30秒
+- **通知キューの作り直し**：シフトを直すたびに動く
+
+どちらも、保存処理が使う全体の鍵（`LockService.getScriptLock()`）を長く持っていました。そのため、保存の処理が鍵を待つうちに時間切れになり、画面がやり直し、同時に動く処理がさらに積み上がっていた、と推定しました。
+
+### 直したこと
+
+- 長い裏の処理は、全体の鍵を持たない。二重に動かないよう、短い「動いている印」だけを置く
+- 通知キューは、中身が同じなら書き直さない（ハッシュで比べる）
+- 画面から同時に出す呼び出しは3本までにし、返事が来なくても90秒で枠を空ける
+- 失敗と時間切れを、画面の「速さ」タブに残す（<Term>localStorage</Term>に入れて、読み直しても消えないようにする）
+
+長い処理は、<Term>LockService</Term>を印を置く一瞬だけ使い、印そのものは<Term>CacheService</Term>に置きます。
+
+~~~js
+// 長い裏の処理は、全体の鍵を持たずに「動いている印」だけ置く
+function bg_begin_(name, sec) {
+  var c = CacheService.getScriptCache(), lock = LockService.getScriptLock();
+  if (!lock.tryLock(5000)) return false;          // 印を置く一瞬だけ鍵を使う
+  try {
+    if (c.get('RUN|' + name)) return false;
+    c.put('RUN|' + name, String(Date.now()), sec);
+    return true;
+  } finally { lock.releaseLock(); }
+}
+function bg_end_(name) {
+  try { CacheService.getScriptCache().remove('RUN|' + name); } catch (e) {}
+}
+
+// 使い方
+function syncCalendar() {
+  if (!bg_begin_('calendar', 330)) return { skipped: true };
+  try {
+    // ... 長い処理 ...
+  } finally { bg_end_('calendar'); }
+}
+~~~
+
+画面側は、`google.script.run` を同時に3本までに絞ります。
+
+~~~js
+// 画面側：google.script.run を同時に3本まで（返事が来ない物は90秒で枠を空ける）
+var RUN = { n: 0, max: 3, wait: [] };
+function runSlot(start) {
+  return new Promise(function (ok, ng) {
+    var go = function () {
+      RUN.n++; var freed = false;
+      var free = function () {
+        if (freed) return; freed = true; RUN.n--;
+        var nx = RUN.wait.shift(); if (nx) nx();
+      };
+      var guard = setTimeout(free, 90000);
+      start(
+        function (v) { clearTimeout(guard); free(); ok(v); },
+        function (e) { clearTimeout(guard); free(); ng(e); }
+      );
+    };
+    if (RUN.n < RUN.max) go(); else RUN.wait.push(go);
+  });
+}
+
+// 使い方
+runSlot(function (ok, ng) {
+  google.script.run.withSuccessHandler(ok).withFailureHandler(ng).api_load('2026-12');
+}).then(render);
+~~~
+
+直したあとは、素の `/exec` が21回中20回、平均1.2秒で返るようになりました。
+
+## 実例2：直してもまだ止まる場合
+
+同じ日の午後、鍵を直したあとも、素の `/exec` が10回中4〜6回止まりました。実行数の一覧を見ると、`doGet` などが「**0秒・失敗・ログ無し**」になっていました。動き出す前に落ちている状態です。長く動いている処理は無く、トリガーも1本だけでした。
+
+そこで、比べ物を1つずつ足して比べました。同じアカウントで、次のものはどれも止まりませんでした。
+
+| 比べ物 | 結果 |
+|---|---|
+| 空のWebアプリ | 止まらない |
+| 自分のコードを丸ごと入れたもの | 止まらない |
+| 自分と同じ権限を付けたもの | 止まらない |
+| 新しいプロジェクトに、コードと権限を丸ごと入れたもの | 止まらない |
+| 元のプロジェクトで、新しいデプロイ（別のURL）を作ったもの | **止まる** |
+
+コード、権限、URL、トリガーのどれでもありません。残るのは「古いプロジェクト」か「古いスプレッドシート」です。どちらが原因かまでは確かめられませんでしたが、新しいプロジェクトと新しいシートへ引っ越したところ、20回とも約1.3秒で返るようになりました。
+
+なお、古いシートは、初期化（全シートの消去と書き直し、シートの追加と削除）を何十回も繰り返していました。
+
+### 次に同じことが起きたときの見分け方
+
+新しい単独のプロジェクトを作り、`doGet` から古いシートと新しいシートを `SpreadsheetApp.openById` で読んで、交互に測ります。
+
+| 結果 | 原因 |
+|---|---|
+| 古いシートを読むときだけ止まる | シート |
+| どちらも止まらない | 古いプロジェクト |
+
+### 備え
+
+- 「速さ」タブの失敗の行と、素の `/exec` の測定を、ときどき見る。止まり始めたら早めに気づける
+- 本番のWebアプリは、**単独のプロジェクト＋openById** にしておく。シートとプロジェクトを別々に取り替えられる
+- 「全シートを消して書き直す」ような初期化を、本番で何度も繰り返さない
+
+## 新しいプロジェクトへの引っ越し手順
+
+1. `clasp create --type sheets --title "…"` で新しいプロジェクトを作る
+2. `.clasp.json` の scriptId を新しいものに変える。古いものは別のファイル名で残す
+3. push → `create-deployment` → コード内のURLの定数を新しいデプロイIDにする → push → `redeploy`
+4. インストール型のトリガーを作る関数を、エディタで一度実行してもらう（このとき権限の許可も済む）
+5. 古いプロジェクトは「移りました」の案内だけにして redeploy する。古い定期トリガーは、空の関数で受けておく
+6. <Term>スクリプトプロパティ</Term>（鍵やパスワードの元の値）は移らないので、作り直す
+
+手順4で使う関数の例です。
+
+~~~js
+function setup_installTriggers() {
+  var ss = SpreadsheetApp.getActive();
+  var names = ScriptApp.getProjectTriggers().map(function (t) { return t.getHandlerFunction(); });
+  if (names.indexOf('setup_onOpenI') < 0) ScriptApp.newTrigger('setup_onOpenI').forSpreadsheet(ss).onOpen().create();
+  if (names.indexOf('setup_onEditI') < 0) ScriptApp.newTrigger('setup_onEditI').forSpreadsheet(ss).onEdit().create();
+}
+function setup_onOpenI(e) { onOpen(); }
+function setup_onEditI(e) { onEdit(e); }
+~~~
+
+## つまずきどころ
+
+- **`clasp create --type sheets` に `--parentId` を付けても、今あるシートには付かない**：新しいスプレッドシートがマイドライブの直下にできます。「同じシートに付けた比べ物」を作ったつもりが、別のシートで試していた、ということが起きます。作ったら、すぐに目的のフォルダへ移します
+- **後から作ったプロジェクトでは、単純トリガー（onOpen・onEdit）が動かず、メニューが出ない**：インストール型のトリガーで作り直します
+- **実行の一覧（Apps Script APIの `processes.list`）は、権限の都合で読めないことがある**：そのときは、比べ物で外から測るのが確実です
+- **書き込みの鍵は短い処理だけに使う**：カレンダー、メール、全件の作り直しのように数分かかる処理は、鍵の外で動かします
+- **比べ物のプロジェクトは後で消す**：「消してよい」とタイトルに入れておくと、持ち主にも分かりやすくなります
+
+## まとめ
+
+GASのWebアプリが時々止まるときは、まず空の比べ物と並べて測ります。比べ物が止まらなければ、原因は自分のプロジェクトの中にあります。多くは長い処理が鍵を握り続けていることが原因です。それでも直らず「0秒で失敗」が続く場合は、新しいプロジェクトへの引っ越しを考えます。
+
+## 関連記事
+
+- [GAS Webアプリを遅くしない・止めない設計チェックリスト](/articles/gas/gas-webapp-performance-design-checklist)
+- [GASで二重送信を防ぐ実装パターン：LockServiceと失敗時ロールバック](/articles/gas/gas-lockservice-double-submit-rollback)
+- [claspでGASを安全にpushし、既存のWebアプリURLを維持して再デプロイする](/articles/gas/clasp-gas-push-redeploy-safe)

@@ -1,0 +1,161 @@
+---
+title: "画面を自動で回ってレイアウト崩れを数字で拾う（ヘッドレスChrome＋CDP）"
+category: "vanillajs"
+slug: "headless-chrome-cdp-layout-sweep"
+tags: ["ヘッドレスChrome", "Chrome DevTools Protocol", "CDP", "Node.js", "レスポンシブ", "レイアウト確認"]
+description: "画面が多い管理画面を、幅を変えて全部目で見るのは大変です。ヘッドレスChromeをCDPで動かして全ページを回り、横のはみ出しや狭い入力欄などの崩れをDOMの大きさで判定して一覧にする方法をまとめます。"
+date: "2026-12-08"
+---
+
+タブやページの多い管理画面を、いくつもの画面幅で全部目で見るのは大変です。撮った画像を縮めて見ると、狭くつぶれた入力欄や、縦に1文字ずつ割れた見出しを見落とします。実際に、利用者の画面で入力欄がつぶれていたのを見落としたことがありました。
+
+この記事では、<Term>ヘッドレス</Term>の Chrome を <Term>Chrome DevTools Protocol</Term>（CDP）で動かして全ページを回り、崩れを **DOM の大きさで判定**して一覧に出す方法を紹介します。画像は、一覧に出た所と要所だけを見れば済みます。
+
+## 判定する崩れ
+
+| 崩れ | 判定のしかた |
+|---|---|
+| 横にはみ出し | `documentElement.scrollWidth` が `innerWidth` より大きい |
+| 狭い入力欄 | 見えている input・select・textarea の幅が 45px 未満 |
+| 縦に1文字ずつ | 子のない要素で、幅が文字1.8個分未満なのに、高さが3行分以上 |
+| 短いボタンが割れる | 8文字以下のボタンの高さが、文字の大きさの2.9倍以上 |
+| カードからはみ出し | `overflow: visible` のカードで、`scrollWidth` が `clientWidth` より大きい |
+| カードが画面の右へ出る | カードの右端が画面の幅より右 |
+
+最後の判定は大事です。外側の枠が `overflow: hidden` だと、ページ全体の横のはみ出しでは拾えません。
+
+どのカードの中の崩れかが分かるよう、`closest('.card')` で囲んでいるカードを探し、その見出しを添えて出します。
+
+## ページの中で動かす判定
+
+~~~js
+const CHECK = `(() => {
+  const r = [], vw = innerWidth, de = document.documentElement;
+  const vis = e => e.offsetParent !== null && e.getClientRects().length;
+  const name = e => (e.closest('.card')?.querySelector('h3')?.textContent || '').trim().slice(0, 18);
+
+  if (de.scrollWidth > vw + 1) r.push('横にはみ出し ' + de.scrollWidth + '>' + vw);
+
+  for (const e of document.querySelectorAll('input:not([type=checkbox]):not([type=radio]),select,textarea')) {
+    if (!vis(e)) continue;
+    const w = e.getBoundingClientRect().width;
+    if (w > 0 && w < 45) r.push('狭い入力欄 ' + Math.round(w) + 'px「' + name(e) + '」');
+  }
+
+  for (const e of document.querySelectorAll('span,div,th,td,label')) {
+    if (!vis(e) || e.children.length) continue;
+    const t = e.textContent.trim(); if (t.length < 3) continue;
+    const b = e.getBoundingClientRect(), fs = parseFloat(getComputedStyle(e).fontSize) || 14;
+    if (b.width < fs * 1.8 && b.height > fs * 3.2) r.push('縦に1文字ずつ「' + t.slice(0, 10) + '」');
+  }
+
+  for (const e of document.querySelectorAll('button')) {
+    if (!vis(e)) continue;
+    const t = e.textContent.trim(); if (!t || t.length > 8) continue;
+    const b = e.getBoundingClientRect(), fs = parseFloat(getComputedStyle(e).fontSize);
+    if (b.height > fs * 2.9 && b.width < fs * (t.length + 1)) r.push('ボタンが割れる「' + t + '」');
+  }
+
+  for (const e of document.querySelectorAll('.card')) {
+    if (!vis(e)) continue;
+    if (getComputedStyle(e).overflowX === 'visible' && e.scrollWidth > e.clientWidth + 2)
+      r.push('カードからはみ出し「' + name(e) + '」');
+    const right = e.getBoundingClientRect().right;
+    if (right > vw + 1) r.push('カードが画面の右へ出る「' + name(e) + '」 ' + Math.round(right) + '>' + vw);
+  }
+  return [...new Set(r)];
+})()`;
+~~~
+
+`.card` や `h3` は、対象の画面のクラス名に合わせて書き換えます。
+
+## Node.js から CDP で回す
+
+<Term>Node.js</Term>（組み込みの `WebSocket` と `fetch` が使える版）だけで動きます。Puppeteer などのライブラリは使いません。
+
+~~~js
+// node sweep.mjs <出力先> <幅>
+import { spawn } from 'node:child_process';
+import { writeFileSync, mkdirSync } from 'node:fs';
+
+const [, , out, W] = process.argv; const width = +W;
+mkdirSync(out, { recursive: true });
+const port = 9336 + (width % 7);   // 幅ごとに別の port にして並べて動かせるようにする
+const chrome = spawn('C:/Program Files/Google/Chrome/Application/chrome.exe', [
+  '--headless=new', `--remote-debugging-port=${port}`, `--window-size=${width},900`,
+  '--user-data-dir=' + out + '/prof', 'about:blank'
+], { stdio: 'ignore' });
+
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+let tabs;
+for (let i = 0; i < 40; i++) {
+  try { tabs = await (await fetch(`http://127.0.0.1:${port}/json`)).json(); if (tabs.length) break; } catch {}
+  await sleep(250);
+}
+const ws = new WebSocket(tabs.find(t => t.type === 'page').webSocketDebuggerUrl);
+await new Promise(r => ws.onopen = r);
+
+let id = 0; const wait = new Map(); const errs = [];
+const send = (method, params = {}) => new Promise(r => { const i = ++id; wait.set(i, r); ws.send(JSON.stringify({ id: i, method, params })); });
+ws.onmessage = e => {
+  const m = JSON.parse(e.data);
+  if (m.id && wait.has(m.id)) { wait.get(m.id)(m); wait.delete(m.id); }
+  if (m.method === 'Runtime.exceptionThrown') errs.push(String(m.params.exceptionDetails.exception?.description).slice(0, 160));
+  // confirm などのダイアログで止まらないようにする
+  if (m.method === 'Page.javascriptDialogOpening') send('Page.handleJavaScriptDialog', { accept: false });
+};
+const ev = async x => (await send('Runtime.evaluate', { expression: x, awaitPromise: true, returnByValue: true })).result?.result?.value;
+const metrics = h => send('Emulation.setDeviceMetricsOverride', { width, height: h, deviceScaleFactor: 1, mobile: width < 500 });
+
+await send('Runtime.enable'); await send('Page.enable'); await metrics(900);
+await send('Page.navigate', { url: 'http://localhost:5173/' }); await sleep(3000);
+
+const click = t => ev(`(() => { const b = [...document.querySelectorAll('button')].find(b => b.textContent.trim().startsWith(${JSON.stringify(t)})); if (!b) return 'nf'; b.click(); return 'ok'; })()`);
+
+const report = {}; let n = 0;
+async function shot(label) {
+  await sleep(700);
+  report[label] = await ev(CHECK);
+  const h = Math.min(await ev('document.documentElement.scrollHeight'), 6000);
+  await metrics(h); await sleep(250);   // ページ全体を1枚に撮る
+  const s = await send('Page.captureScreenshot', { format: 'png' });
+  writeFileSync(`${out}/${String(++n).padStart(2, '0')}_${label}.png`, Buffer.from(s.result.data, 'base64'));
+  await metrics(900);
+}
+
+for (const tab of ['一覧', '入力', '集計', '設定']) {   // 画面に合わせて書き換える
+  if (await click(tab) === 'nf') { report[tab] = ['タブが見つからない']; continue; }
+  await shot(tab);
+}
+
+writeFileSync(out + '/report.json', JSON.stringify({ report, errs }, null, 1));
+for (const [k, v] of Object.entries(report)) if (v.length) console.log(k, '\n   ' + v.join('\n   '));
+console.log('errors', errs.length);
+ws.close(); chrome.kill();   // 自分で起動した Chrome だけを止める
+~~~
+
+ページの回り方（タブやメニューの名前）だけを、対象の画面に合わせて書き換えます。崩れがあったページだけが一覧に出るので、そこの画像を開いて確かめます。
+
+## 回す幅
+
+1440、1280、1024（ノートパソコン）と、390、360（スマホ）で回します。1024 と 1280 では、別々の崩れが出ることがあります。幅ごとに別の port と出力先にすると、並べて動かせます。
+
+## 見つかった崩れの直し方
+
+| 崩れ | 直し方 |
+|---|---|
+| JavaScript で `gridTemplateColumns` を直接書いた2列が、狭い画面でも2列のまま | 直書きには CSS のメディアクエリが効かない。目印のクラス（`split` など）を付け、`!important` で1列にする |
+| 表を `overflow-x: auto` の箱に入れたのに、枠ごと画面の外へ広がる | 親の <Term>CSS Grid</Term> の子が `min-width: auto` のまま。`.grid > * { min-width: 0 }` や `grid-template-columns: minmax(0, 1fr)` にする |
+| 狭い所の「名前＋金額＋削除ボタン」の1行がつぶれる | 2段（上に名前と削除ボタン、下に金額）にする |
+
+## つまずきどころ
+
+- 「ボタンが割れる」は、タブのように余白の大きいボタンを誤って拾います。全ページに出るものは外して読みます。
+- confirm などのダイアログが出ると、ページが止まります。`Page.javascriptDialogOpening` を受けて `Page.handleJavaScriptDialog` で閉じます。
+- 終わったら、自分で起動した Chrome だけを止めます。ふだん使っている Chrome を止めないよう、専用の `--user-data-dir` で起動しておきます。
+
+## 関連記事
+
+- [Chrome拡張の画面を実物に近い状態でCDP検証する](/articles/vanillajs/chrome-extension-cdp-realistic-testing)
+- [ヘッドレスChromeでスマホ幅（393px）の画面を正しく撮る](/articles/vanillajs/headless-chrome-phone-width-iframe)
+- [サーバーなしでEdgeのヘッドレス撮影をし、操作後の画面の状態を作って確認する](/articles/vanillajs/edge-headless-inject-state-screenshot)

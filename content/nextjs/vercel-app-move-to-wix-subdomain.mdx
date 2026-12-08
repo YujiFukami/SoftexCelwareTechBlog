@@ -2,9 +2,10 @@
 title: "Wixで管理しているドメインのサブドメインに、Vercelのアプリを移転する手順"
 category: "nextjs"
 slug: "vercel-app-move-to-wix-subdomain"
-tags: ["Vercel", "Wix", "DNS", "Next.js", "Supabase", "Search Console"]
+tags: ["Vercel", "Wix", "DNS", "Next.js", "Supabase", "Search Console", "Cloudflare Pages", "Render"]
 description: "Vercelのアプリを、vercel.appのアドレスから、Wixで管理している自社ドメインのサブドメインへ移す手順です。VercelとWixのDNSの設定、Supabaseの認証の設定、旧アドレスからの安全な転送、Search Consoleのアドレス変更までをまとめます。"
 date: "2026-12-03"
+updated: "2026-12-08"
 ---
 
 <Term>Vercel</Term>のアプリを、`xxx.vercel.app`のアドレスから、<Term>Wix</Term>で管理している自社ドメインのサブドメイン（例：`app.example.com`）へ移す手順です。移転後も、旧アドレスのブックマーク、検索での評価、外部の連携を壊さないようにします。作業は全体で30分ほどです（DNSの反映待ちを除く）。
@@ -35,6 +36,7 @@ curl -sI https://app.example.com/               # SSLの証明書はVercelが自
 
 - 認証のURLの設定で、Redirect URLsに`https://新しいドメイン/**`を追加する（既存の値は消さない）
 - アプリを新しいドメインで公開した後で、Site URLを新しいドメインに変える
+- Redirect URLsの一覧で行のチェックボックスにチェックが入ると、「Remove (1)」が押せる状態になる。既存の値を消さないよう注意する
 - ログインの状態はドメインごとに保存されるので、移転後は利用者全員が一度だけログインし直すことになる
 
 ## 5. 旧アドレスから転送する
@@ -61,14 +63,75 @@ if (request.headers.get("host") === "my-app.vercel.app") {
 3. URL検査でインデックス登録をリクエストする
 4. 旧プロパティの設定の「アドレス変更」で、新しいドメインを指定する（旧アドレスから新アドレスへ301か308で転送されていれば通る）
 
+## Vercelではなく、Cloudflare Pagesに置くとき
+
+<Term>Cloudflare Pages</Term>に置いたアプリに、Wixのドメインのサブドメインを付けることもできます。WixのDNSにCNAMEを1行足す手順（手順2）は同じです。違うのは、ドメインの追加の仕方と、検索向けの設定です。
+
+### Cloudflare Pagesにドメインを追加する
+
+1. Cloudflareの管理画面のWorkers & Pagesの一覧で、**プロジェクトの名前そのもの**を押す（右端の「…」のメニューには、ドメインの設定はない）
+2. 上のタブの「Custom domains」から「Set up a custom domain」を押し、`app.example.com`を入れて進む
+3. DNSがCloudflareの外（Wix）にあるので、「CNAME setup」の画面になる。Nameは`app`、Targetは`プロジェクト名.pages.dev`（Vercelのようなプロジェクト専用の値はなく、この固定の値）
+4. WixにCNAMEを入れてから「Check DNS records」を押す。入れた直後でも、数分でActiveになった
+
+wranglerには、カスタムドメインを足すコマンドがありません（`wrangler pages project list`で、付いたかを確かめることはできます）。画面を使わずに足したいときは、CloudflareのAPIを呼びます。
+
+~~~bash
+curl -s -X POST \
+  -H "Authorization: Bearer $CF_API_TOKEN" \
+  -H "Content-Type: application/json" \
+  "https://api.cloudflare.com/client/v4/accounts/<アカウントID>/pages/projects/<プロジェクト名>/domains" \
+  -d '{"name":"app.example.com"}'
+~~~
+
+`success: true`と、statusの`initializing`が返れば追加できています。アカウントIDは`npx wrangler whoami`で分かります。トークンの値は、画面やログに出さないようにします。
+
+### pages.devの方は検索に載せない
+
+`プロジェクト名.pages.dev`のアドレスもそのまま開けるので、検索に二重に載らないようにします。`public/_headers`には、ホスト名を付けたルールを書けます。
+
+~~~text
+https://プロジェクト名.pages.dev/*
+  X-Robots-Tag: noindex
+~~~
+
+会社のドメインの方には付かないことを、`curl -sI`で両方のアドレスに対して確かめます。
+
+あわせて、`public/`に`robots.txt`（Sitemapの行つき）、`sitemap.xml`、OGP画像（1200×630）を置き、`head`の中にdescription、canonical（新しいドメイン）、OGPを書きます。Search Consoleの登録は手順6と同じです。CSPを厳しくしていても、所有権の確認の`meta`タグは影響を受けません。
+
+## 旧アドレスがRenderの静的サイトのとき
+
+旧アドレスが<Term>Render</Term>の場合は、まず、サービスが「Static Site」か「Web Service」かを確かめます。ダッシュボードの見出しに「STATIC SITE」と出ていれば静的サイトです。静的サイトでは、リポジトリにあるサーバーのコード（`app.js`など）は動きません。
+
+### 静的サイトから301で転送する
+
+1. Redirects/Rewritesに、Sourceを`/*`、Destinationを`https://app.example.com/*`、ActionをRedirectで追加する
+2. Settingsのビルドの設定で、**Publish Directoryを中身の無いフォルダ**にする（例：説明のテキストファイルが1つだけのフォルダ）
+
+転送先は`:splat`ではなく`*`と書きます。`:splat`と書くと、その文字のまま転送されました。
+
+また、ファイルが実在するパスでは、転送のルールより先にファイルが返ります。そのため、公開するフォルダを空にして、すべてのパスが301で転送されるようにします。クエリ文字列も引き継がれます。
+
+Web Serviceの場合は、サーバーのコードで、Hostが`*.onrender.com`のときに新しいドメインへ301で転送します（転送先のドメインは固定にします）。
+
+### 旧トップのURLを残す
+
+トップのファイル名を変えると、RenderのRewrite（例：`/Top`を`/Top.html`へ）が404になります。名前を変える前に、RenderのRedirects/Rewritesの設定を見ておきます。
+
+移転先のCloudflare Pagesでは、`_redirects`に`/Top / 301`のように旧トップのURLを書いておきます。クエリ文字列はそのまま引き継がれました。なお、`/xxx.html`はPagesが自動で`/xxx`へ308で転送します。
+
 ## つまずきどころ
 
 - **自宅のPCだけで開けない**：DNSを設定する前に新しいアドレスを開いた端末やルーターが、「存在しない」という答えを最長1時間覚えていました。公開DNS（8.8.8.8）では引けるのに、ルーターでは引けない状態です。ルーターの再起動で解消しました。設定前にアクセスしていない他の利用者には起きません
 - **OGP画像などがログイン画面に転送される**：未ログインで取得されるもの（OGP画像、`manifest.json`、Service Worker、画像類）は、認証のミドルウェアの対象から外します
 - **名前とURLは1か所に集める**：アプリの名前とURLを1つのファイルにまとめておくと、次に変えるときが楽になります
+- **Cloudflare Pagesで、httpが409になる**：WixにCNAMEを先に入れ、Cloudflare Pagesにドメインをまだ追加していないと、httpsは証明書が無くて失敗し、httpは409になりました。Cloudflare Pagesにドメインを追加すると直ります
+- **wranglerが勝手に設定ファイルを書き換える**：wrangler 4.17x系では、`wrangler pages project create`が新しい形式（Workers）へ自動で回され、`wrangler.jsonc`を作り、`package.json`や`vite.config.ts`などを書き換えて、ビルドが失敗しました。最初の作成のときだけ`--force`を付けると、従来のPagesとして作られ、その後のdeployも普通に通ります。書き換えられたときは、`git checkout`で元に戻し、`wrangler.jsonc`を消して`npm install`し直します
+- **OneDriveの中でwrangler pages deployが止まる**：OneDriveの中のgitリポジトリで実行すると、「Working directory dirty status: true」と出た後、何も起きずに止まりました。`dist/`を一時フォルダへ写し、そこでdeployすると数秒で終わります
 
 ## 関連記事
 
 - [Wixブログ記事をREST APIとPythonで自動投稿する方法](/articles/wix/wix-blog-rest-api-python-auto-post)
 - [Next.js + SupabaseでOAuthログイン後にcallback routeを挟む実装パターン](/articles/nextjs/supabase-oauth-callback-route)
+- [Render静的サイト公開でnode_modulesを晒さないための確認手順](/articles/summary/render-static-site-repo-exposure-deploy-error)
 - [Cloudflare Pages FunctionsでGASを中継し、ログインなしで画像に書き込んでコメントできるページを作る](/articles/summary/cloudflare-pages-functions-gas-relay-image-comments)

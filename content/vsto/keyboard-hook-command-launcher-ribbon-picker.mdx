@@ -1,0 +1,101 @@
+---
+title: "VSTOで好きなキーから入力欄を出し、リボンの部品をクリックで登録する"
+category: "vsto"
+slug: "keyboard-hook-command-launcher-ribbon-picker"
+tags: ["VSTO", "C#", "Excel", "UI Automation", "キーボードフック", "リボン"]
+description: "Application.OnKeyではアドインのC#を直接呼べません。Excelの画面のスレッドだけにキーボードフックを掛けて入力欄を出す方法と、UI Automationでカーソルの下のリボンの部品を調べ、idMsoとして登録して実行する方法を説明します。"
+date: "2026-12-08"
+---
+
+Excelのどこからでも、Ctrl+Shift+Pのような好きなキーで入力欄を出し、言葉で機能を呼び出したいと考えました。ところが、`Application.OnKey` はVBAのマクロ名しか登録できず、アドインのC#を直接呼べません。さらに、Excel標準の機能（太字、貼り付けなど）は、利用者がリボンをクリックして選び、言葉を付けて登録できるようにしたいと考えました。
+
+この記事では、<Term>キーボードフック</Term>で入力欄を出す方法と、<Term>UI Automation</Term>でリボンの部品を選ぶ方法を説明します。公開ツール「[階層化フォーム](/tools/kaiso)」の「[コマンド呼び出し](/tools/kaiso/features/command-launcher)」として作った仕組みです。
+
+## 好きなキーを受け取る：画面のスレッドだけのフック
+
+<Term>VSTO</Term>アドインから、Excelの画面のスレッドだけにキーボードフックを掛けます。システム全体ではなく、このスレッドだけに掛けるので、ほかのアプリには影響しません。
+
+~~~csharp
+// WH_KEYBOARD = 2。第3引数は IntPtr.Zero、第4引数で自分のスレッドだけに絞る
+_hook = SetWindowsHookEx(2, _proc, IntPtr.Zero, GetCurrentThreadId());
+~~~
+
+| 気をつける点 | やり方 |
+|---|---|
+| どこで押されたか | 前面の窓のクラスが `XLMAIN` のときだけ横取りする（VBEやダイアログは除く） |
+| セルの編集中 | `app.Ready` と `CommandBars.GetEnabledMso("FileNewDefault")` で編集中でないことを確かめる |
+| 押した・離した | 押した知らせを止めたら、離した知らせも止める |
+| 重い処理 | フックの中では行わず、`Control.BeginInvoke` で後に回す |
+| 終了時 | `Shutdown` で必ずフックを外す |
+
+フックを外し忘れると、Excelの終了時に異常終了する原因になります。同じ型の不具合は「[VSTO＋WPF（AvalonDock）でExcelの終了時に必ずクラッシュする原因と対処](/articles/vsto/avalondock-hook-excel-exit-crash)」で説明しています。
+
+## リボンの部品をidMsoとして取る
+
+UI Automationで部品を調べると、**Excel標準の部品では `AutomationId` が <Term>idMso</Term> そのもの**（Bold、Paste、TabHomeなど）になっています。これを使うと、利用者がクリックした部品を、そのまま `ExecuteMso` で実行できる形で登録できます。
+
+- `AutomationElement.FromPoint` で、カーソルの下の部品が取れます。
+- `CommandBars.GetLabelMso(id)` が例外にならなければidMsoとみなします。セルはidが `C8` のようになるので、ここで除けます。
+- 実行するときは、`GetEnabledMso` で押せる状態か確かめてから `ExecuteMso` を呼びます。
+- アドインが足したボタンはidが空です（後述の道筋で探します）。
+
+## 選ぶモードの作り方
+
+利用者がリボンをクリックして部品を選ぶ間は、クリックを機能に渡さず、選ぶだけにします。
+
+- **枠**：透明でクリックを素通しする窓（`TransparencyKey` と `WS_EX_TRANSPARENT`、`WS_EX_LAYERED`、`WS_EX_NOACTIVATE`、TopMost）で、カーソルの下の部品を囲みます。
+- **クリック**：Excelのスレッドだけのマウスフック（`WH_MOUSE = 7`）で止めます。`WM_LBUTTONDOWN` と、それに対応するUPの両方を、返り値1で捨てます。
+- **渡すもの**：タブ（ControlType.TabItem）とCtrl+クリックはExcelに渡します。タブを切り替えたり、メニューを開いて中の項目を選んだりするためです。
+- **調べ方**：`FromPoint` は裏のスレッドで60msごとに調べ、結果を `BeginInvoke` で画面に返します。画面のスレッドで裏のスレッドの終わりを待つと、UI Automationの答えを待つ裏のスレッドと詰まります。
+
+## 設定ファイルは「読み直して、直して、書く」
+
+Excelが何個も開いていると、それぞれのアドインが同じ設定ファイルを書きます。後から書いた方が、ほかの登録を消さないようにします。
+
+- 書くたびに、ファイルを読み直し、変更を当て、書きます。
+- `DataContract` のクラスに `IExtensibleDataObject` を付けます。新しい版が足した知らない項目も、古い版が消さずに残します。
+
+## メニューを開く部品とアドインのボタン
+
+### メニューを開くだけの部品
+
+ウィンドウ枠の固定（`ViewFreezePanesGallery`）、条件付き書式、貼り付けの▼（`PasteMenu_Dropdown`）のような部品は、UI AutomationではMenuItemで、できる操作はExpandCollapseだけです。`ExecuteMso` では「値が有効な範囲にありません」になって動きません。
+
+選ぶモードでは、こうした部品のクリックはExcelに渡してメニューを開かせ、その中の項目（`FreezePanes`、`FreezeTopRow` など）を選んでもらいます。フォントの色のような分かれたボタン（SplitButton）は、本体を `ExecuteMso` で動かせます。
+
+なお、UI Automationの `Expand()` では、後ろにあるExcelのメニューは開きませんでした。
+
+### アドインやブックが足したボタン
+
+idが空のボタンは、名前の道筋で探します。入れ子は次のようになっています。
+
+~~~text
+Pane（下リボン）
+  └ Group（NetUIOrderedGroup。名前＝タブ名）
+      └ Group（NetUIChunk。名前＝グループ名）
+          └ Button
+~~~
+
+これをたどって「タブ ＞ グループ ＞ ボタン」の道筋を登録します。押すときは、タブ（クラス `NetUIRibbonTab` のTabItem）を `SelectionItem.Select()` で開き、名前でボタンを探して `Invoke` し、元のタブに戻します。押す処理は裏のスレッドで行います。画面のスレッドで待つと、タブの描き直しが進みません。
+
+シートの見出しもTabItemですが、クラスが空で、親が `ExcelBookTabControl` なので見分けられます。
+
+### リボンの中はリボンの窓から探す
+
+Excelの窓全体から `FindFirst` すると、セルの表まで調べて何秒もかかります。リボンの窓を `FindWindowEx` で `XLMAIN`、`EXCEL2`、`MsoCommandBar`（名前 Ribbon）とたどって取り、そこから探します。
+
+リボンは開いているタブの部品しか出しません。標準の部品の場所を示すときは、今のタブ、ホーム、ほかのタブの順に切り替えながら探します。
+
+## つまずきどころ
+
+- **PostMessageで送ったキーではフックが動かない**：`WM_KEYDOWN` を `PostMessage` で送っても、`WH_KEYBOARD` のフックは呼ばれません。キーの横取りは実機で確かめ、自動の試しでは、フックの先の処理をVBAから直接呼んで確かめました。
+- **TabItemの中に例外になるものが混じる**：`SelectionItem` を `GetCurrentPattern` すると例外になるTabItemがあります。必ず `TryGetCurrentPattern` を使います。
+- **FromPointが別のプロセスの部品を返す**：試しのExcelがほかの窓に隠れていると、手前の別のアプリの部品が取れます。試す間だけ `SWP_NOACTIVATE` を付けてTopMostにします（前には出さない）。
+- **試しで本物の設定を壊さない**：試す前に設定ファイルを写しておき、終わったら戻します。
+- **透明の窓の写真が黒い**：`PrintWindow` で撮ると透明の色が黒く写りますが、実際の画面では透けています。
+
+## 関連記事
+
+- [VSTO Ribbon XMLで既存のOfficeタブへボタンを追加する](/articles/vsto/ribbon-idmso-existing-tab)
+- [VSTOで、セル範囲をブックを変えずに重ね表示で強調する](/articles/vsto/range-overlay-highlight-no-change)
+- [VSTO＋WPF（AvalonDock）でExcelの終了時に必ずクラッシュする原因と対処](/articles/vsto/avalondock-hook-excel-exit-crash)

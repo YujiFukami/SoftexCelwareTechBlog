@@ -1,0 +1,84 @@
+---
+title: "1px未満の細い線をCanvasで描き、重なった所ほど濃くする方法"
+category: "vanillajs"
+slug: "canvas-subpixel-line-segment-overlap"
+tags: ["Canvas", "Vanilla JS", "SVG", "Chrome", "作図ツール", "線幅"]
+description: "スピログラフのように何千本も重なる曲線を、鉛筆の重ね描きのように繊細に描く方法です。Canvasで1区間ずつstrokeする理由と、SVG表示の作図ツールをCanvas表示へ置き換えるときの要点をまとめます。"
+date: "2026-12-08"
+---
+
+スピログラフや曼荼羅のように、何千本も重なる曲線をもっと細く描きたいことがあります。ところが SVG の `stroke-width` を 1 デバイスピクセル未満にすると、今の Chrome では線が薄く霞みます。そこで「最低 1 デバイスピクセル」の下限を付けると、今度は線幅のスライダーを下げても細くなりません。
+
+この記事では、<Term>Canvas</Term> で曲線を**1区間ずつ別々に描く**ことで、細い線を薄く描きつつ、重なった所ほど濃く見せる方法を紹介します。
+
+## 1区間ずつ stroke する
+
+1px 未満の線は、Canvas では「幅に比例した薄さ」で描かれます。区間ごとに別の `stroke()` にすると、重なった所はアルファ値が積み重なって濃くなります。
+
+~~~js
+// points は Float64Array [x0, y0, x1, y1, ...]
+function strokeSegments(ctx, points, color, lineWidth) {
+  if (!(lineWidth > 0) || points.length < 4) return;
+  ctx.strokeStyle = color;
+  ctx.lineWidth = lineWidth;   // ユーザー座標での幅（＝デバイスpx幅 / 拡大率 k）
+  ctx.lineCap = 'round';
+  for (let i = 2; i < points.length; i += 2) {
+    ctx.beginPath();
+    ctx.moveTo(points[i - 2], points[i - 1]);
+    ctx.lineTo(points[i], points[i + 1]);
+    ctx.stroke();
+  }
+}
+~~~
+
+要は「1本のパスにまとめない」ことです。
+
+| 描き方 | 重なった所 |
+|---|---|
+| 全点を1本のパスにして1回 `stroke()` | 同じパスの中の重なりは1回しか塗られず、濃くならない |
+| 1区間ごとに `beginPath()` と `stroke()` | 重なるたびに色が足され、鉛筆の重ね描きのように濃くなる |
+
+速さも十分です。4,000 区間で 1 回 1ms 未満でした。数万区間でもアニメーションに耐えます。
+
+## SVG の作図ツールを Canvas 表示に置き換えるときの形
+
+### SVG は保存用だけにする
+
+画面は `<canvas>` 1枚にして、背景のグラデーション・曲線・枠・文字を全部 Canvas に描きます。<Term>SVG</Term> は保存用に作るだけで、DOM には入れません。SVG と Canvas を重ねると、文字や枠を曲線の上に出す順番が作れないからです。
+
+### ズーム・パンは viewBox の値をそのまま使う
+
+今まで SVG の viewBox で持っていた表示範囲の値を、そのまま Canvas の変換に使います。
+
+~~~js
+const k = canvasWidth / (viewBoxWidth / zoom);
+ctx.setTransform(k, 0, 0, k, -x * k, -y * k);
+// 拡大しても線幅を変えない（SVG の vector-effect: non-scaling-stroke と同じ）
+ctx.lineWidth = cssLineWidth * devicePixelRatio / k;
+~~~
+
+保存用の SVG にも同じ viewBox を写します。
+
+### そのほかの置き換えの要点
+
+| 項目 | やり方 |
+|---|---|
+| Canvas の実ピクセル | `getBoundingClientRect()` の大きさ × `devicePixelRatio`。描く前に毎回合わせる |
+| パン・ホイール | `requestAnimationFrame` で1フレーム1回にまとめる。数値を変えたときは即時に描き、待っている描画は取り消す |
+| PNG・JPG 保存 | 同じ描画関数で 2000px の Canvas に描く。線幅は `CSS幅 × (2000 / 画面の表示幅)` |
+| ラジアルグラデーション（50%） | `createRadialGradient(w/2, h/2, 0, w/2, h/2, min(w,h)/2)` |
+| 縁取り文字（`paint-order="stroke"`） | `strokeText` の後に `fillText` |
+
+SVG を `Image` で読んで `drawImage` するやり方だと、細い線の見た目が画面と変わります。保存も画面と同じ関数で描くのが確実です。
+
+## つまずきどころ
+
+- `canvas.toDataURL('image/jpg')` は JPEG にならず、PNG が出ます。正しくは `'image/jpeg'` です。
+- `--disable-gpu` を付けた<Term>ヘッドレス</Term>の Chrome では、GPU による細い線の霞みが再現されません。方式を選ぶ前に比較用のページを作り、普段使いの Chrome で見比べてください。
+- 線幅の下限を外すときは、スライダーの最小値も見直します。今回は 0.01 から 0.001 に下げました。
+
+## 関連記事
+
+- [Chrome更新でSVGの細線が霞む問題とviewBoxズームの実機検証](/articles/vanillajs/svg-chrome-subpixel-viewbox-puppeteer)
+- [スピログラフ系の曲線を自動でなめらかに動かし続ける](/articles/vanillajs/spirograph-auto-play-smooth)
+- [CanvasのアニメーションをWebCodecsでMP4に保存する](/articles/vanillajs/canvas-animation-webcodecs-mp4)

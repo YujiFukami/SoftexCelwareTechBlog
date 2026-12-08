@@ -1,0 +1,107 @@
+---
+title: "Electronアプリをブラウザでも動かす：保存は自分のPC、続きはlocalStorage"
+category: "electron"
+slug: "electron-app-web-version-local-save"
+tags: ["Electron", "File System Access API", "localStorage", "Vite", "ウェブ版", "静的サイト"]
+description: "Electron＋Viteで作ったアプリを、サーバーやデータベースなしでブラウザでも動かす方法です。保存・開くはFile System Access API、前回の続きはlocalStorage、PDFは印刷で作る、という置き換えと確かめ方が分かります。"
+date: "2026-12-08"
+---
+
+<Term>Electron</Term>で作ったCADアプリを、インストールなしでも試せるようにブラウザ版も用意しました。画面は Vite＋React なので `vite build` の結果をそのまま置けますが、ファイルの保存・開く・自動保存・PDF出力は preload の窓口に頼っていて、ブラウザにはありません。
+
+この記事では、サーバーの処理もデータベースも使わずに、「保存は使う人のPCのファイル」「前回の作業は次に開いたときに戻せる」を実現したやり方をまとめます。
+
+## 違いを1つのファイルに閉じ込める
+
+Electron とブラウザの違いは `src/platform.ts` だけに書きます。preload の窓口があればデスクトップ版、無ければウェブ版の実装を選びます。
+
+~~~ts
+export const platform: Platform =
+  typeof window !== "undefined" && window.api ? desktop() : web();
+export const isWeb = platform.kind === "web";
+~~~
+
+画面の側は `platform.saveFile(...)` のように呼ぶだけにして、どちらで動いているかを意識しません。
+
+## Electron の機能をブラウザで置き換える
+
+| 機能 | Electron 版 | ブラウザ版 |
+| --- | --- | --- |
+| 保存・開く | `dialog` とファイル書き込み | File System Access API。無いブラウザは `a download` と `input type=file` |
+| 前回の続き | アプリのフォルダに自動保存 | localStorage に自動保存 |
+| 閉じる前の確認 | main で確認 | `beforeunload` |
+| PDF | `printToPDF` | iframe でプレビューして印刷（PDFに保存） |
+
+### 保存・開く
+
+Chrome と Edge では <Term>File System Access API</Term> を使います。
+
+~~~ts
+const h = await window.showSaveFilePicker({
+  suggestedName: name,
+  types,
+  startIn: lastHandle ?? "documents", // 前に使った handle を渡すと同じフォルダから開く
+});
+const ws = await h.createWritable();
+await ws.write(json);
+await ws.close();
+// h.name（利用者が付けたファイル名）を設計の名前にも使う
+~~~
+
+- キャンセルされたときの `AbortError` は null に変えて、エラー扱いしない
+- Firefox や Safari のように API が無いブラウザは、保存を `a` 要素の download、開くを `input type=file` にする
+
+### 前回の続きは localStorage に
+
+自動保存は <Term>localStorage</Term> に `{ text, mtime }` の形で書きます。
+
+- 変更があれば15秒ごと
+- `pagehide` のとき
+- `visibilitychange` で hidden になったとき
+
+起動時に読み、データがあれば画面の上に「前回の続きがあります（名前・部材の数・時刻）［続きを開く］［閉じる］」の帯を出します。`confirm()` の小窓は、ブラウザでは邪魔なのでやめました。続きを開いたあとは「未保存」の状態のままにし、ファイルに残すのは利用者の保存操作にします。
+
+保存していない変更があるまま閉じようとしたら、`beforeunload` で `e.preventDefault()` を呼び、ブラウザの「このサイトを離れますか」を出します。
+
+### PDF は印刷で作る
+
+ブラウザには `printToPDF` がありません。印刷用のHTMLを <Term>Blob</Term> の URL にして <Term>iframe</Term> でプレビューし、ボタンで `iframe.contentWindow.print()` を呼びます。印刷先で「PDFに保存」を選べばPDFになります。
+
+- HTMLに `@page { size: A4; margin: 10mm }` と `print-color-adjust: exact` を足す
+- `title` 要素を「名前_製作資料」にすると、それが保存のファイル名の候補になる
+- <Term>CSP</Term> に `frame-src blob:` が要る
+
+## 手元で試すためのサーバー
+
+`file://` で開くと module の script が動きません。`127.0.0.1` だけで待つ小さな静的サーバーを `node:http` で作り、ビルド→サーバー起動→ブラウザを開く、を bat にまとめました。パスは `normalize` してから `startsWith(ROOT + sep)` で、公開フォルダの外に出ないことを確かめます。
+
+## つまずきどころ
+
+- **`fetch('data:...')` が CSP で止まる**。`connect-src` が `'self'` だけだと、canvas の dataURL を fetch で Blob にできません。`atob` で自分でほどきます。
+- **`showSaveFilePicker` は https か localhost でしか使えない**。公開するなら GitHub Pages や Cloudflare Pages など https の置き場にします。
+- **localStorage はそのPCのそのブラウザだけ**。履歴の削除で消え、大きさも5MB程度までです。書き込みは try/catch で囲み、超えたら「書けなかった」だけにします。
+- **favicon の404がコンソールに出る**。`link rel="icon" href="data:,"` を入れておきます。
+- **公開時は開発サーバーの許可を外す**。CSP の `connect-src` に残った `ws://localhost:…` は消しておきます。
+
+## Playwright と本物の Chrome で確かめる
+
+<Term>Playwright</Term> の `launchPersistentContext` で、インストール済みの Chrome を使います。
+
+~~~js
+const ctx = await chromium.launchPersistentContext(profileDir, {
+  executablePath: "C:/Program Files/Google/Chrome/Application/chrome.exe",
+  headless: true,
+  args: ["--use-angle=swiftshader", "--enable-unsafe-swiftshader"], // WebGL をソフトで描く
+});
+~~~
+
+- 同じプロファイルで閉じて開き直すと、「ブラウザを閉じて、また開いた」が試せる（localStorage が残る）
+- **`ctx.close()` だけでは `pagehide` が起きない**。`page.goto("about:blank")` で離れてから閉じる
+- 保存の画面は自動で押せないので、`ctx.addInitScript` で `window.showSaveFilePicker` を、書いた中身を覚える偽物に差し替える。差し替えを外せば、ダウンロードで保存する道も試せる（`page.waitForEvent("download")`）
+- 印刷は iframe の `window.print` を差し替えて、呼ばれたかを見る。PDFの中身は、同じHTMLを `page.pdf({ preferCSSPageSize: true, printBackground: true })` で作って確かめる
+
+## 関連記事
+
+- [Chrome拡張からFile System Access APIでローカル保存する](/articles/vanillajs/chrome-extension-filesystem-save)
+- [Electron＋React Three FiberでCADアプリを作る土台と3Dのハマりどころ](/articles/electron/electron-r3f-cad-foundation-pitfalls)
+- [VS Codeの拡張機能からPlaywrightでElectronアプリを起動できないときの対処](/articles/electron/playwright-electron-run-as-node)

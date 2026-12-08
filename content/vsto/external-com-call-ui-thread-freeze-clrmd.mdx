@@ -1,0 +1,86 @@
+---
+title: "VSTOアドインを外から呼ぶと固まる原因と、ClrMDで止まった所を見る方法"
+category: "vsto"
+slug: "external-com-call-ui-thread-freeze-clrmd"
+tags: ["VSTO", "C#", "COM", "WinForms", "UIスレッド", "ClrMD"]
+description: "PowerShellなど別のプロセスからVSTOアドインのメソッドを呼ぶと、時々Excelごと固まることがあります。原因は呼び出しが画面のスレッドではなくRPCのスレッドで動くことでした。画面のスレッドへ渡す書き方と、ClrMDで止まった場所を調べる方法を説明します。"
+date: "2026-12-08"
+---
+
+<Term>VSTO</Term>アドインの試験で、PowerShellから `$xl.COMAddIns.Item('MyAddin').Object.Method()` を呼ぶと、ときどきExcelごと止まりました。Excelの中（VBAやリボン）から呼んだときは平気なので、「試しのときだけ固まる」ように見えます。
+
+この記事では、この原因と、画面のスレッドへ処理を渡す書き方、止まったExcelの中でどこが止まっているかを <Term>ClrMD</Term> で調べる方法を説明します。公開ツール「[階層化フォーム](/tools/kaiso)」の試験の中で見つけた問題です。
+
+## 原因：外からの呼び出しはRPCのスレッドで動く
+
+`RequestComAddInAutomationService` で公開したオブジェクトは、プロセスの外から<Term>COM</Term>で呼べます。このとき、メソッドは**Excelの画面のスレッド（<Term>UIスレッド</Term>）ではなく、RPCの受け口のスレッド**で動きます。.NETのCOM公開物は、どのスレッドからでも呼べる作りになっているためです。
+
+| 呼び出し元 | 動くスレッド | 窓に触ったとき |
+|---|---|---|
+| リボンのボタン、VBA（`Application.Run` など） | 画面のスレッド | 問題なし |
+| 別プロセスのPowerShellなど | RPCのスレッド | 待ち合いになり、止まることがある |
+
+RPCのスレッドの中で<Term>WinForms</Term>の窓に触ると（作り直し、`PerformLayout`、`GetWindowTextLength` など）、画面のスレッドとの間で待ち合いになって止まります。そのスレッドで窓を新しく作った場合は、メッセージを回す人がいないので、`Shown` イベントが来ない、窓が応答しない、といった症状も出ます。
+
+## 解決：画面のスレッドへInvokeで渡す
+
+アドインが起動したとき（画面のスレッドで動いているとき）に、見えない `Control` を1つ作っておきます。外から呼ばれる入口で、その `Control` の `Invoke` を使って画面のスレッドへ処理を渡します。
+
+~~~csharp
+private readonly Control _marshal;   // 画面のスレッドで作る
+
+public MyService()
+{
+    _marshal = new Control();
+    _marshal.CreateControl();
+    var _ = _marshal.Handle;          // ハンドルをここで作っておく
+}
+
+public string TestAction(string action, string a, string b, string c)
+{
+    if (_marshal.InvokeRequired)
+        return (string)_marshal.Invoke(new Func<string>(() => TestActionCore(action, a, b, c)));
+    return TestActionCore(action, a, b, c);
+}
+~~~
+
+- `Handle` を最初に取っておくのが大事です。ハンドルが作られる前に別のスレッドから触ると、そのスレッドで作られてしまいます。
+- 裏の `Task`（ネットから取ってくる処理など）から画面へ戻すときも、同じ `_marshal.BeginInvoke` を使えます。
+- 試験用の入口だけでなく、外から呼ばれうる公開メソッドは、すべて画面のスレッドへ渡すのが安全です。
+
+試験だけなら、ブックにVBAの関数を入れて `$xl.Run()` で呼ぶ方法もあります。VBAは画面のスレッドで動くので、この問題は起きません。
+
+## 止まった所の見方：ClrMD
+
+止まったExcelの中で、管理コード（C#）がどこで止まっているかは、Microsoft.Diagnostics.Runtime（ClrMD 2.x）を使った小さなコンソールアプリで見られます。
+
+~~~csharp
+using Microsoft.Diagnostics.Runtime;
+
+using (var target = DataTarget.AttachToProcess(pid, suspend: false))
+{
+    ClrRuntime runtime = target.ClrVersions[0].CreateRuntime();
+    foreach (ClrThread t in runtime.Threads)
+    {
+        Console.WriteLine($"--- Managed {t.ManagedThreadId} OS {t.OSThreadId:x} Finalizer={t.IsFinalizer}");
+        foreach (ClrStackFrame f in t.EnumerateStackTrace())
+            Console.WriteLine("  " + f);
+    }
+}
+~~~
+
+- どのスレッドが、どのメソッドで止まっているかが分かります。今回は、RPCのスレッドの中で窓の処理をしていたのが一目で分かりました。
+- `suspend: false` なので、相手のExcelを止めずに見るだけです。それでも、使うのは自分で起動した試しのExcelだけにします。
+- Excelは64ビットのことが多いので、コンソールアプリも相手と同じビット数で動かします。
+
+## つまずきどころ
+
+- **「時々だけ止まる」「Excelの中からなら平気」**：まず、呼ばれているスレッドを疑います。メソッドの最初で `Thread.CurrentThread.ManagedThreadId` を記録しておくと、画面のスレッドかどうかがすぐ分かります。
+- **見分け方**：窓のハンドルに `SendMessageTimeout(WM_GETTEXT, 1秒)` を送ると、Excelの窓は答えるのに、アドインの窓だけ答えない、という形で分かることもあります。
+- **試しの撮影でも同じ**：試験の撮影でアドインを呼ぶときも、同じ理由で画面のスレッドへ渡す必要があります。
+
+## 関連記事
+
+- [VSTOアドインの使い方ページ用に、画面写真と短い動画を自動で撮る](/articles/vsto/auto-capture-usage-screenshots-videos)
+- [VSTOで数式の参照元・参照先を矢印と動く点線で重ねて見せる](/articles/vsto/formula-flow-precedents-dependents-overlay)
+- [VSTOアドインで独立UIを出す3つのホスティングパターン](/articles/vsto/vsto-independent-form-hosting-patterns)

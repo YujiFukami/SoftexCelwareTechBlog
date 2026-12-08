@@ -1,0 +1,87 @@
+---
+title: "jsonbのキー順で「変更あり」と誤判定しない比べ方"
+category: "nextjs"
+slug: "jsonb-key-order-stable-compare"
+tags: ["Supabase", "PostgreSQL", "jsonb", "JSON", "TypeScript", "自動保存"]
+description: "PostgreSQLのjsonbは保存するとキーの順番を並べ替えるため、JSON.stringifyで比べると中身が同じでも「変わった」と判定されます。キーを並べ替えてから文字列にする小さな関数で、無駄な保存と取り込み漏れを防ぐ方法を説明します。"
+date: "2026-12-08"
+---
+
+画面で入力中の値と、データベースから読み直した値を`JSON.stringify`で比べて、「変わった列だけ保存する」処理を書いていました。ところが、jsonbの列だけは、何も変えていないのに毎回「変わった」と判定されていました。
+
+原因は、PostgreSQLのjsonbがキーの順番を並べ替えて保存することです。この記事では、キーの順番をそろえてから比べる関数と、その使いどころを説明します。
+
+## 何が起きていたか
+
+<Term>Supabase</Term>（PostgreSQL）の<Term>jsonb</Term>の列は、保存するときにキーの順番を並べ替えます。おおむね、短いキーが先になります。
+
+~~~ts
+const draft = { label: "見出し", size: 12 };           // 画面で入力中の値
+const fromDb = { size: 12, label: "見出し" };          // jsonb から読み直した値
+
+JSON.stringify(draft) === JSON.stringify(fromDb);       // false（中身は同じなのに）
+~~~
+
+この食い違いで、次の2つの不具合が起きていました。
+
+- 欄から離れるたびに、同じ値を保存し直していた（自動保存の無駄な書き込み）
+- 「入力中でなければ、ほかの所で変わったデータベースの値を画面に取り込む」処理で、入力中と取り違えて、取り込まなかった
+
+## キーの順番をそろえてから比べる
+
+オブジェクトのキーを並べ替えてから<Term>JSON</Term>の文字列にする関数を作り、比べるときはこれを使います。
+
+~~~ts
+// キーの順番をそろえた JSON の文字列にする
+export const stable = (v: unknown): string =>
+  Array.isArray(v)
+    ? `[${v.map(stable).join(",")}]`
+    : v && typeof v === "object"
+      ? `{${Object.keys(v)
+          .sort()
+          .map((k) => JSON.stringify(k) + ":" + stable((v as Record<string, unknown>)[k]))
+          .join(",")}}`
+      : JSON.stringify(v ?? null);
+~~~
+
+変わった列だけを保存する処理は、次のようになります。
+
+~~~ts
+const patch: Record<string, unknown> = {};
+for (const k of KEYS) {
+  if (stable(draft[k]) !== stable(fromDb[k])) patch[k] = draft[k];
+}
+if (Object.keys(patch).length > 0) {
+  await supabase.from("settings").update(patch).eq("id", id);
+}
+~~~
+
+## ポイント
+
+| 扱い | 理由 |
+|---|---|
+| オブジェクトのキーだけ並べ替える | 配列の順番には意味があるので、並べ替えない |
+| `undefined`は`null`として扱う | データベースからは`undefined`が来ないため。そろえないと、未入力の欄で食い違う |
+| 入れ子の中も同じ関数で処理する | jsonbは入れ子のキーも並べ替えるため |
+
+## 「入力中かどうか」の判定にも使う
+
+ほかの端末などでデータベースの値が変わったとき、「入力中でなければ画面をデータベースに合わせる」処理があります。このときの判定にも、同じ関数を使います。
+
+~~~ts
+// 前回読んだデータベースの値と、今の入力中の値が同じなら、入力中ではない
+const editing = stable(draft[k]) !== stable(lastFromDb[k]);
+if (!editing) draft[k] = latestFromDb[k];
+~~~
+
+ここで`JSON.stringify`を使うと、キーの順番の違いで常に「入力中」と判定され、データベースの変更が画面に反映されなくなります。
+
+## つまずきどころ
+
+- **json型とjsonb型で動きが違う**：json型は入力した文字列をそのまま保存するので、キーの順番は変わりません。jsonb型は内部の形に変換して保存するので、順番が変わります。比べる処理を書くときは、jsonbである前提で`stable`を使うのが安全です
+- **数値の表し方は変わることがある**：`1.0`が`1`になるなど、キーの順番以外にも見た目が変わる場合があります。`stable`は`JSON.stringify`で数値を書き出すので、JavaScriptの数値として同じなら一致します
+
+## 関連記事
+
+- [Next.js + Supabaseで自動保存を実装するパターン（localStorage併用）](/articles/nextjs/auto-save-pattern)
+- [Supabaseの往復を減らし、Next.jsの画面とボタン操作を速くする](/articles/nextjs/supabase-reduce-round-trips-getclaims-rpc-result)

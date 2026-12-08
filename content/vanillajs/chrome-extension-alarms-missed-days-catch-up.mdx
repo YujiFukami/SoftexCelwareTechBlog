@@ -1,0 +1,131 @@
+---
+title: "Chrome拡張でPCを開かなかった日の定期取得を後から取りに行く"
+category: "vanillajs"
+slug: "chrome-extension-alarms-missed-days-catch-up"
+tags: ["Chrome拡張機能", "chrome.alarms", "chrome.storage", "chrome.downloads", "設計"]
+description: "chrome.alarmsの定期確認は、PCを開かない日は動きません。取りこぼした日を後から古い順に取りに行く設計と、初回に送り直しを起こさない引き継ぎ方が分かります。"
+date: "2026-12-08"
+---
+
+<Term>Chrome拡張機能</Term>の定期確認（`chrome.alarms`）は、PCを開かない日（土日など）は動きません。「最新の1件だけを見て、前回と違えば処理する」作りだと、その間の分が丸ごと抜け落ちます。
+
+この記事では、取りこぼした日を後から取りに行く設計を紹介します。肝は「処理済みを日付で覚える」ことと、「初回に送り直しを起こさない引き継ぎ」です。
+
+## 前提：過去の分を後から列挙できること
+
+後追いするには、過去の実行を後から一覧にできる情報源が必要です。たとえば、実行ごとに届く通知メールです。
+
+ここでは、<Term>Google Apps Script</Term>のWebアプリに「直近N日ぶん」を古い順で返してもらう形にします。Gmailで検索するなら `newer_than:${N+1}d` のように1日余分に取り、日付の区切りは拡張機能の側で決めます（タイムゾーンのずれで端の日が欠けないようにするためです）。
+
+## 全体の流れ
+
+~~~text
+アラームで起動
+  ↓
+直近N日ぶんの一覧を取る（古い順）
+  ↓
+日付ごとに「その日の最新の1件」にまとめる
+  ↓
+処理済みでない日を、古い順に処理する（後追い分）
+  ↓
+最後に、最新の分を従来どおり処理する
+  ↓
+成功した日だけ「処理済み」にする
+~~~
+
+## 処理済みは日付で覚える
+
+`chrome.storage`に、対象ごと・日付ごとの記録を持ちます。
+
+~~~js
+// 例: { targetA: { '2026-12-05': { mailId: '...', at: '2026-12-07T09:00:00Z' } } }
+async function loadDone(targetId) {
+  const { runHistory = {} } = await chrome.storage.local.get('runHistory');
+  return runHistory[targetId] || {};
+}
+
+async function markDone(targetId, day, info) {
+  const { runHistory = {} } = await chrome.storage.local.get('runHistory');
+  const done = runHistory[targetId] || {};
+  done[day] = info;
+  // 古い記録は40日で消す
+  const limit = Date.now() - 40 * 24 * 60 * 60 * 1000;
+  Object.keys(done).forEach((d) => {
+    if (new Date(d).getTime() < limit) delete done[d];
+  });
+  runHistory[targetId] = done;
+  await chrome.storage.local.set({ runHistory });
+}
+~~~
+
+1日1回の実行なら、IDより日付で覚えるほうが分かりやすくなります。「6日の分はまだ」という利用者の感覚と一致します。
+
+## 未処理の日を古い順に処理する
+
+~~~js
+async function catchUp(target, items) {
+  const done = await loadDone(target.id);
+  const byDay = latestPerDay(items);           // { 'YYYY-MM-DD': その日の最新 }
+  const days = Object.keys(byDay).sort();      // 古い順
+  const results = [];
+  for (const day of days) {
+    if (done[day]) continue;
+    const ok = await processOne(target, byDay[day], { catchUpDay: day });
+    if (ok) await markDone(target.id, day, { mailId: byDay[day].mailId, at: new Date().toISOString() });
+    results.push(`${day.slice(5).replace('-', '/')} ${ok ? '送信' : '失敗'}`);
+  }
+  return results; // 状態表示用:「取りこぼした日の分: 12/05 送信、12/06 送信」
+}
+~~~
+
+失敗した日は処理済みにしません。N日の範囲にあるうちは、次の確認でまた取りに行きます。
+
+## 初回の引き継ぎ（ここが肝）
+
+記録がまだ無い状態で後追いを始めると、**すでに処理した日まで全部送り直してしまいます**。
+
+これまで結果をファイルに保存していたなら、`chrome.downloads.search` のダウンロード履歴から日付を拾って、処理済みにします。
+
+~~~js
+const escapeRegExp = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+async function seedFromDownloads(target) {
+  const name = escapeRegExp(target.fileNamePart); // 保存時と同じ整え方の名前
+  // 保存名の例: 2026-12-05_0900_report_対象名.txt
+  // 同名があったときに付く「 (1)」も受ける
+  const pattern = new RegExp(
+    `(\\d{4}-\\d{2}-\\d{2})_\\d{4}_report_${name}( \\(\\d+\\))?\\.txt$`
+  );
+  const items = await chrome.downloads.search({ filenameRegex: '_report_', limit: 0 }); // limit:0 で全件
+  const done = {};
+  items.forEach((item) => {
+    if (item.state !== 'complete') return;
+    const m = String(item.filename).replace(/\\/g, '/').match(pattern);
+    if (m) done[m[1]] = { from: 'download' };
+  });
+  return done;
+}
+~~~
+
+これまでの「最後に処理したID」に当たる日も、処理済みにしておきます。
+
+ダウンロード履歴は利用者が消すこともあります。保険として、送信先（GAS）の側にも本文のハッシュで重複を見る仕組みを置いておきます。
+
+## つまずきどころ
+
+- **後から取った分には、いつの分かを書き添える**（「12月6日（日）の分」など）。ただし、本文の先頭で通知の条件を判定している場合は、判定に使う本文には付けず、表示用に分けたブロックの1つ目にだけ付けます。
+- **保存ファイル名の日付は実行日時にする**。取得した日時にすると、月曜に取った土日の分が月曜の日付になります。
+- **送信を間隔を空けて流すキューがあるなら、日をまたいで混ざらないようにする**。キューに待ちが残っているときは、次の日の分の1通目もその場で送らず、キューの後ろに並べます。
+- **後追い分には「最後に処理したID」の印を付けない**。付けると、最新の分の判定が狂います。
+- **読み取りに失敗した回に「処理済み」を付けない**。付けると、やり直されません。
+- **取りに行く頻度は控えめにする**。後追いはまとめて何日分も読むので、取得先に負担をかけないよう、1件ずつ間隔を空けます。取得先の利用規約で認められた範囲の読み方にとどめます。
+
+## 試し方
+
+`chrome` APIを模した `vm` のコンテキストに service worker のスクリプトを読み込み、ページの読み取りと送信の部分だけを差し替えます。実機なしで「土日を飛ばして月曜に起動した」流れを確かめられます。
+
+## 関連記事
+
+- [GASでGmailを読み取り専用で読み、通知メールからリンクを取る](/articles/gas/gas-gmail-readonly-notification-link)
+- [Chrome拡張で正規のダウンロードを作業に紐付け、保存名を決める](/articles/vanillajs/chrome-extension-download-attribution)
+- [Chrome拡張の設定はstorage.localとstorage.sessionで使い分ける](/articles/vanillajs/chrome-extension-storage-lifetimes)

@@ -1,0 +1,92 @@
+---
+title: "VSTOリボンのボタンから使い方ページを開く「使い方モード」の作り方"
+category: "vsto"
+slug: "ribbon-help-mode-toggle-open-usage-page"
+tags: ["VSTO", "C#", "Ribbon XML", "Excel", "toggleButton", "ヘルプ"]
+description: "リボンのボタンの右クリックのメニューには、アドインから項目を足せません。代わりにtoggleButtonで「使い方モード」を作り、次に押したボタンの機能を動かさずに、その使い方ページをブラウザで開く方法を説明します。"
+date: "2026-12-08"
+---
+
+アドインのボタンが増えると、「このボタンは何をするのか」をすぐ確かめたくなります。最初は「ボタンを右クリックして『使い方のページへ』」という形を考えましたが、リボンのボタンの右クリックのメニューには、アドインから項目を足せませんでした。
+
+この記事では、その代わりに作った「使い方モード」の切り替えボタンと、ボタンごとに使い方ページを開く仕組みを説明します。公開ツール「[階層化フォーム](/tools/kaiso)」のリボンで使っている方法です。
+
+## リボンの右クリックのメニューには足せない
+
+- リボンのボタンを右クリックしたときのメニュー（「クイック アクセス ツール バーに追加」「リボンのユーザー設定」など）は、Officeが決めています。customUIからも<Term>VSTO</Term>からも項目を足せません。
+- customUIの `contextMenus` で足せるのは、セル、図形、シート見出しなどを右クリックしたときのメニュー（`idMso="ContextMenuCell"` など）だけです。リボンの上は対象外です。
+- screentipやsupertip（マウスを乗せたときの説明）には、リンクを置けません。
+- F1キーも、アドインのボタンの上ではOfficeのヘルプに行くだけで、横取りできません。
+
+## 解決策：切り替えボタン「使い方モード」
+
+考え方は単純です。
+
+1. タブに `toggleButton` を1つ置く（`getPressed` と `onAction`）。
+2. 各ボタンの `onAction` の**最初**で、使い方モードかどうかを確かめる。
+3. 使い方モードなら、ボタンのidから使い方ページを引いてブラウザで開き、機能は動かさない。モードはオフに戻す。
+4. ボタンのidとページの対応表は1か所に持つ。表に無いidは、概要のページを開く。
+
+<Term>Ribbon XML</Term>には、次のように切り替えボタンを置きます。
+
+~~~xml
+<toggleButton id="tglHelpMode" label="使い方モード" size="normal" imageMso="ContextHelp"
+              getPressed="GetHelpModePressed" onAction="OnToggleHelpMode"
+              supertip="押してから、このタブのほかのボタンを押すと、機能を動かす代わりにその機能の使い方のページを開きます。" />
+~~~
+
+C#側（<Term>IRibbonExtensibility</Term>を実装したクラス）では、次のようにします。
+
+~~~csharp
+internal const string HelpBaseUrl = "https://example.com/tools/myaddin";
+internal static readonly Dictionary<string, string> HelpPages = new Dictionary<string, string>(StringComparer.Ordinal)
+{
+    ["btnSheetMap"] = "/features/sheet-map",
+    ["btnColumnNumbers"] = "/features/tools#column-numbers",   // 小さな機能はまとめページの見出しへ
+};
+
+private bool _helpMode;
+public bool GetHelpModePressed(IRibbonControl control) => _helpMode;
+public void OnToggleHelpMode(IRibbonControl control, bool pressed) { _helpMode = pressed; }
+
+private bool TryShowHelp(IRibbonControl control)
+{
+    if (!_helpMode) return false;
+    _helpMode = false;                                   // 1 回で戻す
+    try { _ribbon?.InvalidateControl("tglHelpMode"); } catch { }
+    string tail;
+    if (control?.Id == null || !HelpPages.TryGetValue(control.Id, out tail)) tail = "";
+    OpenUrlInBrowser(HelpBaseUrl + tail);                // Process.Start(UseShellExecute = true)
+    return true;
+}
+
+public void OnToggleSheetMap(IRibbonControl control)
+{
+    if (TryShowHelp(control)) return;                    // ← 各ボタンの最初に 1 行
+    Globals.ThisAddIn.ToggleSheetMap();
+}
+~~~
+
+`InvalidateControl` を呼ぶと、Officeが `getPressed` を呼び直し、切り替えボタンの押された見た目が戻ります。
+
+## 設計で決めたこと
+
+| 決めたこと | 理由 |
+|---|---|
+| 1回押したらモードを戻す | 押しっぱなしにすると、切り忘れて「ボタンを押しても機能が動かない」と迷うため |
+| 表に無いidは概要のページへ | 後で足したボタンで「何も起きない」を避けるため |
+| ページのURLは変えない前提 | 表にURLを書くので、ページ側の見出しに `id` を付けて `#見出し` で飛ばす |
+
+ページ側をNext.jsで作るときは、見出しに `scroll-mt-24` のような余白を付けると、固定ヘッダーの下に見出しが隠れません。
+
+## つまずきどころ
+
+- **splitButtonの中のボタン**：▼のメニューの項目も、それぞれの `onAction` に1行入れる必要があります。
+- **切り替えボタン自身**：使い方モード中にもう一度切り替えボタンを押すと、`onAction` に `pressed=false` が来てオフになるだけです。切り替えボタンや「使い方」ボタン自体のidも、表では概要のページにしておきます。
+- **ボタンを足すときの決まり**：何人かで並行してボタンを足すときは、「`onAction` の最初の1行」と「表の1行」を必ず足す決まりにしておきます。忘れると、そのボタンだけ使い方モードが効きません。
+
+## 関連記事
+
+- [VSTO Ribbon XMLで既存のOfficeタブへボタンを追加する](/articles/vsto/ribbon-idmso-existing-tab)
+- [VSTOでxlsmのリボンXMLをzipとして直接編集し、マクロを止めて開いたブックのVBAを読む](/articles/vsto/ribbon-xml-zip-edit-macro-disabled-vbproject)
+- [VSTOアドインの使い方ページ用に、画面写真と短い動画を自動で撮る](/articles/vsto/auto-capture-usage-screenshots-videos)

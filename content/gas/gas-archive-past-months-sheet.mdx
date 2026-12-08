@@ -1,0 +1,135 @@
+---
+title: "GASで過去の月を保管のシートへ移し、読む量を一定にする"
+category: "gas"
+slug: "gas-archive-past-months-sheet"
+tags: ["GAS", "スプレッドシート", "パフォーマンス", "アーカイブ", "トリガー", "CacheService"]
+description: "毎月数百〜千行ずつ増える表を、GASで毎回シート全体から読むと、使うほど遅くなります。近い月だけを元のシートに残し、古い月を年ごとの保管のシートへ移して、その月の行だけを読む方法をまとめます。"
+date: "2026-12-08"
+---
+
+シフトや日報のように、1か月に数百〜千行ずつ増える表を、<Term>Google Apps Script</Term>で毎回シート全体から読んでいると、使うほど遅くなります。一方で、実績や給与の出し直しのために、過去の月も見られるようにしておきたいものです。
+
+この記事では、近い月だけを元のシートに残し、古い月を保管のシートへ移すことで、読む量を一定に保つ方法をまとめます。
+
+## 何が困るのか
+
+| 期間 | 行数の目安（1か月約830行） |
+|---|---|
+| 1か月 | 約830行 |
+| 1年 | 約1万行 |
+| 3年 | 約3万行 |
+
+<Term>Googleスプレッドシート</Term>の上限（1,000万セル）には届きません。それでも、全行を読む処理は行数に比例して遅くなります。
+
+## 考え方
+
+- **元のシート**には、近い月だけを残す（例：先月から先）
+- それより前の月は、夜中のトリガーで**年ごとの保管のシート**（例：`シフト_保管_2026`）へ、**月ごとにまとめて**移す
+- 各月が保管のシートの何行目から何行あるかを、<Term>スクリプトプロパティ</Term>に覚えておく
+- 過去の月を開くときは、**その月の行だけ** `getRange(start, 1, n, w)` で読む。保管のシートが大きくなっても遅くならない
+- 保管した月は「見るだけ」にする。直したいときは「元のシートに戻す」で戻し、数日後に夜中の処理がまた保管へ移す
+
+スクリプトプロパティには、次のような形で位置を覚えます。
+
+~~~json
+{ "months": { "2026-09": [[2, 826]] }, "hold": {} }
+~~~
+
+`"2026-09": [[2, 826]]` は「2026年9月は、保管のシートの2行目から826行」という意味です。途中で止まって2回に分けて足した場合などは、`[[開始行, 行数], [開始行, 行数]]` のように複数持ちます。
+
+## 月を指定して読む
+
+月の並びを受け取り、保管済みの月は保管のシートのその範囲だけ、まだ元にある月は元のシートから読みます。
+
+~~~js
+// 月を指定して読む（保管の月は保管のシートの、その月の行だけ）
+function db_shiftRows_(board, yms) {
+  if (!yms) return db_readAll(board);                       // 元のシート（最近の月）だけ
+  var st = arc_state_(board), out = [], want = {}, main = false;
+  yms.forEach(function (ym) {
+    if (st.months[ym]) out = out.concat(arc_readMonth_(board, ym, st));
+    else { want[ym] = true; main = true; }
+  });
+  if (main) db_readAll(board).forEach(function (s) {
+    if (want[String(s.date).slice(0, 7)]) out.push(s);
+  });
+  return out;
+}
+
+function arc_readMonth_(board, ym, st) {
+  var name = board + '_保管_' + ym.slice(0, 4);
+  var sh = SpreadsheetApp.getActive().getSheetByName(name), out = [];
+  (st.months[ym] || []).forEach(function (r) {
+    out = out.concat(db_readRows_(name, sh, r[0], r[1]));  // 開始行と行数だけ読む
+  });
+  return out.filter(function (s) { return String(s.date).slice(0, 7) === ym; });
+}
+~~~
+
+`db_readAll`、`db_readRows_`、`arc_state_` は、それぞれ「シート全体を読む」「指定の行だけ読む」「スクリプトプロパティから位置を読む」部品です。
+
+## 保管のシートへ移す
+
+<Term>LockService</Term>で鍵を持って移します。月ごとに「保管へ足す → 位置を覚える」を先に済ませ、最後に元のシートを残す分だけで書き直します。
+
+~~~js
+// 移す（鍵を持って）。groups は月ごとの行、keep は元に残す行
+yms.forEach(function (ym) {
+  var list = groups[ym];
+  if (st.months[ym]) {                                      // 途中で止まった：まだ保管に無い ID だけ足す
+    var have = {};
+    arc_readMonth_(board, ym, st).forEach(function (x) { have[x.id] = true; });
+    list = list.filter(function (x) { return !have[x.id]; });
+  }
+  if (list.length) {
+    var sh = db_sheet_(arcName), start = Math.max(sh.getLastRow(), 1) + 1;
+    db_append(arcName, list);
+    (st.months[ym] = st.months[ym] || []).push([start, list.length]);
+  }
+  arc_saveState_(board, st);                                // 足したらすぐ覚える（二重にしない）
+});
+db_writeAll(board, keep);
+~~~
+
+足すたびに位置をすぐ保存するので、途中で時間切れになっても、次の回はまだ保管に無いIDだけを足します。二重に移ることはありません。
+
+## 元のシートに戻す
+
+- まず状態からその月を外し、それから元のシートへ足す（書き込みの見張りに止められないようにするため）
+- 保管のシートから行を消すときは、**下の範囲から消し、ほかの月の開始行をずらす**
+
+## 書き込みと画面での守り
+
+- 書き込みの部品（追加・行の書き換え・upsert）で、保管済みの月の日付は止める
+- 画面では、表示中の月が保管済みなら上に帯を出す（「見るだけ」と「元のシートに戻す」）
+- 直す画面を開く前と、保存の列に入れる前の両方で止める
+- 月のキャッシュ（<Term>CacheService</Term>）の鍵には「読むシートの版」を入れる。元のシートか保管のシートかで版が変わるので、移したあとに古いキャッシュは使われない
+
+## どの処理がどこを読むか
+
+| 処理 | 読む範囲 |
+|---|---|
+| 通知、カレンダー、今月のチェックなど「今と先」を扱う処理 | 元のシートだけ（速いまま） |
+| 実績、出勤簿、給与表、月の印刷など「月を指定する」処理 | 月の並びを渡して保管も読む |
+| 「マスタを消してよいか」のように全期間が要る判断 | 保管もすべて読む（めったに使わないので遅くてよい） |
+
+## つまずきどころ
+
+- **保管の位置を覚える前に元を書き直すと、データが消える**：順番は「保管へ足す → 位置を保存 → 元を書き直す」です
+- **保管のシートから行を消すと、下の月の開始行がずれる**：消した行数だけ、ほかの月の開始行を引きます
+- **保管済みの月に書き込めてしまう**：画面だけでなく、サーバーの書き込み部品でも止めます
+
+## 確かめること
+
+試しの環境で、次の4つを確かめます。
+
+- 元と保管の行数の合計が、作った数と同じこと
+- IDが重ならないこと
+- 途中で止まっても二重にならないこと
+- 戻したあと、ほかの月が正しく読めること
+
+## 関連記事
+
+- [GAS Webアプリを遅くしない・止めない設計チェックリスト](/articles/gas/gas-webapp-performance-design-checklist)
+- [GAS Webアプリが時々止まる原因を、空の比べ物で切り分ける](/articles/gas/gas-webapp-intermittent-hang-control-comparison)
+- [GASログの肥大化を防ぐ：読み取り非記録と自動間引き](/articles/gas/gas-log-retention-read-skip-auto-trim)

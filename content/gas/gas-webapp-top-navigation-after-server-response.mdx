@@ -1,0 +1,75 @@
+---
+title: "GAS Webアプリでサーバーの返事のあとに画面を移るとブラウザに止められる"
+category: "gas"
+slug: "gas-webapp-top-navigation-after-server-response"
+tags: ["GAS", "Webアプリ", "HTML Service", "iframe", "google.script.run", "画面遷移"]
+description: "GASのWebアプリで、google.script.runの返事を待ってからwindow.top.locationで別のURLへ移ると、ブラウザに止められることがあります。原因と、止められたら「押すと移るボタン」を出す対処をまとめます。"
+date: "2026-12-08"
+---
+
+<Term>Google Apps Script</Term>の<Term>Webアプリ</Term>で、ログインの確認が返ってきたら、自動で別の画面へ移したい場面があります。ところが、`window.top.location.href = url` で移ろうとすると、ブラウザに止められることがあります。
+
+この記事では、なぜ止められるのか、そして確実に移れる形にする対処をまとめます。
+
+## 起きること
+
+ログインの確認を<Term>google.script.run</Term>で送り、返事が来てから画面ごと別のURLへ移る、という流れで、次のエラーが出ます。
+
+~~~text
+Failed to set a named property 'href' on 'Location': The current window does not have permission to navigate the target frame to '…'
+~~~
+
+- いつも止められるとは限らない。返事が速いと通ることがあるので、試しでは気づきにくい
+- エラーの文に、移ろうとしたURLが丸ごと出る。鍵の入ったURLなら、画面に鍵が見えてしまう
+
+## 原因
+
+<Term>HTML Service</Term>の画面は、Googleの枠（<Term>iframe</Term>）の中で動きます。この枠には「利用者が押した直後なら、外側の画面を移ってよい」という許可しかありません（`allow-top-navigation-by-user-activation`）。
+
+| 移るタイミング | 結果 |
+|---|---|
+| ボタンを押したその場で移る | 通る |
+| サーバーの返事を待ってから移る | 「押した直後」の扱いが切れて、止められることがある |
+
+返事を待つあいだに「押した直後」の扱いが切れるので、返事のあとの移動はブラウザに止められます。
+
+## 対処：まず移ってみて、止められたらボタンを出す
+
+`target="_top"` のリンクを利用者が押すのは「押した操作」なので、止められません。そこで、まず自動で移ってみて、止められたら「押すと移るボタン」を出します。
+
+~~~js
+function goTop(url, label) {
+  try {
+    window.top.location.href = url;   // 止められたら例外になる（その場で受け止められる）
+    return;
+  } catch (e) {}
+  document.getElementById('lgErr').innerHTML =
+    '<div>ログインできました。下のボタンを押してください。</div>' +
+    '<a class="btnlink" target="_top" href="' + esc(url) + '">' + esc(label) + ' →</a>';
+}
+
+// 使い方
+google.script.run
+  .withSuccessHandler(function (res) {
+    if (res.ok) goTop(res.url, 'スタッフの画面へ');
+  })
+  .login(id, pass);
+~~~
+
+`esc` は<Term>HTMLエスケープ</Term>の関数です。URLやラベルをそのまま `innerHTML` に入れないようにします。
+
+## つまずきどころ
+
+- **エラーの文をそのまま画面に出さない**：エラーの文にはURLが丸ごと入るので、鍵が見えてしまいます。例外は受け止めて、決まった案内だけを出します
+- **ログアウトのように、押したその場で移るものはそのまま通る**：ただし、念のため `try` で受けておきます
+- **試しで通っても安心しない**：返事が速いと通るので、本番の遅いときに初めて止められます
+
+## まとめ
+
+GASのWebアプリでは、「サーバーの返事のあと、自動で別の画面へ移る」動きを当てにしないのが安全です。まず移ってみて、止められたら `target="_top"` のボタンを出す形にするか、最初から「ボタンを押して移る」形にします。
+
+## 関連記事
+
+- [GAS Webアプリが時々止まる原因を、空の比べ物で切り分ける](/articles/gas/gas-webapp-intermittent-hang-control-comparison)
+- [GAS Webアプリを遅くしない・止めない設計チェックリスト](/articles/gas/gas-webapp-performance-design-checklist)
+- [GASでSPA風の画面遷移を実装して高速な画面切替を実現する方法](/articles/gas/spa-navigation)

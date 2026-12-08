@@ -5,6 +5,7 @@ slug: "gas-exceljs-official-form-xlsx"
 tags: ["GAS", "ExcelJS", "Excel", "帳票", "openpyxl", "Google Drive"]
 description: "様式が決まっていて、まったく同じ形で出したい帳票を、GASのシステムから出す方法です。スプレッドシートを経由せず、様式のxlsxをブラウザのExcelJSで読み込んで書き込むので、罫線や結合、印刷設定が崩れません。"
 date: "2026-11-27"
+updated: "2026-12-08"
 ---
 
 役所に提出する記録票のように、様式が決まっていて、まったく同じ形で出したい帳票があります。これを<Term>Google Apps Script</Term>で作ったシステムから出す方法です。
@@ -56,6 +57,54 @@ ws.model = m;
 
 - Node.jsで架空のデータを書き込んで保存し、openpyxlで値と表示形式（日付、時間）を読んで確かめる
 - 見た目は、ExcelでPDFにしてから画像にして、目で確かめる。合計の式が効いていることも確認する
+
+## 追記：ExcelJSでシートを複製すると崩れる場合は、JSZipでXMLを直接書く
+
+上の方法で2枚目・3枚目のシートを作ったところ、大きく崩れました。様式によっては、ExcelJSのままでは同じ形を保てない場合があります。
+
+### 起きたこと
+
+- ExcelJSの`model`をコピーして2枚目以降を作ると、**結合（576か所）とシートの中の名前（印刷範囲など）がすべて消えた**
+- 1枚目も、openpyxlで抜き出した様式が、元のブックと罫線で1,000〜1,500セル違っていた（左の罫線や斜線が落ちる）
+
+### 直し方
+
+xlsxは<Term>ZIPファイル</Term>なので、中のXMLを直接書き換えます。ブラウザでは<Term>JSZip</Term>を使います。
+
+1. **様式を作り直す**：元のxlsmのシートのXMLと`styles.xml`をそのまま使って様式を作る。値は文字をインラインで持たせ、他シートを参照する式は値に置き換える。これで罫線の違いが0になった
+2. **書き込み**：JSZipでxlsxを開き、シートのXMLの`<c r="A1">`のセルを直接書き換える。結合の途中のセルには書かない
+3. **2枚目以降**：シートのXMLをそのまま複製する。`workbook.xml`、rels、`[Content_Types].xml`にシートを足し、シートの中の名前（`definedName`の`localSheetId`）も複製して付け直す
+4. **シート名**：元のVBAと同じく「元の名前_1」「元の名前_2」にする
+5. **修復の警告を避ける**：外部リンクを外し、`calcPr`に`fullCalcOnLoad="1"`、`workbookView`に`activeTab=0`を入れ、`app.xml`の`TitlesOfParts`を消す
+
+シートのXMLを書き換える部分は、たとえば次のような形になります。
+
+~~~js
+// JSZip で開いた xlsx の、シートの XML のセルに数値を書く（簡略化した例）
+async function xlsxSetNumber(zip, sheetPath, ref, value) {
+  const xml = await zip.file(sheetPath).async("string");
+  const doc = new DOMParser().parseFromString(xml, "application/xml");
+  const c = Array.from(doc.getElementsByTagName("c")).find((el) => el.getAttribute("r") === ref);
+  if (!c) return; // 様式に無いセルは作らない（簡略化）
+  Array.from(c.childNodes).forEach((n) => c.removeChild(n)); // 古い値・式を消す
+  c.removeAttribute("t");
+  const v = doc.createElementNS(doc.documentElement.namespaceURI, "v");
+  v.textContent = String(value);
+  c.appendChild(v);
+  zip.file(sheetPath, new XMLSerializer().serializeToString(doc));
+}
+~~~
+
+セルの`s`属性（書式）はそのまま残すので、表示形式や罫線は様式のままです。
+
+### 確かめ方
+
+- 出したxlsxをExcelJSで開き直し、各シートの結合の数がそろっているかを数える
+- ExcelをCOMで動かして開き、PDFにして目で見る
+
+### 様式を直したときの差し替え
+
+ビルドのときに様式のxlsxのSHA-1を「版」として埋め込みます。GAS側で版が変わったことに気づいたら、Driveの様式を差し替えます。これで、古い様式がDriveに残って直らない、という事態を防げます。
 
 ## ExcelをCOMで動かすときの注意
 

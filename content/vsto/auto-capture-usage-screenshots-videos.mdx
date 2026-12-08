@@ -1,0 +1,110 @@
+---
+title: "VSTOアドインの使い方ページ用に、画面写真と短い動画を自動で撮る"
+category: "vsto"
+slug: "auto-capture-usage-screenshots-videos"
+tags: ["VSTO", "PowerShell", "Excel", "COM", "UI Automation", "FFmpeg"]
+description: "使い方ページに載せる画面写真と短い動画を、PowerShellから試し専用のExcelを動かして自動で撮る方法です。ほかのアプリを写さない、作業中の画面を横取りしない、という条件で、画面の外で動かして窓ごとに写して重ねる工夫と、はまった所をまとめます。"
+date: "2026-12-08"
+---
+
+アドインの使い方ページに、実際の画面の写真と、操作の様子が分かる短い動画を付けたいと考えました。機能が増えるたびに手で撮り直すのは大変なので、PowerShellから自動で撮れるようにしました。
+
+ただし、撮影中に作業している人のExcelやほかのアプリを写したり、マウスやキーボードを横取りしたりしてはいけません。この記事では、その条件を守って撮る方法と、はまった所を説明します。公開ツール「[階層化フォーム](/tools/kaiso)」の使い方ページの写真と動画は、この方法で撮りました。
+
+## 全体の流れ
+
+1. <Term>PowerShell</Term>から、試し専用のExcelを<Term>COM</Term>で起動する
+2. 試しのブックに見本のデータを作る
+3. アドインの機能をVBA経由で呼び、ボタンや一覧は<Term>UI Automation</Term>で押す
+4. 1場面ずつ画像に写し、動画は画像をつないで作る
+5. 試しで起動したExcelだけを閉じる
+
+## 試し専用のExcelを用意する
+
+- `New-Object -ComObject Excel.Application` で、新しいExcelを起動します。
+- 撮影が終わったら、自分で起動したExcelだけをプロセスID（pid）で止めます。後片付けの考え方は「[PowerShellのCOMテストで非表示のExcelを残さない後片付け](/articles/powershell/excel-com-test-process-cleanup)」と同じです。
+- 開発版と配布版のアドインが両方入っている場合は、開発版の読み込み設定を一時的に止め、配布版だけで撮ります。止められないときは、後で絵の上で直します（直す前の写真は残しておきます）。
+
+## 画面に一切出さずに撮る
+
+最初は、試しのExcelを手前に出して画面から写していました。しかし、試しのExcelが前に出ていないうちに撮ってしまい、別のアプリの画面が写ったことがありました。そこで、画面の外で動かし、窓ごとに写して重ねる方法に変えました。
+
+### 1. 試しのExcelを画面の外へ置く
+
+見えないうちに、位置を画面の外へ動かしてから表示します。画面に一瞬も出ず、前面も奪いません。
+
+~~~powershell
+$xl.WindowState = -4143      # xlNormal
+$xl.Left = -11000
+$xl.Top  = -11000
+$xl.Visible = $true
+~~~
+
+PowerShell側は `SetProcessDpiAwarenessContext(-4)` でDPIの扱いを合わせておきます。
+
+### 2. 窓ごとに写して重ねる
+
+自分のpidの見えている窓を、Z順（前後の並び）の後ろから順に `PrintWindow` で絵にし、Excelの窓の絵の上に位置を合わせて重ねます。
+
+| 窓の種類 | PrintWindowのフラグ | 補足 |
+|---|---|---|
+| Excel本体、題名のあるWinFormsの画面 | 2（PW_RENDERFULLCONTENT） | DWMの枠（`DWMWA_EXTENDED_FRAME_BOUNDS`）の中だけ描く |
+| 題名の無いWinForms（メニュー、ToolStripDropDownなど） | 0 | 2にすると真っ黒になる |
+| それでも中身が写らない窓 | なし | アドインの中で `DrawToBitmap` して保存した絵を差し込む |
+
+`DWMWA_EXTENDED_FRAME_BOUNDS` で窓の大きさを取ると、見えない枠の黒い帯が入りません。窓の形（`GetWindowRgn`）があるときは、その形で切り抜きます。
+
+### 3. 見張りを付ける
+
+アドインを呼ぶたび、撮るたびに、次の2点を確かめます。どちらかに当てはまったら、その場で止めて試しのExcelを閉じます。
+
+- 自分のpidの窓が、見える画面に出ていないか
+- 前面の窓が、試しのExcelになっていないか
+
+ログには、ほかのアプリの窓の題名を書きません。前面の窓は「試しのExcelかどうか」だけを記録します。
+
+## アドインの呼び方と操作
+
+- **アドインはVBAから呼ぶ**：試しのブックに標準モジュールを入れ、`Application.COMAddIns("MyAddin").Object.XXX` を包んだ関数を作り、`$xl.Run` で呼びます。外から直接呼ぶと、窓が画面のスレッド以外で作られて固まることがあります（詳しくは「[VSTOアドインを外から呼ぶと固まる原因と、ClrMDで止まった所を見る方法](/articles/vsto/external-com-call-ui-thread-freeze-clrmd)」）。
+- **ボタンや一覧はUI Automationで押す**：`Invoke` や `SelectionItem.Select` を使い、本物のマウスとキーボードは使いません。
+- **リボンのタブはアドインの中から開く**：UI Automationの `SelectionItem.Select` でタブを選ぶと、試しのExcelが前面になり、作業中の人が打った字が入ってしまいます。アドインの中から `IRibbonUI.ActivateTab(id)` で開きます。
+
+## 動画を作る
+
+1枚撮るたびに、同じ絵を必要な枚数だけ書き出します（その長さだけ止まって見えます）。最後に<Term>FFmpeg</Term>でつなぎます。
+
+~~~bash
+ffmpeg -framerate 8 -i f%04d.png -vf "scale=1280:-2:flags=lanczos,format=yuv420p" -c:v libx264 -preset slow -crf 26 -movflags +faststart -an out.mp4
+~~~
+
+8〜10秒の動画で、100〜230KBに収まりました。ページでは、`autoPlay loop muted playsInline` を付けた `video` 要素で流しています。
+
+マウスの代わりに、押す所へ矢印の形（7点の多角形）と青い丸の波紋をGDI+で絵に描き込みます。本物のマウスは動かしません。
+
+## セルの位置の合わせ方
+
+矢印を描くには、セルの画面上の位置が必要です。セルの真ん中は、`PointsToScreenPixelsX(0)` を起点にして求めます。
+
+~~~text
+起点 + (Range.Left − VisibleRange.Left + Width / 2) × DPI / 72 × Zoom / 100
+~~~
+
+`PointsToScreenPixelsX(Range.Left)` をそのまま使うと、表示倍率125〜133%の画面でずれました。一覧の行などは、UI Automationの `BoundingRectangle`（画面のピクセル）をそのまま使えます。
+
+## つまずきどころ
+
+- **WinFormsのメニューが見える画面へ寄ってくる**：ToolStripDropDownは、画面の外の持ち主から開いても、見える画面の中へ寄せて出ます。中の項目の大きさが変わるたびに置き直されるので、1回動かすだけでは足りません。撮影中だけ `NativeWindow` をかぶせ、`WM_WINDOWPOSCHANGING` の x, y を本来の場所（持ち主の項目の下）へ書き換えました。`StartPosition = CenterParent` の画面も同じく寄せられるので、撮影中は `Manual` にしてExcelの窓のまん中に置きます。
+- **撮れない物がある**：Officeのリボンのメニュー（splitButtonの▼）とツールチップは撮れません。メニューはOfficeが見える画面へ寄せて出し、ツールチップはマウスを乗せないと出ないためです。
+- **重ね窓が写らない**：`UpdateLayeredWindow` で描く重ね窓は、`PrintWindow` では一色になって写りませんでした。
+- **別のブックを開くと別の窓になる**：`Workbooks.Open` で別のブックを開くと、別の窓で開き、タブが「ホーム」に戻ります。見本のデータは同じブックの中に作ります。
+- **別のアドインのタブが途中から写る**：遅れて読み込まれたアドインのタブが写ることがあります。その場所を背景の色で塗りました。
+- **保存する機能は動かさない**：範囲を画像で保存する機能などは、利用者のフォルダに書いてしまうので、撮影では動かしません。
+- **.ps1はUTF-8 BOM付きで保存する**：Windows PowerShell 5.1は、BOMの無い.ps1の日本語を文字化けさせ、構文エラーになります。
+- **セルへの書き込みが型の変換で落ちる**：`Cells.Item(r, c).Value2 = ...` が「Int32をStringに変換できない」で落ちることがあります。2次元配列（`New-Object 'object[,]' r, c`）にまとめてRangeへ入れると落ちません。
+- **関数名にMoveを使わない**：PowerShellで `Move` という名前の関数を作ると、`Move-Item` の別名が先に動き、「位置の引数が無い」で落ちます。
+
+## 関連記事
+
+- [Excelのセル範囲だけを安全に画像化して、実績紹介に使う](/articles/powershell/excel-range-safe-capture-image)
+- [PowerShellのCOMテストで非表示のExcelを残さない後片付け](/articles/powershell/excel-com-test-process-cleanup)
+- [VSTOアドインを外から呼ぶと固まる原因と、ClrMDで止まった所を見る方法](/articles/vsto/external-com-call-ui-thread-freeze-clrmd)

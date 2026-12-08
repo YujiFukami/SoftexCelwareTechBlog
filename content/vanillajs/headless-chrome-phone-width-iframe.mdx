@@ -1,0 +1,70 @@
+---
+title: "ヘッドレスChromeでスマホ幅（393px）の画面を正しく撮る"
+category: "vanillajs"
+slug: "headless-chrome-phone-width-iframe"
+tags: ["ヘッドレスChrome", "スクリーンショット", "レスポンシブ", "iframe", "スマホ表示確認"]
+description: "ヘッドレスChromeの--window-sizeで393pxを指定しても、画面の幅は500pxより狭くなりません。幅を決めたiframeにページを入れて撮り、スマホ用のCSSが効いた本当の見た目を確かめる方法です。"
+date: "2026-12-08"
+---
+
+`chrome --headless=new --window-size=393,852 --screenshot=...` でスマホの幅の画面を撮ったつもりでも、実は 393px の画面にはなっていません。Windows で確かめたところ、画面の幅は 500px より狭くなりませんでした。
+
+この記事では、その確かめ方と、幅を決めた <Term>iframe</Term> にページを入れて撮る回避策を紹介します。
+
+## 何が困るのか
+
+- 撮れた画像は 393px で切り取られるだけです。実際は 500px で並んでいるので、右側がはみ出しているように見えます。
+- `@media (max-width: 420px)` のような<Term>レスポンシブ</Term>用の CSS が効かないまま撮れてしまいます。「スマホで見ると崩れる」に気づけません。
+
+実際に、500px で撮っていた間は、名前の列が「利用…」のように切れることに気づけず、利用者のスマホで初めて見つかったことがありました。
+
+確かめるには、ページの中で `document.documentElement.clientWidth` を表示させます。393 を指定しても 485〜500 になっています。
+
+## 解決策：幅を決めた iframe に入れて撮る
+
+撮りたいページを、幅を決めた iframe に入れた「外側のページ」を作り、そちらを撮ります。iframe の中は、本当に 393px の幅になります。
+
+~~~python
+import subprocess
+
+ROOT = 'C:/work/app'          # 撮りたい index.html のあるフォルダ
+OUT = 'C:/work/shots'
+CHROME = 'C:/Program Files/Google/Chrome/Application/chrome.exe'
+
+W = ROOT + '/phone.html'      # index.html と同じフォルダに置く
+open(W, 'w', encoding='utf-8').write(
+    '<html><body style="margin:0;background:#888">'
+    '<iframe src="index.html" style="width:393px;height:852px;border:0;background:#fff"></iframe>'
+    '</body></html>')
+
+subprocess.run([CHROME, '--headless=new', '--disable-gpu', '--hide-scrollbars',
+    '--window-size=600,860', '--virtual-time-budget=8000',
+    '--screenshot=' + OUT + '/phone_393.png', 'file:///' + W])
+~~~
+
+外側のウィンドウは 500px 以上（ここでは 600px）にしておき、その中に 393px の iframe を置く形です。灰色の背景の左に、スマホ幅の画面が写ります。
+
+## 幅の選び方
+
+| 端末 | 幅×高さの目安 |
+|---|---|
+| iPhone 16 | 393×852 |
+| 小さめの Android | 360 前後 |
+
+利用者から届いたスクリーンショットがあれば、その端末の幅に合わせます。DevTools のデバイス表示（Dimensions）の値も参考になります。
+
+## スクロールした後を撮りたいとき
+
+<Term>ヘッドレス</Term>の撮影では、`scrollTo` が効かないことがあります。その場合は、中身に `margin-top:-900px` を付けてずらします。上に固定（sticky）した部分がどう残るかも、この方法で撮れます。
+
+## つまずきどころ
+
+- `--window-size` の幅がそのまま使われていると思い込まないことです。最初に `clientWidth` を表示させて確かめます。
+- iframe の中のページが別のオリジン（`file:///` と `http://` の混在など）だと、読み込まれないことがあります。外側のページは、撮りたいページと同じフォルダに置きます。
+- 操作した後の画面や、たくさんのページを幅ごとに撮りたいときは、<Term>Chrome DevTools Protocol</Term> の `Emulation.setDeviceMetricsOverride` で幅を決める方法もあります（[画面を自動で回ってレイアウト崩れを数字で拾う](/articles/vanillajs/headless-chrome-cdp-layout-sweep)）。
+
+## 関連記事
+
+- [画面を自動で回ってレイアウト崩れを数字で拾う（ヘッドレスChrome＋CDP）](/articles/vanillajs/headless-chrome-cdp-layout-sweep)
+- [サーバーなしでEdgeのヘッドレス撮影をし、操作後の画面の状態を作って確認する](/articles/vanillajs/edge-headless-inject-state-screenshot)
+- [スマホでは表をカード表示に変換するCSS](/articles/vanillajs/responsive-table-to-cards)

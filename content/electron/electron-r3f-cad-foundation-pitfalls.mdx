@@ -1,0 +1,191 @@
+---
+title: "Electron＋React Three FiberでCADアプリを作る土台と3Dのハマりどころ"
+category: "electron"
+slug: "electron-r3f-cad-foundation-pitfalls"
+tags: ["Electron", "Three.js", "React Three Fiber", "React", "CAD", "3D"]
+description: "ElectronとReact Three Fiberで木材を組むCAD風のデスクトップアプリを作ったときの、Z軸を上にする土台の作り方と、Vector3の書き換え・TransformControls・drei Htmlなどで実際にハマった点と対処をまとめます。"
+date: "2026-12-08"
+---
+
+<Term>Electron</Term>と<Term>Three.js</Term>（<Term>React Three Fiber</Term> と drei）で、角材を組み立てるCAD風のデスクトップアプリを作りました。
+
+3Dの表示自体はすぐ出せますが、「座標の向き」「移動の矢印」「番号札」「クリックの当たり」などで、原因が分かりにくい不具合に何度も出会いました。この記事では、最初に決めておくと楽な土台と、実際にハマった点の対処をまとめます。
+
+確かめた版は Electron 45、three 0.187、@react-three/fiber 9、drei 10、Vite 8 です。
+
+## 土台の作り
+
+### 世界のZを上にする
+
+CADでは「Zが高さ」が自然です。Three.js の既定はYが上なので、最初に切り替えます。
+
+~~~ts
+// main.tsx
+import * as THREE from "three";
+THREE.Object3D.DEFAULT_UP.set(0, 0, 1);
+
+// 切り替えたあとで App を読み込む（静的 import だと先にカメラが作られることがある）
+const { App } = await import("./App");
+~~~
+
+- Canvas の camera にも `up: [0, 0, 1]` を渡す
+- 床のグリッドは `GridHelper` を `rotation.x = Math.PI / 2` で回して、XY面に寝かせる
+
+### 形の計算は React も three も使わない層に分ける
+
+切断・番号付け・材料の最適化などの計算は `src/core` に分け、<Term>React</Term>にも three にも依存させません。こうすると Vitest でそのまま試せます。
+
+### 斜め切りなら汎用のCSGは要らない
+
+角材を斜めに切る程度なら、ブーリアン演算のライブラリは不要でした。
+
+1. 直方体の6面を、切る平面で1面ずつ切る（Sutherland–Hodgman の多角形クリップ）
+2. 切り口に出た点を、平面の中で角度の順に並べ、新しい面にする
+3. **何も切り取らない平面（直角の端）は飛ばす**。飛ばさないと同じ面が2枚できる
+
+### 同じ形のジオメトリは使い回す
+
+寸法と加工をJSONにした文字列をキーにして、`BufferGeometry` をキャッシュします。部材300本を回しても60fps近く出ました。
+
+## 3Dのハマりどころ
+
+### Vector3.multiplyScalar は元のベクトルを書き換える
+
+~~~ts
+// だめな例：v そのものが dist 倍になる
+const pos = c.clone().add(v.multiplyScalar(dist));
+if (Math.abs(v.z) > 0.99) camera.up.set(0, 1, 0); // v.z が大きくなり、いつも「真上から」扱い
+
+// よい例
+const pos = c.clone().add(v.clone().multiplyScalar(dist));
+~~~
+
+この取り違えで `camera.up` が変わり、床が壁のように見える（絵が転がる）不具合になりました。three のベクトル演算は、ほとんどが「自分を書き換えて自分を返す」作りです。
+
+### 置いた直後の部材は matrixWorld が古い
+
+設計を読み込んだ直後に `Box3.expandByObject` で全体の大きさを測ると、位置がずれます。測る前に `scene.updateMatrixWorld(true)` を呼びます。
+
+### TransformControls を動かす物の中に置かない
+
+drei の TransformControls（移動の矢印）を、動かす部材の group の子に置くと、自分を動かす道具が自分の子になり `Maximum call stack size exceeded` になります。
+
+- 部材の外に置き、`object` に部材を渡す
+- 読み込みや「元に戻す」の直後は、古い部材を指して `must be a part of the scene graph` が出る。**今も設計にある部材で、`obj.parent` があるときだけ**出す
+
+### TransformControls の矢印は勝手に裏返る
+
+three の TransformControls は、見る向きによって +Y の矢印を −Y 側に描きます。止める設定は無いので、矢印を自前で作りました。
+
+| 作る所 | やり方 |
+| --- | --- |
+| 見た目 | 円柱と円すいを +軸の側にだけ置く。`depthTest: false` と `renderOrder` で手前に出す |
+| 当たり | 見えない太い円柱を重ねる |
+| 大きさ | 毎フレーム「カメラまでの距離 × tan(fov/2) × 係数」を掛け、画面上で同じ大きさにする |
+| ドラッグ | 「軸の線」と「マウスの線」の一番近い点の、媒介変数の差だけ動かす |
+| クリック | 4ピクセルより動かなければクリック扱いにし、数値の入力欄を出す |
+| カメラ | 矢印にカーソルがある間は OrbitControls を `enabled = false` にする |
+
+### drei の Html の札のハマりどころ
+
+番号札は drei の `Html`（DOMなので日本語がそのまま出る）で作りましたが、いくつか落とし穴がありました。
+
+- Canvas の外のDOMに重なるので、3Dの上にかぶせる表などには `z-index` を付ける（付けないと札が透けて出る）
+- `style` の `pointerEvents: 'none'` だけでは外側の入れ物がクリックを受け止めることがある。`Html` 自体に `pointerEvents="none"` を付ける
+- 札の中のボタンのクリックが、下の3Dにも届いて選択が外れる。React の `stopPropagation` では間に合わないので、`addEventListener` で pointerdown・pointerup・click を止め、ボタンの処理もそこで受ける
+- 部材ごとに `Html` を使うと、**最初の部材の札だけ中身が空**になることがあった（drei 10・React 19）
+
+最後の件は、札を Canvas の外の1つのdivの層にまとめて解決しました。Canvas の中の小さな部品が `useFrame` でカメラを外の変数に渡し、外の層は `requestAnimationFrame` ごとに `vector.project(camera)` で札の位置を書きます。
+
+### raycast を一時的に止めたら戻らなくなった
+
+~~~tsx
+// だめな例：cond が false に戻っても raycast が消えたまま
+<mesh raycast={cond ? () => null : undefined} />
+
+// よい例：戻すときは元の関数を渡す
+<mesh raycast={cond ? () => null : THREE.Mesh.prototype.raycast} />
+~~~
+
+### 裏側の面を選ばせたいとき
+
+R3F の `e.intersections` は、同じ物への当たりを一番手前の1つにまとめます。裏の面も候補にしたいときは、材質を DoubleSide にし、`new THREE.Raycaster(e.ray.origin, e.ray.direction).intersectObject(mesh, false)` で自分で線を投げます。
+
+## 3Dで囲んで選ぶ（範囲選択）
+
+OrbitControls は Shift＋左ドラッグが「平行移動」です。同じ操作を範囲選択にするには、canvas に capture でつなぎます。
+
+~~~ts
+canvas.addEventListener("pointerdown", (e) => {
+  if (!e.shiftKey) return;
+  if (controls.enabled === false) return; // 移動の矢印の上にいる：矢印を優先
+  controls.enabled = false;               // OrbitControls より先に動くので、カメラは動かない
+  startBox(e);
+}, true);
+~~~
+
+- 5ピクセル動くまでは囲みにしない（ただの Shift＋クリックは今までどおり）
+- 囲み終わりの `click` は、window の capture で1回だけ止める（R3F の onClick に届くと選択が変わる）
+- 判定は部材の面を `Vector3.project(camera)` で画面へ写す。左→右は「全部の角が枠の中」、右→左は「角が中にある・辺が交わる・枠の中心が面の中」のどれか
+- 枠は canvas の親に置いた `position: absolute` のdivに描く。左→右は青い実線、右→左は緑の点線
+
+## 干渉チェック（食い込みを赤い立体で出す）
+
+部材が凸の形なら、汎用のCSGなしで重なりを出せます。**Aの面を、Bの各面の平面で順に切る**と A∩B になります（斜め切りと同じ関数を使い回せる）。
+
+- 面がぴったり接しているだけの所は干渉にしない。A・Bどちらの平面も内側へ0.05mmずらしてから切る（片方だけだと厚さ0の板が残る）
+- 外箱（AABB）が重ならない組は先に飛ばす
+- 体積は面の三角形ごとの `p0·(p1×p2)/6` の和
+- 赤い立体は不透明、ほかの部材は透明・`depthWrite: false` にすると、埋まった赤い所が透けて見える
+
+## Electron側のハマりどころ
+
+### npm install しても Electron 本体が無いことがある
+
+`node_modules/electron/dist` が無く、Playwright の起動が `Process failed to launch!` で止まることがありました。インストール後の処理が走らなかったのが原因です。
+
+~~~bash
+node node_modules/electron/install.js   # path.txt ができれば OK
+~~~
+
+### PDFは printToPDF で作り、画面でプレビューする
+
+印刷用のHTMLを一時ファイルに書き、表示しない窓で開いて `printToPDF` します。画面と同じ Chromium で描くので、日本語が化けず、PDF用の部品も要りません。SVGを `width="…mm"` で書けば実寸の縮尺で印刷されます。
+
+~~~ts
+const win = new BrowserWindow({ show: false, webPreferences: { sandbox: true, javascript: false } });
+await win.loadFile(tmpHtml);
+const pdf = await win.webContents.printToPDF({ pageSize: "A4", printBackground: true });
+~~~
+
+プレビューは、この中身を <Term>IPC</Term> で `Uint8Array` として画面に返し、`URL.createObjectURL(new Blob([bytes], { type: "application/pdf" }))` を <Term>iframe</Term> に入れるだけで、Chromium のPDF表示が出ます。
+
+- メインの窓の `webPreferences.plugins: true` が要る
+- <Term>CSP</Term> に `frame-src blob:; object-src blob:` が要る
+- 保存は最後に作ったPDFをそのまま書く（見た物と保存した物が同じになる）
+
+### 守りの基本
+
+- `contextIsolation: true`・`nodeIntegration: false`・`sandbox: true`
+- preload で開ける窓口は決まった数個だけ
+- `setWindowOpenHandler` で新しい窓を断り、`will-navigate` を止める
+- 読み込んだ設計ファイルは、形を全部確かめてから使う
+
+## つまずきどころ
+
+| 症状 | 原因 | 対処 |
+| --- | --- | --- |
+| 絵が転がる・床が壁に見える | `multiplyScalar` が元のベクトルを書き換えた | `clone()` してから掛ける |
+| 読み込み直後の大きさがずれる | matrixWorld が古い | `scene.updateMatrixWorld(true)` |
+| `Maximum call stack size exceeded` | TransformControls を対象の子に置いた | 外に置いて `object` で渡す |
+| 矢印が逆向きに出る | TransformControls の自動反転 | 矢印を自作する |
+| 札の中のボタンで選択が外れる | クリックが3Dにも届く | `addEventListener` で止める |
+| 一度止めた物が二度とクリックできない | `raycast` に undefined を戻した | `THREE.Mesh.prototype.raycast` を渡す |
+| `Process failed to launch!` | Electron 本体が未展開 | `node node_modules/electron/install.js` |
+
+## 関連記事
+
+- [Three.jsでパラメータ変更時にカメラ位置を保持するパターン](/articles/vanillajs/threejs-preserve-camera-position)
+- [importmapでThree.jsをCDNから読み込むビルドレス3D Web構成](/articles/vanillajs/importmap-threejs-cdn-buildless)
+- [三面図をSVGで描き、カーソルの向きで寸法の種類を決める](/articles/vanillajs/svg-three-view-drawing-auto-dimension)
+- [VS Codeの拡張機能からPlaywrightでElectronアプリを起動できないときの対処](/articles/electron/playwright-electron-run-as-node)

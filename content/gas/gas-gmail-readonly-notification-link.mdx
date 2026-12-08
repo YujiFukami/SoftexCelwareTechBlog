@@ -1,0 +1,144 @@
+---
+title: "GASでGmailを読み取り専用で読み、通知メールからリンクを取る"
+category: "gas"
+slug: "gas-gmail-readonly-notification-link"
+tags: ["GAS", "Gmail API", "OAuth", "Chrome拡張機能", "UrlFetchApp"]
+description: "Webサービスの通知メールから最新の結果ページのリンクを取り出す方法を解説します。GmailAppではなくGmail拡張サービスを使い、権限をgmail.readonlyだけに絞る設定と、転送URLのたどり方が分かります。"
+date: "2026-12-08"
+---
+
+Webサービスの実行一覧ページは、画面の作りがたびたび変わります。<Term>Chrome拡張機能</Term>で一覧を読んでいると、そのたびに読めなくなります。
+
+一方で、実行のたびに通知メールが届き、その中に結果ページへのリンクがあることがよくあります。この記事では、「どれが最新か」をメールで判断し、本文はリンク先から読む方法を紹介します。メールは<Term>Google Apps Script</Term>から読み取り専用の権限で検索します。
+
+## 全体の流れ
+
+~~~text
+Chrome拡張機能
+  ↓ 「最新のリンクをちょうだい」と POST
+GAS Webアプリ
+  ↓ Gmail API で通知メールを検索（gmail.readonly）
+  ↓ 本文からリンクを取り出し、転送をたどる
+Chrome拡張機能
+  ↓ 返ってきた URL のページを開いて本文を読む
+~~~
+
+| 役割 | 担当 | 理由 |
+| --- | --- | --- |
+| どれが最新か | 通知メール | 届いた順が確実。Gmailの画面の作りにも左右されない |
+| 本文 | リンク先のページ | 通知メールの本文は途中で切れていることが多い |
+| 前回と同じか | GmailのメールID | 同じメールを二度処理しない |
+
+## GmailAppではなくGmail拡張サービスを使う
+
+`GmailApp` は、読むだけでも `https://mail.google.com/` の権限を求めます。これは削除や送信までできる強い権限です。
+
+そこで、GASの Gmail 拡張サービス（<Term>Gmail API</Term>）を使います。こちらは <Term>OAuth</Term> の権限を `gmail.readonly` だけに絞れます。
+
+`appsscript.json` に、拡張サービスと権限を書きます。
+
+~~~json
+{
+  "dependencies": {
+    "enabledAdvancedServices": [
+      { "userSymbol": "Gmail", "serviceId": "gmail", "version": "v1" }
+    ]
+  },
+  "oauthScopes": [
+    "https://www.googleapis.com/auth/gmail.readonly",
+    "https://www.googleapis.com/auth/script.external_request"
+  ]
+}
+~~~
+
+`script.external_request` は、あとで転送URLをたどる `UrlFetchApp` のために入れています。
+
+## 最新のメールからリンクを取り出す
+
+`messages.list` は新しい順に返します。最新のメールにリンクが無いこともあるので、数通取って順に見ます。
+
+~~~js
+// メールのリンクと、転送後のページのURLが違う形のことがある。
+// 両方の形を受け付け、IDを取り出して1つの形にそろえる
+const URL_PATTERN = /https:\/\/app\.example\.com\/(?:c|chat)\/([0-9a-zA-Z-]{8,})/;
+const toPageUrl = (text) => {
+  const m = String(text || '').match(URL_PATTERN);
+  return m ? `https://app.example.com/c/${m[1]}` : '';
+};
+
+function findLatest(query) {
+  const list = Gmail.Users.Messages.list('me', { q: query, maxResults: 5 });
+  for (const item of (list.messages || [])) {
+    const msg = Gmail.Users.Messages.get('me', item.id, { format: 'full' });
+    const html = collectBodies(msg.payload, 'text/html').join('\n');
+    const url = toPageUrl(html);
+    if (url) {
+      return {
+        mailId: msg.id,
+        url,
+        receivedAt: new Date(Number(msg.internalDate)).toISOString(),
+      };
+    }
+  }
+  return null;
+}
+
+// 本文は multipart の入れ子。mimeType が合う部分を再帰で集める
+function collectBodies(part, mimeType) {
+  if (!part) return [];
+  let out = [];
+  if (part.mimeType === mimeType && part.body && part.body.data) {
+    const data = part.body.data;
+    // data は base64url。文字列で来たときはデコードする
+    const bytes = typeof data === 'string' ? Utilities.base64DecodeWebSafe(data) : data;
+    out.push(Utilities.newBlob(bytes).getDataAsString('UTF-8'));
+  }
+  (part.parts || []).forEach((child) => {
+    out = out.concat(collectBodies(child, mimeType));
+  });
+  return out;
+}
+~~~
+
+メール本文は <Term>base64</Term> のURL向けの形（base64url）で入っています。`Utilities.base64DecodeWebSafe` で戻します。
+
+## 転送用のURLをたどる
+
+通知メールのリンクは、計測用の転送URLになっていることがあります。`followRedirects: false` で1段ずつたどり、目的の形になったところで止めます。
+
+~~~js
+function followRedirects(url) {
+  let current = url;
+  for (let hop = 0; hop < 5 && current; hop++) {
+    const page = toPageUrl(current);
+    if (page) return page;
+    const res = UrlFetchApp.fetch(current, { followRedirects: false, muteHttpExceptions: true });
+    const h = res.getAllHeaders();
+    let loc = h.Location || h.location || '';
+    if (Array.isArray(loc)) loc = loc[0];
+    if (!loc) return '';
+    // Location が「/c/…」のような省略形で返ることがある。
+    // GAS には URL クラスが無いので、元のURLのホストを補う
+    if (loc.indexOf('/') === 0 && loc.indexOf('//') !== 0) {
+      loc = current.match(/^https?:\/\/[^/]+/i)[0] + loc;
+    }
+    current = loc;
+  }
+  return '';
+}
+~~~
+
+`Location` ヘッダーは、大文字小文字や配列で返ることがあります。どちらでも読めるようにしておきます。
+
+## つまずきどころ
+
+- **権限を足したら、すぐ1回実行して許可を出す**。Webアプリが「デプロイした人」の権限で動く場合、権限を足したあとはその人が承認するまで、Webアプリへの呼び出しが全部失敗することがあります。同じGASのほかの機能も止まります。エディタかメニューから関数を1回実行し、許可の画面で承認します。
+- **リンクが取れないときは、推測で直さず調べる画面を作る**。メール内の全リンク（表示文字と行き先）と、転送を1段ずつたどった結果（ステータスと `Location`）をダイアログの textarea に出し、コピーしてもらいます。実際に「リンクの形が2種類ある」「`Location` が省略形」の2点が、これで一度に分かりました。
+- **確認する時刻は、メールが届いたあとにする**。実行からメール到着まで10分ほど遅れることがあります。
+- **検索条件は設定シートに置く**。`from:` と件名の語などを設定シートに置き、拡張機能側からも上書きできるようにすると、対象が増えてもコードを直さずに済みます。
+
+## 関連記事
+
+- [Chrome拡張機能からGAS Webアプリへ安全に定期POSTする設計](/articles/gas/chrome-extension-gas-webapp-scheduled-post)
+- [GASのappsscript.jsonの書き方：OAuthスコープとWebアプリの設定](/articles/gas/appsscript-manifest-settings)
+- [Chrome拡張でPCを開かなかった日の定期取得を後から取りに行く](/articles/vanillajs/chrome-extension-alarms-missed-days-catch-up)
