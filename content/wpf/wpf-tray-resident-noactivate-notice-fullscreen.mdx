@@ -1,0 +1,150 @@
+---
+title: "WPFトレイ常駐アプリで、フォーカスを奪わない通知と全画面の窓を出す"
+category: "wpf"
+slug: "wpf-tray-resident-noactivate-notice-fullscreen"
+tags: ["WPF", "WinForms", "NotifyIcon", "Win32 API", "常駐アプリ", "メモリ削減"]
+description: "NuGetを使わずにWPFアプリをタスクトレイへ常駐させる構成と、フォーカスを奪わない通知、最前面の全画面ウィンドウを出すときのハマりどころをまとめます。常駐アプリのメモリを減らす方法と、動作の確かめ方も紹介します。"
+date: "2026-12-15"
+---
+
+休憩タイマーのような常駐アプリを作るとき、右下のタスクトレイに置いて、ときどき小さな通知や全画面の窓を出したくなります。ところが、通知を押すと作業中の窓からフォーカスが移ったり、全画面の窓が他のアプリの下に隠れたりします。
+
+この記事では、追加のNuGet部品を使わずに<Term>WPF</Term>アプリをトレイに常駐させる構成と、通知・全画面の窓でつまずいた点の直し方をまとめます。.NET 10のWPFで確かめた内容です。
+
+## トレイはWinFormsのNotifyIconを借りる
+
+WPFにはトレイアイコンの部品がありません。<Term>WinForms</Term>の`NotifyIcon`を借りれば、NuGetを増やさずに済みます。
+
+~~~xml
+<PropertyGroup>
+  <UseWPF>true</UseWPF>
+  <UseWindowsForms>true</UseWindowsForms>
+  <ImplicitUsings>disable</ImplicitUsings>
+</PropertyGroup>
+~~~
+
+- `ImplicitUsings`は切ります。WPFとWinFormsで`Application`などの名前がぶつかるためです。
+- `App.xaml`で`ShutdownMode="OnExplicitShutdown"`にします。窓を全部閉じてもアプリが終わらないようにするためです。
+
+## 右クリックのメニューが開かない
+
+右クリックのメニュー（`ContextMenuStrip`）を、開く直前の`Opening`で組み立てる形にすると、メニューが開かないことがあります。開く時点で中身が空だと、WinFormsが`e.Cancel = true`にしているためです。組み立てた後に戻します。
+
+~~~csharp
+_menu.Opening += (_, e) => { BuildMenu(); e.Cancel = false; };
+~~~
+
+左クリックでも同じメニューを開きたいときは、`NotifyIcon`の非公開メソッド`ShowContextMenu`をリフレクションで呼びます。メニューを手前に出す処理も、このメソッドに含まれています。
+
+~~~csharp
+_icon.MouseUp += (_, e) =>
+{
+    if (e.Button == MouseButtons.Left)
+        typeof(NotifyIcon)
+            .GetMethod("ShowContextMenu", BindingFlags.Instance | BindingFlags.NonPublic)
+            ?.Invoke(_icon, null);
+};
+~~~
+
+## フォーカスを奪わない通知
+
+`ShowActivated="False"`だけでは、表示した瞬間は奪いません。しかし、通知を押したときに窓が前に出てフォーカスが移ります。`SourceInitialized`で拡張スタイルを足します。
+
+~~~csharp
+const int GWL_EXSTYLE = -20;
+const int WS_EX_NOACTIVATE = 0x08000000;
+const int WS_EX_TOOLWINDOW = 0x00000080;
+
+SourceInitialized += (_, _) =>
+{
+    var h = new WindowInteropHelper(this).Handle;
+    var ex = GetWindowLong(h, GWL_EXSTYLE);
+    SetWindowLong(h, GWL_EXSTYLE, ex | WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW);
+};
+~~~
+
+`WS_EX_TOOLWINDOW`を付けると、Alt+Tabの一覧にも出なくなります。
+
+## 最前面にしたのに隠れる
+
+`Topmost="True"`にしても、他のアプリの最前面の窓の下になることがあります。出ている間は、1秒ごとに最前面へ置き直します。
+
+~~~csharp
+SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0,
+    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+~~~
+
+タイマーは<Term>DispatcherTimer</Term>で足ります。`SWP_NOACTIVATE`を付けるので、フォーカスは動きません。
+
+## 全画面の窓でキーボードを受けたい
+
+全画面の窓でキー入力を受けたいとき、別のアプリが手前にあると`Activate()`は効きません。打った文字が、後ろの見えないアプリに入ってしまいます。
+
+手前の窓のスレッドに入力をつないでから、前に出します。
+
+~~~csharp
+IntPtr _previous;
+
+void ForceForeground(Window w)
+{
+    var h = new WindowInteropHelper(w).Handle;
+    _previous = GetForegroundWindow();               // 閉じた後に戻す先
+    uint fg = GetWindowThreadProcessId(_previous, IntPtr.Zero);
+    uint me = GetCurrentThreadId();
+    if (fg != me) AttachThreadInput(me, fg, true);
+    try
+    {
+        BringWindowToTop(h);
+        SetForegroundWindow(h);
+        w.Activate();
+    }
+    finally
+    {
+        if (fg != me) AttachThreadInput(me, fg, false);
+    }
+}
+~~~
+
+窓を閉じたら`SetForegroundWindow(_previous)`で元の窓に戻します。作業中だった人が、そのまま続きを打てます。
+
+## 常駐アプリのメモリを減らす
+
+WPFは最初に窓を出したときに、描画用の部品を読み込みます。このとき専有メモリが大きく増えます。画面が6枚あるPCでは、約150MB増えました。
+
+| 対策 | 効果 |
+| --- | --- |
+| 起動の最初に`RenderOptions.ProcessRenderMode = RenderMode.SoftwareOnly;` | 増える量が約半分。単純な画面なら見た目は同じ |
+| 窓を全部閉じて3秒後に`GC.Collect()`と`SetProcessWorkingSetSize` | 実メモリが約13MBまで下がる |
+
+~~~csharp
+GC.Collect();
+GC.WaitForPendingFinalizers();
+SetProcessWorkingSetSize(Process.GetCurrentProcess().Handle, -1, -1);
+~~~
+
+## そのほかの作り方
+
+- **時間の計算は純粋なクラスに分ける**：「今の時刻」を外から渡す形にすると、テストで時間を自由に進められます。
+- **スリープやロックに気づく**：`SystemEvents`の`SessionSwitch`と`PowerModeChanged`に加えて、「前のTickからの間が長すぎる」ことでも判断します。イベントが来ない場合の保険です。
+- **1つだけ起動**：`Mutex("Local\\<名前>-<データの場所のハッシュ>")`を使います。データの場所ごとに分けられます。
+- **自動起動**：`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`に登録します。試しに動かすときは登録しない作りにします。
+- **チャイム**：WAVをコードで合成し、`SoundPlayer(MemoryStream)`で鳴らします。音のファイルも部品も要りません。
+
+## 動作の確かめ方
+
+| 確かめたいこと | 方法 |
+| --- | --- |
+| 画面の動き | ffmpegのgdigrabで録画する。音は入らないので、同じWAVを`adelay`で重ねる |
+| フォーカスを奪っていないか | 0.2秒ごとに`GetForegroundWindow`のプロセス名を記録する |
+| 隠れている窓の見た目 | `PrintWindow(h, hdc, 2)`で写し、`DwmGetWindowAttribute`（属性9）で影を除いた範囲に切る |
+
+## つまずきどころ
+
+- 撮影用の窓を`powershell -WindowStyle Hidden`で起動すると、最初の表示まで隠れます。`Shown`で`ShowWindow(h, SW_SHOW)`を呼んで出します。
+- 確認のために合成クリックや合成キーを送るのは避けます。他の窓に入るおそれがあります。どうしても押すなら、`WindowFromPoint`で自分の窓であることを確かめてからにします。
+- 通知を<Term>Win32 ウィンドウ</Term>のスタイルで操作するときは、`SourceInitialized`より前だとハンドルがまだありません。
+
+## 関連記事
+
+- [WPF KeyboardNavigation で矢印キーの飛び出しを防ぐ](/articles/wpf/keyboard-navigation-contained)
+- [Windowsタスクバー運用では常駐本体ではなくランチャーEXEをピン留めする](/articles/python-windows/windows-taskbar-launcher)

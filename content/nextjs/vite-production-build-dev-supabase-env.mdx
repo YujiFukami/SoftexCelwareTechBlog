@@ -1,0 +1,110 @@
+---
+title: "Viteの本番ビルドが開発用のSupabaseにつながる問題と、本番への出し方・戻し方"
+category: "nextjs"
+slug: "vite-production-build-dev-supabase-env"
+tags: ["Vite", "Supabase", "環境変数", "Cloudflare Pages", "デプロイ", "ロールバック", "ライセンス"]
+description: "Viteは本番ビルドでも.env.localを読むため、本番用の設定を置き忘れると開発用のSupabaseにつながったまま公開されます。ビルドした束の接続先を確かめてから出す道具と、画面・DBの戻し方、部品のライセンス表示の作り方をまとめます。"
+date: "2026-12-15"
+---
+
+<Term>Vite</Term> と React と<Term>Supabase</Term>で作った Web アプリを本番に出す準備をしていて、気づいたことがあります。本番用の設定ファイルを置き忘れると、**本番の画面が開発用の DB につながったまま**公開されてしまいます。しかも、エラーにはなりません。
+
+この記事では、なぜそうなるのかと、ビルドした束の接続先を確かめてから出す道具、出した後の戻し方を説明します。あわせて、本番の束に部品のライセンス表示を付ける方法も紹介します。
+
+## なぜ開発用につながるのか
+
+Vite は `vite build`（本番のモード）でも `.env.local` を読みます。読む順番は次のとおりで、後ろの物が勝ちます。
+
+| 順 | ファイル | 読むとき |
+|---|---|---|
+| 1 | `.env` | いつも |
+| 2 | `.env.local` | いつも（本番のビルドでも） |
+| 3 | `.env.production` | 本番のモード |
+| 4 | `.env.production.local` | 本番のモード |
+
+開発用の URL と anon キーを `.env.local` に置いたまま、本番用の `.env.production.local` を置き忘れると、本番のビルドに開発用の値が入ります。
+
+<Term>Cloudflare Pages</Term>に、手元でビルドして直接アップロードする（`wrangler pages deploy dist`）場合は、さらに注意が要ります。Cloudflare の画面で設定した<Term>環境変数</Term>は束に入りません。効くのは手元のファイルだけです。
+
+## supabase CLI の向き先にも気をつける
+
+supabase CLI の新しい版は、`db push` や `db query` を何も付けずに実行すると、手元の DB に向かいます。`--remote` だけを付けると、link 先のプロジェクトに向かいます。
+
+ここで「link を本番に切り替えて作業し、戻し忘れる」事故が起きやすくなります。そこで次のように決めました。
+
+- `supabase link` は、いつも開発用のままにする
+- 本番に向けるときは、毎回 `--remote=本番の ref` を明示する
+
+この書き方は `db push`・`db query`・`db advisors`・`functions deploy`・`secrets set`・`migration repair` のどれでも使えます。
+
+## 出す前に、束の接続先を確かめる
+
+ビルドした束の JS から `https://20文字.supabase.co` の形の URL を拾い、本番の ref **だけ**であることを確かめます。鍵の値は見ません。
+
+~~~js
+import { readdirSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+
+const refs = new Set()
+for (const f of readdirSync('dist/assets').filter(f => f.endsWith('.js'))) {
+  const text = readFileSync(join('dist/assets', f), 'utf8')
+  for (const m of text.matchAll(/https:\/\/([a-z]{20})\.supabase\.co/g)) refs.add(m[1])
+}
+if (refs.has(DEV_REF)) fail('束が開発用の Supabase につながっている')
+if (refs.size !== 1 || !refs.has(PROD_REF)) fail('つながる先が本番の ref だけではない')
+~~~
+
+## 出す道具は、確かめてから印を付けて出す
+
+本番に出す道具（`scripts/deploy-prod.mjs` のような Node のスクリプト）は、次をすべて確かめてから出します。
+
+- main ブランチにいる
+- 手元に保存していない変更が無い
+- GitHub の main と同じ
+- `.env.production.local` がある
+- 束のつながる先が本番の ref だけ
+- 試し用のページが束に入っていない
+
+全部通ったら、`git tag release-日付-時刻` を付けて push し、コミットの sha を付けて出します。
+
+~~~bash
+npx wrangler pages deploy dist --branch main --commit-hash <sha>
+~~~
+
+タグがあると、あとで Edge Function を前の版に出し直すときに、どのコミットに戻せばよいかが分かります。
+
+## 戻し方は部分ごとに手順書に書いておく
+
+戻し方は、画面・DB・全体の3つに分けて、手順書に書いておきます。
+
+| 部分 | 戻し方 | 注意 |
+|---|---|---|
+| 画面 | Cloudflare の Deployments で、前の版に Rollback | すぐ戻せる |
+| DB | 変更ごとに `supabase/rollback/名前.sql` を書いておき、流した後に `migration repair --status reverted 番号` で記録を合わせる | 変更ごとに用意しておく |
+| 全体 | Pro プランの毎日のバックアップ（7日分）から戻す | その後に入ったデータは全部なくなる。Storage の画像はバックアップに入らない |
+
+## 部品のライセンス表示を束に付ける
+
+Vite（rolldown）の本番の束には、部品の `@license` の書き込みが残りませんでした（数えたら0件）。MIT などは「配る物に著作権の表示を付ける」ことが条件です。
+
+そこで、ビルドの後に部品のライセンスをまとめた `dist/third-party-licenses.txt` を作ります。
+
+1. `npm ls --omit=dev --all --json` で、本番に入る部品をたどる
+2. 各部品の LICENSE ファイルを読んで、1つのファイルにまとめる
+3. LICENSE ファイルが無い部品は、本体の先頭にある `Copyright` の行と、MIT の標準の文を合わせる
+4. 許した条件（MIT・ISC・BSD・0BSD・Apache-2.0）以外の部品が入っていたら、ビルドを止める
+
+`package.json` の build に `&& node scripts/licenses.mjs` を足せば、ビルドのたびに作られます。
+
+## つまずきどころ
+
+- `.env.production.local` が無くても、ビルドは成功します。必ず束の中身で確かめます。
+- Cloudflare Pages の画面で環境変数を設定しても、手元でビルドして直接アップロードする場合は効きません。
+- `supabase link` を本番に切り替えたままにすると、次の `--remote` が本番に向かいます。link は開発用に固定します。
+- DB のバックアップから戻しても、Storage に置いた画像は戻りません。
+
+## 関連記事
+
+- [Supabaseでログインなしの画面写真レビューページを作る](/articles/nextjs/supabase-anonymous-screenshot-review-comments)
+- [VercelのGit連携を後付けしたとき空コミットで初回デプロイする方法](/articles/nextjs/vercel-git-integration-empty-commit-deploy)
+- [Vercelセキュリティインシデントを受けて、Next.js + Supabaseアプリの安全性を全点検してみた](/articles/nextjs/vercel-incident-safety-check)

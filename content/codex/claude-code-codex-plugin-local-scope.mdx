@@ -1,0 +1,114 @@
+---
+title: "Claude CodeのCodexプラグインを1フォルダだけに入れて検査に使う"
+category: "codex"
+slug: "claude-code-codex-plugin-local-scope"
+tags: ["Claude Code", "Codex", "プラグイン", "コードレビュー", "開発運用"]
+description: "Claude Codeが書いたスクリプトを、Codexにも読むだけで検査させる方法です。プラグインを試し用の1フォルダだけに入れ、他のプロジェクトや機密のあるフォルダに影響させない手順と、モデル指定のつまずき、2つのAIの検査結果の比べ方を説明します。"
+date: "2026-12-15"
+---
+
+<Term>Claude Code</Term>が書いたスクリプトを、別の会社のAIである<Term>Codex</Term>にも読ませて検査したくなりました。OpenAI が出している Claude Code 向けの Codex プラグインを使うと、Claude Code から Codex の検査を呼べます。
+
+ただし、そのまま入れると困ることが2つありました。この記事では、プラグインを1つのフォルダだけに入れて使う手順を説明します。
+
+## 避けたかったこと
+
+- **全プロジェクトにフックが入ること。** プラグインは SessionStart、SessionEnd、Stop のフックを持っています。普通に入れると、すべてのプロジェクトのチャットで動きます。
+- **鍵やお客様の素材があるフォルダで Codex が動くこと。** Claude Code に設定した禁止のルールは、Codex には効きません。
+
+そこで、試し用のフォルダを別に作り、プラグインはそのフォルダの中だけで有効にします。
+
+## 手順1：Codex のコマンドを版を決めて入れる
+
+Codex のコマンドを<Term>npm</Term>で入れます。版は固定し、公開から1週間ほどたった版を選びます。出たばかりの版は不具合が残っていることがあるためです。
+
+~~~bash
+npm install -g @openai/codex@0.174.0
+codex --version
+codex login status
+~~~
+
+ChatGPT でログイン済みなら、そのまま使えます。認証のファイル（auth.json）は開きません。
+
+## 手順2：試し用の Git のフォルダを作る
+
+検査専用の<Term>Git</Term>リポジトリを作ります。
+
+- main の枝には README だけを置きます。
+- 別の枝に、検査したいファイルの写しを置きます。
+- 元のプロジェクトのフォルダでは動かしません。
+
+main との差分が、そのまま検査の対象になります。
+
+## 手順3：プラグインをそのフォルダだけに入れる
+
+試し用のフォルダに移動してから、`--scope local`（`-s local`）を付けて入れます。
+
+~~~bash
+cd codex-trial
+claude plugin marketplace add openai/codex-plugin-cc --scope local
+claude plugin install codex@openai-codex -s local
+~~~
+
+こうすると、設定はそのフォルダの `.claude/settings.local.json` に書かれます。`~/.claude/plugins/installed_plugins.json` には `"scope": "local"` とフォルダの場所（`projectPath`）が記録されます。そのため、他のフォルダのチャットにはプラグインが出てきません。
+
+プラグインのファイルの実体は `~/.claude/plugins/cache/openai-codex` に置かれます。
+
+## 手順4：読むだけの検査を流す
+
+スラッシュコマンドを使わなくても、プラグインのスクリプトを直接呼べます。
+
+~~~bash
+cd codex-trial
+node ~/.claude/plugins/cache/openai-codex/codex/<版>/scripts/codex-companion.mjs review --wait --base main --model <モデル名>
+~~~
+
+より厳しく見てほしいときは、`review` の代わりに `adversarial-review` を使います。後ろに、特に見てほしい点を書けます。
+
+## つまずきどころ
+
+### 新しすぎるモデルの設定で止まる
+
+`~/.codex/config.toml` の `model` に新しすぎるモデルが書かれていると、「ChatGPT のアカウントでは使えない」と出て止まることがあります。
+
+設定は書き換えず、`--model` でその版のコマンドが知っているモデルを指定します。使えるモデルの一覧は `~/.codex/models_cache.json` にあります（モデルの slug の一覧と `client_version`）。
+
+### 読むだけでもコマンドは動く
+
+サンドボックスを読み取り専用にしても、Codex は PowerShell で git や `node スクリプト` を実際に動かして確かめます。だから、鍵のあるフォルダの中では動かしません。試し用のフォルダを分けたのはこのためです。
+
+### その他
+
+- Node.js 22 以降では DEP0190 の注意が出ますが、問題なく動きます。
+- この検査の使用量は `~/.codex/sessions` に残りませんでした。ChatGPT のプランの枠の中で動いていました。
+
+## Claude と Codex の検査を比べた結果
+
+直す前の同じスクリプトを、両方に検査させました。
+
+| 項目 | 結果 |
+|---|---|
+| Claude の指摘 | 11件 |
+| Codex の指摘 | 15件 |
+| 重なり | 約半分 |
+| Codex だけの指摘 | 10件 |
+| いちばん大事な穴 | Claude だけが見つけた |
+
+どちらか片方では見落としが出ます。**両方を流して、指摘を足し算にします。Codex だけに任せることはしません。**
+
+## 戻し方
+
+試し終わったら、次の順に戻せます。
+
+~~~bash
+cd codex-trial
+claude plugin uninstall codex@openai-codex -s local
+claude plugin marketplace remove openai-codex
+npm uninstall -g @openai/codex
+~~~
+
+## 関連記事
+
+- [Claude Codeの定型作業をSkill化し、CLAUDE.mdと二段構成で運用する](/articles/codex/claude-code-skill-project-rules)
+- [並行チャット開発で共有ファイルと通知を安全に扱う方法](/articles/codex/parallel-chat-shared-worktree-operations)
+- [技術記事を公開する前のリスクチェックリスト](/articles/codex/publication-risk-checklist)

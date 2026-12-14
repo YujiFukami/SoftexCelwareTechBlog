@@ -1,0 +1,151 @@
+---
+title: "YouTube動画の情報をAPIキーなしで集め、推定で整理する"
+category: "youtube"
+slug: "youtube-oembed-video-info-inference"
+tags: ["YouTube", "oEmbed", "YouTube Data API", "Node.js", "TypeScript", "データ整理"]
+description: "APIキーがまだ無い段階で、公式のoEmbedを使ってYouTube動画のタイトルとチャンネル名を集め、URL一覧を整理する方法です。返りの状態の見分け方、URLの正規化、確かさと理由を持つ推定、Data APIへの移り方を説明します。"
+date: "2026-12-15"
+---
+
+他の人が公開しているYouTube動画のURL一覧を、「どのチームの、いつ、どこの、何の動画か」に整理したいことがあります。例えば、あるイベントに出ている複数チームの動画をまとめる場合です。ところが、<Term>YouTube Data API</Term>のキーがまだ手元にありませんでした。
+
+この記事では、キーなしで使える公式の <Term>oEmbed</Term> で情報を集め、タイトルから推定して整理する方法を説明します。動画のダウンロードや、規約の外の方法での取得はしません。
+
+## oEmbed でタイトルとチャンネル名を取る
+
+YouTube は、埋め込み用の情報を返す oEmbed の窓口を公開しています。APIキーは要りません。
+
+~~~js
+const watchUrl = `https://www.youtube.com/watch?v=${id}`;
+const res = await fetch(
+  `https://www.youtube.com/oembed?format=json&url=${encodeURIComponent(watchUrl)}`
+);
+if (res.ok) {
+  const { title, author_name, author_url } = await res.json();
+}
+~~~
+
+取れるのは `title`（タイトル）、`author_name`（チャンネル名）、`author_url` などです。公開日、長さ、説明文は取れません。これらは Data API が使えるようになってから補います。
+
+## 返りの状態で分ける
+
+ここが一番のつまずきどころです。エラーをまとめて「見られない」にすると、まだ見られる動画を落としてしまいます。
+
+| 状態 | 意味 | 扱い |
+|---|---|---|
+| 200 | 取れた | 情報を保存する |
+| 404 | 動画が無い（削除、非公開など） | 「見られない」 |
+| 401、403 | 埋め込みが禁止の動画 | 「情報が取れていない」 |
+
+401 と 403 は、動画そのものはあるが埋め込みが禁止されている場合に返ります。「見られない」にしてはいけません。「情報が取れていない」として残し、キーが手に入ったら Data API の `videos.list` で取り直します。`videos.list` は1回で50本まで、1単位で引けます。
+
+## URL の形をそろえて二重登録を防ぐ
+
+同じ動画でも、URL の形はいろいろあります。全部を11文字の動画IDにそろえ、IDを記録のキーにします。1本の動画につき1ファイルで記録すれば、同じ動画が二重になりません。
+
+| 形 | 例 |
+|---|---|
+| 通常 | `https://www.youtube.com/watch?v=ID&si=...` |
+| 短縮 | `https://youtu.be/ID?si=...` |
+| ショート | `https://www.youtube.com/shorts/ID` |
+| 埋め込み | `https://www.youtube.com/embed/ID` |
+| ライブ | `https://www.youtube.com/live/ID` |
+| モバイル | `https://m.youtube.com/watch?v=ID&pp=...` |
+
+~~~ts
+export function toVideoId(input: string): string | null {
+  const s = input.trim();
+  if (/^[\w-]{11}$/.test(s)) return s;
+  let u: URL;
+  try { u = new URL(s); } catch { return null; }
+  const host = u.hostname.replace(/^(www|m)\./, "");
+  if (host === "youtu.be") return pick(u.pathname.slice(1));
+  if (host !== "youtube.com") return null;
+  const v = u.searchParams.get("v");
+  if (v) return pick(v);
+  const m = u.pathname.match(/^\/(shorts|embed|live)\/([\w-]{11})/);
+  return m ? m[2] : null;
+}
+
+function pick(s: string): string | null {
+  const id = s.slice(0, 11);
+  return /^[\w-]{11}$/.test(id) ? id : null;
+}
+~~~
+
+`si=` や `pp=` のような余計なパラメーターは、IDだけを取り出すので自然に消えます。
+
+## 推定には「確かさ」と「理由」を持たせる
+
+タイトルから、チーム名、年、場所、動画の種類を推定します。推定した値には、必ず確かさと理由を一緒に持たせます。
+
+~~~json
+{
+  "id": "xxxxxxxxxxx",
+  "inferred": {
+    "team": { "value": "Sky Rowers", "confidence": 0.9, "reason": "タイトルに正式名が含まれる" },
+    "year": { "value": 2025, "confidence": 0.6, "reason": "タイトルの『2025』から推定" }
+  },
+  "manual": {
+    "team": "Sky Rowers"
+  }
+}
+~~~
+
+- 人が入れた値は `manual` という別の欄に持ちます。推定をやり直しても消えません。
+- 確かさが低いものだけを「要確認」にして、人が見ます。全件を人が見る必要はありません。
+
+## 名前の照らし合わせ方
+
+チーム名の照らし合わせは、表記ゆれをそろえてから行います。基本は NFKC で正規化し、小文字にして、空白を消します。
+
+~~~ts
+const norm = (s: string) => s.normalize("NFKC").toLowerCase().replace(/\s+/g, "");
+~~~
+
+ただし、英字だけの短い名前（例：`TF`、`SR`）は、この方法では誤って当たります。空白を消すと「Sky Rowers TF」が `skyrowerstf` になり、区切りが消えるからです。
+
+短い英字の名前は、空白を残した文の上で、前後が英字でないかを確かめます。
+
+~~~ts
+const hitShort = (text: string, name: string) =>
+  new RegExp(`(^|[^A-Za-z])${name}([^A-Za-z]|$)`, "i").test(text.normalize("NFKC"));
+~~~
+
+短い略称や、一般的な言葉に近い名前は「弱い別名」に分けます。弱い別名で当たったときは、確かさを下げて要確認にします。
+
+## Data API が使えるようになったら
+
+キーが手に入ったら、足りない情報を Data API で補います。使う単位（クォータ）の差が大きいので、呼び方を選びます。
+
+| やりたいこと | 呼び方 | 単位 |
+|---|---|---|
+| 動画の詳細を取る | `videos.list`（50本まで） | 1回1 |
+| 言葉で探す | `search.list` | 1回100 |
+| チャンネルの全動画 | `channels.list` → `playlistItems.list` | 1ページ1 |
+
+1日の上限は標準で10,000単位です。探す（`search.list`）は1回で100単位を使うので、すぐに上限に届きます。
+
+チャンネルの全動画が欲しいときは、`channels.list` でアップロードの再生リストを調べ、`playlistItems.list` で読むほうがずっと安く済みます。`channels.list` は `forHandle` で `@` から始まるハンドルからも引けます。
+
+探した言葉と日時は `_runs.jsonl` に1行ずつ残し、次は続きから探します。
+
+## 規約で気をつけること
+
+- API から取った情報は、30日以内に取り直します。取り直し用の命令（refresh）を用意しておきます。
+- 動画はダウンロードしません。再配布もしません。
+
+## 補足：Node.js 24 で TypeScript をそのまま動かす
+
+この道具は<Term>Node.js</Term> 24 で、`.ts` のファイルをビルドなしで動かしています。Node.js が型の部分を消して実行するためです。
+
+- `enum` など、型を消すだけでは動かない書き方は使えません。tsconfig に `erasableSyntaxOnly` を入れて、使うと気づけるようにします。
+- import は `.ts` まで書きます。tsconfig に `allowImportingTsExtensions` を入れます。
+- テストは `node --test "test/**/*.test.ts"` で動かします。`node --test test/` と書くと、フォルダをモジュールとして読もうとして失敗します。
+
+型の検査だけは typescript が要ります。リポジトリに入れたくないときは、別のフォルダに `typescript` と `@types/node` を入れ、`tsc -p tsconfig.json --typeRoots <別のフォルダ>/node_modules/@types` のように指して検査できます。
+
+## 関連記事
+
+- [YouTube Data APIで予約投稿するNode.jsツールの設計と確認点](/articles/youtube/scheduled-upload-node)
+- [投稿予定をローカルHTMLのカレンダーにまとめ、日付のずれを防ぐ](/articles/youtube/local-schedule-calendar-jst)

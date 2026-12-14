@@ -1,0 +1,180 @@
+---
+title: "Supabase RLSで段階のある公開範囲と上書きしない版を守る"
+category: "nextjs"
+slug: "supabase-rls-visibility-levels-append-only-revisions"
+tags: ["Supabase", "RLS", "PostgreSQL", "security definer", "トリガー", "Next.js 16", "楽観ロック"]
+description: "「担当だけ」から「一般公開」まで段階のある公開範囲と、過去を書き換えさせない版の積み上げを、SupabaseのRLS・security definerの関数・トリガーで守る作り方です。同時保存の衝突、nullで判定が素通りする落とし穴、Next.js 16の骨組みの注意点もまとめます。"
+date: "2026-12-15"
+---
+
+チームで設計や文書を管理するアプリを作るとき、行ごとに「担当者だけ」「チームの中」「卒業したメンバーも含む」「登録した人」「一般公開」のような段階のある公開範囲を持たせたくなりました。さらに、設計は上書きせずに版を積み上げ、過去の版は誰にも書き換えさせたくありません。
+
+この記事では、<Term>Supabase</Term>の<Term>RLS</Term>、<Term>security definer</Term> の関数、トリガー、列ごとの権限を組み合わせて、これらをデータベースの側で守る方法を説明します。
+
+## 使う場面
+
+- 行ごとに、狭い順に並んだ段階のある公開範囲を持たせたい
+- 設計や文書を上書きせず、版を積み上げたい（過去の版は管理者の SQL でも書き換えさせない）
+- 2人が同じ物を同時に直したとき、後から保存した人で黙って上書きしない
+
+## 公開範囲の判定を1つの関数にまとめる
+
+公開範囲は enum（狭い順）で持ち、個別に共有したい人は `shared_with uuid[]` に入れます。判定は1つの関数にまとめ、どの表の SELECT の RLS もこれを呼びます。
+
+~~~sql
+create type public.visibility as enum
+  ('designers', 'team', 'team_and_alumni', 'registered', 'public');
+
+create or replace function private.can_view(
+  p_team_id uuid, p_visibility public.visibility, p_shared_with uuid[]
+) returns boolean
+language plpgsql
+stable
+security definer
+set search_path = ''
+as $$
+declare
+  v_role text;
+begin
+  if p_visibility = 'public' then return true; end if;
+  if auth.uid() is null then return false; end if;
+  if auth.uid() = any(coalesce(p_shared_with, '{}')) then return true; end if;
+  if p_visibility = 'registered' then return true; end if;
+
+  select role into v_role
+    from public.team_members
+   where team_id = p_team_id and user_id = auth.uid();
+
+  return coalesce(
+    case p_visibility
+      when 'team_and_alumni' then v_role in ('owner', 'admin', 'designer', 'member', 'alumni')
+      when 'team'            then v_role in ('owner', 'admin', 'designer', 'member')
+      when 'designers'      then v_role in ('owner', 'admin', 'designer')
+    end,
+    false);
+end;
+$$;
+
+create policy designs_select on public.designs
+  for select using (private.can_view(team_id, visibility, shared_with));
+~~~
+
+ポイントは次のとおりです。
+
+- 関数は `security definer`・`set search_path = ''`・`stable` にします。中で `team_members` を読みますが、RLS の中で同じ表を RLS つきで読むと、ポリシーが自分を呼び続けて止まらなくなります。definer にして RLS を通さずに読みます。
+- 補助の関数は `private` スキーマに置き、Supabase の Exposed schemas に入れません。API から直接呼ばせないためです。
+- ただし RLS から呼ぶので、`grant usage on schema private` と `grant execute` は anon と authenticated に要ります。
+
+## 版は「論理の行」と「中身の行」に分ける
+
+版を積み上げるには、表を2つに分けます。
+
+| 表 | 中身 | 書き換え |
+|---|---|---|
+| `designs` | 名前、公開範囲、`current_revision` | 一部の列だけ利用者が直せる |
+| `design_revisions` | 入力、結果、変えた理由、作った人 | 追記だけ。直しも消しもできない |
+
+`design_revisions` には、利用者に INSERT・UPDATE・DELETE の権限を付けません。版を足すのは security definer の<Term>RPC</Term>だけです。
+
+さらに、BEFORE UPDATE / DELETE のトリガーで例外にします。トリガーは superuser の SQL でも止まるので、管理者がうっかり過去の版を書き換えることも防げます。
+
+例外が1つだけあります。利用者が退会すると、外部キーの `on delete set null` で `created_by` が null になります。この変更だけは通します。
+
+~~~sql
+create or replace function private.forbid_revision_change()
+returns trigger
+language plpgsql
+as $$
+begin
+  if tg_op = 'DELETE' then
+    raise exception 'design_revisions は消せません';
+  end if;
+  if (to_jsonb(new) - 'created_by') is distinct from (to_jsonb(old) - 'created_by')
+     or new.created_by is not null then
+    raise exception 'design_revisions は書き換えられません';
+  end if;
+  return new;
+end;
+$$;
+
+create trigger design_revisions_immutable
+  before update or delete on public.design_revisions
+  for each row execute function private.forbid_revision_change();
+~~~
+
+## 同時に保存したときは後の人を止める
+
+保存の RPC は、画面が読んだときの版番号（`p_base_revision`）を受け取ります。`select … for update` で行を押さえ、今の版と違えば失敗させます。<Term>楽観ロック</Term>の考え方です。
+
+~~~sql
+select current_revision into v_current
+  from public.designs
+ where id = p_design_id
+   for update;
+
+if v_current <> p_base_revision then
+  raise exception 'conflict' using errcode = '40001';
+end if;
+~~~
+
+画面は errcode `40001` を受けたら「ほかの人が先に保存しました。読み直してください」と出します。
+
+## 直してよい列だけを開ける
+
+列ごとの権限で、利用者が直してよい列だけを開けます。
+
+~~~sql
+grant update (name, visibility, shared_with, archived_at)
+  on public.designs to authenticated;
+~~~
+
+`current_revision` と `team_id` は RPC だけが変えます。
+
+また、Supabase の「新しい表に自動で API の権限を付ける」設定を外したプロジェクトを前提に、マイグレーションの頭で一度全部を取り上げ、要る物だけを grant します。
+
+~~~sql
+revoke all on all tables in schema public from anon, authenticated;
+~~~
+
+## 招待のトークンはハッシュだけを持つ
+
+招待のリンクに使うトークンは、pgcrypto を使わずに作れます。
+
+~~~sql
+select replace(gen_random_uuid()::text || gen_random_uuid()::text, '-', '');
+~~~
+
+UUID 2つ分で、約244ビットのランダムさがあります。表には `sha256(convert_to(token, 'UTF8'))` だけを持ち、ハッシュの列は列ごとの権限で読ませません。
+
+## つまずきどころ
+
+### null を返すと if not で拒否にならない
+
+plpgsql で `if not private.can_view(...) then raise ...` と書いたとき、関数が null を返すと拒否になりません。`not null` は null で、if は null を偽として扱うので、そのまま先へ進みます。
+
+チームに入っていない人は `v_role` が null なので、`v_role in (...)` も null になります。判定の関数は必ず `coalesce(…, false)` で返します。RLS の中では null は「見えない」になるので、RLS だけを見ていると気づきにくい穴です。<Term>PGlite</Term>のテストで見つけました。
+
+### Database 型を interface で書くと never になる
+
+supabase-js の `Database` 型を手で書くとき、interface で書くと `.from()` の結果が全部 `never` になります。index signature が無いと型の条件に合わないためです。手で書くなら `type` で書きます。
+
+埋め込み（`select('role, teams(id, name)')`）を型で通すには、`Relationships` に外部キーの名前（`表_列_fkey` の形）を書きます。
+
+### Next.js 16 の骨組みで気をつけること
+
+- `middleware.ts` は `proxy.ts`（関数名も `proxy`）に名前が変わりました。
+- `cacheComponents: true` のとき、ビルドの時に `cookies()` より前で例外を投げると（鍵が無い、など）、prerender で止まります。サーバーの Supabase クライアントは、先に `await cookies()` をしてから鍵を見ます。
+- セッションを読む部分は `Suspense` の中に置きます。
+- proxy では `supabase.auth.getClaims()`（<Term>JWT</Term>の署名を確かめる）を使い、サーバーでの判断には `getUser()` を使います。`getSession()` の結果は信じません。
+
+## 確かめ方
+
+PGlite で、役の違う7人（owner・admin・designer・member・alumni・他チームの人・どこにも入っていない人）と未ログインを作ります。そして「5段階の公開範囲と個別共有 × 8人」の見える・見えないを表にして、全部を期待どおりか比べます。
+
+版の書き換えは、superuser で実行しても `assert.rejects` で止まることを確かめます。
+
+## 関連記事
+
+- [PGliteでSupabaseのSQL・RLSをDockerなしでローカル検証する](/articles/nextjs/pglite-supabase-rls-testing)
+- [Supabaseの往復を減らし、Next.jsの画面とボタン操作を速くする](/articles/nextjs/supabase-reduce-round-trips-getclaims-rpc-result)
+- [ログインの戻り先のオープンリダイレクトと、Supabaseの守りの点検で見つけやすい穴](/articles/nextjs/login-next-open-redirect-supabase-security-review)

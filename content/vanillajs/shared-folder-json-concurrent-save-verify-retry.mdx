@@ -1,0 +1,103 @@
+---
+title: "共有フォルダのJSONを複数PCのChromeから同時に保存しても消さない方法"
+category: "vanillajs"
+slug: "shared-folder-json-concurrent-save-verify-retry"
+tags: ["File System Access API", "JSON", "共有フォルダ", "同時保存", "Playwright", "OPFS"]
+description: "サーバーなしで共有フォルダのJSONを複数PCのChromeから読み書きすると、ほぼ同時の保存で入力が消えます。保存後に読み直して自分の入力が残ったかを確かめ、無ければ入れ直す方法と、Playwrightでの試し方が分かります。"
+date: "2026-12-15"
+---
+
+サーバーを置かずに、Windows の共有フォルダへJSONを置き、各PCの Chrome から読み書きする構成を作りました。保存の直前に読み直し、自分が変えた欄だけ重ねて書く作りにしていましたが、2台がほぼ同時に保存すると、先に保存した方の入力が消えました。
+
+この記事では、保存のあとに読み直して「自分の入力が残ったか」を確かめ、消えていたら入れ直す方法と、その試し方をまとめます。
+
+## 構成と、入力が消える理由
+
+各PCの Chrome は、<Term>File System Access API</Term>の `showDirectoryPicker()` で共有フォルダを開き、JSONを読み書きします。
+
+| 手順 | PC-A | PC-B |
+| --- | --- | --- |
+| 1 | JSONを読む | JSONを読む |
+| 2 | 自分の欄を重ねる | 自分の欄を重ねる |
+| 3 | 書き込む | （数ミリ秒あと）書き込む |
+| 結果 | PC-A の入力が消える | PC-B の入力だけ残る |
+
+`createWritable()` から `close()` までの書き込みは、最後に閉じた方が勝ちます。ファイルのロックはないので、「読んでから書く」間にもう1台が割り込むと、片方の入力が消えます。
+
+## 保存したあとに確かめて、入れ直す
+
+各欄には、値と一緒に「誰が・どのIDで・いつ保存したか」を入れておきます。保存したら少し待って読み直し、自分のIDと保存時刻のまま残っているかを確かめます。残っていなければ、もう一度重ねて書きます。
+
+~~~js
+async function mergeWrite(dir, name, changes, me) {
+  const at = Date.now();
+  for (let n = 0; n < 5; n++) {
+    const cur = await readOr(dir, name, { fields: {} }); // 無ければ空
+    for (const [k, v] of Object.entries(changes)) {
+      cur.fields[k] = { v, by: me.name, id: me.id, at };
+    }
+    await writeJson(dir, name, cur);
+    await sleep(150 + Math.random() * 350); // 待ち時間をずらす
+    const f = (await readOr(dir, name, { fields: {} })).fields;
+    const kept = Object.keys(changes).every(
+      (k) => f[k]?.id === me.id && f[k]?.at === at
+    );
+    if (kept) return n; // 入れ直した回数
+    stats.retries++;
+  }
+  throw Object.assign(new Error("5回入れ直しても残らなかった"), { name: "LostWrite" });
+}
+~~~
+
+ポイントは次のとおりです。
+
+- 待ち時間を乱数でずらし、2台が同じ間隔でぶつかり続けないようにする
+- 入れ直しは最大5回。それでも残らなければ、画面にエラーを出して利用者に知らせる
+- 入れ直した回数を記録しておく。回数が多ければ、その環境は混んでいる目安になる
+
+## ぶつかる確率そのものを下げる
+
+1つのファイルに大勢が書く形は避けます。本番では「日付 × 場所 × 入力の種類」のようにファイルを分け、同じファイルへ同時に書く確率を下げます。
+
+ほかのPCの変更は、10秒ごとに各ファイルの `lastModified` を見て、変わったファイルだけ読み直します。
+
+## 同時保存の試し方
+
+### 回ごとの番号で数える
+
+同時にボタンを押す試しを何回も行うとき、「前の回の分を消してから書く」作りにしてはいけません。その「消す書き込み」が、相手の書き込みを消してしまいます。
+
+キーは同じままにして、値に回の番号を入れます。PCごとに、最新の回の分だけを数えます。
+
+### Playwright で2台役のタブを作る
+
+<Term>Playwright</Term>で、2台のPCを2つのタブで再現できます。
+
+- `file://` では <Term>OPFS</Term> が使えないので、小さなHTTPサーバーで配る
+- `navigator.storage.getDirectory()` を、共有フォルダの代わりにアプリへ渡す
+- 2つのタブは同じ context で開き、OPFS を共有させる
+- `addInitScript` で `Storage.prototype.getItem` と `setItem` のキーにタブごとの接頭辞を付け、<Term>localStorage</Term>に入れているPCのIDをタブごとに分ける
+
+OPFS での試しは「同じ Chrome の中での同時書き込み」です。実際の共有フォルダ（SMB）では書き込みの順序や遅れが変わることがあるため、本番の環境でも試してもらいます。
+
+### 環境の情報はアプリに集めさせる
+
+利用者に環境を聞く代わりに、アプリが自動で集めて「結果のまとめ」のテキストにします。上は人が読む要約、下は開発者用のJSONにしておくと、送ってもらうだけで済みます。
+
+| 調べる物 | 分かること |
+| --- | --- |
+| `location.href` が `file://ホスト/…` | UNCパス（`\\PC名\共有名`）で開いている |
+| `location.href` が `file:///Z:/…` | ドライブ文字を割り当てて開いている |
+| UA-CH の `platformVersion` が 13 以上 | Windows 11 |
+
+## つまずきどころ
+
+- **保存直前の読み直しだけでは足りない**。読んでから書くまでの間の割り込みは防げません。保存の「あと」に確かめるのが要点です。
+- **待ち時間を固定にしない**。同じ待ち時間だと、2台が同じリズムでぶつかり続けます。
+- **試しの作りが原因で消えることがある**。前の回の分を消す書き込みが、相手の書き込みを消します。回の番号で数えます。
+
+## 関連記事
+
+- [共有DBのロックがPC名変更で外れない原因と、PC固有IDでの直し方](/articles/electron/shared-db-lock-file-machine-id-heartbeat)
+- [Chrome拡張からローカルCSVを書き戻す、競合検知とバックアップの設計](/articles/vanillajs/local-csv-conflict-safe-writeback)
+- [Chrome拡張からFile System Access APIでローカル保存する](/articles/vanillajs/chrome-extension-filesystem-save)

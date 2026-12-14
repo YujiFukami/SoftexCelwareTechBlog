@@ -1,0 +1,133 @@
+---
+title: "ビルドなしの静的サイトに共有メニュー・YouTube埋め込み・英語版を足す"
+category: "vanillajs"
+slug: "static-site-share-menu-youtube-embed-english"
+tags: ["バニラJS", "静的サイト", "YouTube", "Web Share API", "多言語対応", "SEO"]
+description: "素のJSで作った静的なWebツールに、英語版のページ、クリックまで読み込まないYouTube埋め込み、X・Facebook・画像つき共有のメニューを足す方法です。非公開動画の確かめ方やスマホで共有が断られる原因も分かります。"
+date: "2026-12-15"
+---
+
+素のJSで作った作図ツール（ビルドなしの静的サイト）に、英語版、使い方の動画、SNSへの共有メニューを足しました。どれも小さな機能ですが、`/en/` からの相対パスが404になる、非公開の動画が埋め込みで見られない、スマホで画像の共有が断られる、といったつまずきがありました。
+
+この記事では、ビルドツールを使わずにこの3つを足す方法と、注意点をまとめます。
+
+## 1. 英語版は /en/ の静的ページにする
+
+英語版は `en/index.html` などの別ファイルとして置きます。CSSとJSは日本語版と同じ物を `../style.css`・`../script.js` で読みます。
+
+JSの中の文言は、`html` 要素の `lang` 属性から言語を決め、小さな関数で選びます。
+
+~~~js
+const LANG = document.documentElement.lang === "en" ? "en" : "ja";
+const L = (ja, en) => (LANG === "en" ? en : ja);
+
+button.textContent = L("画像を保存", "Save image");
+~~~
+
+### 相対パスの読み込みに注意
+
+JSが相対パスで読む物（例 `vendor/mp4-muxer.js`）は、`/en/` のページからだと `/en/vendor/…` を探して404になります。言語で前に付ける物を変えます。
+
+~~~js
+const base = LANG === "en" ? "../" : "";
+await import(base + "vendor/mp4-muxer.js");
+~~~
+
+### 検索エンジン向けの設定
+
+- 両方の言語のページに、<Term>hreflang</Term> の `ja`・`en`・`x-default` を書く（ここでは x-default を英語にした）
+- サイトマップに `xhtml:link` の alternate を入れる
+- 言語の切り替えは、ブラウザの言語で自動で飛ばさず、リンクにする
+- 作図画面の切り替えリンクは、押した時に今の状態（`?R=…` などの引数）を付けて移る
+
+ローカルで動かす Node のサーバーは、末尾が `/` のときに `index.html` を足して返すようにしておきます。そうしないと `/en/` が開けません。
+
+## 2. YouTube はクリックまで読み込まない
+
+動画のURLは、`howto-video.js` のような小さなファイルの1行だけで管理します。URLが空ならボタンも欄も出さず、入っていれば `hidden` を外すだけにします。
+
+~~~js
+const HOWTO_VIDEO_URL = "https://youtu.be/xxxxxxxxxxx";
+
+function youtubeId(url) {
+  const m = url.match(/(?:youtu\.be\/|watch\?v=|shorts\/)([\w-]{11})/);
+  return m ? m[1] : "";
+}
+~~~
+
+最初は動画を読み込まず、サムネイル（`https://i.ytimg.com/vi/動画ID/hqdefault.jpg`）に再生ボタンを重ねて見せます。押したら、`youtube-nocookie.com/embed/動画ID?autoplay=1` の<Term>iframe</Term>に入れ替えます。ページの表示が重くならず、押すまでYouTubeのCookieも使われません。
+
+英語ページでは、引数に `cc_load_policy=1&cc_lang_pref=en&hl=en` を足して英語の字幕を出します。
+
+### 非公開の動画は埋め込めない
+
+非公開の動画は、埋め込むと「この動画は非公開です」と表示されます。組み込む前に、<Term>oEmbed</Term> のURLで確かめます。
+
+~~~bash
+curl -s -o /dev/null -w "%{http_code}" \
+  "https://www.youtube.com/oembed?url=https://youtu.be/xxxxxxxxxxx"
+~~~
+
+200なら埋め込めます。403なら、非公開か埋め込みが禁止されています。公開したあとは、動画のページの投稿日と長さを、構造化データの `VideoObject` に入れておきます。
+
+## 3. 共有メニューを作る
+
+| 共有先 | 方法 | 画像 |
+| --- | --- | --- |
+| X | `https://twitter.com/intent/tweet?text=…&url=…` | 付けられない（リンク先の og:image が出る） |
+| Facebook | `https://www.facebook.com/sharer/sharer.php?u=…` | 付けられない（リンク先の og:image が出る） |
+| Instagram・TikTok など | Web からの投稿口が無いので、端末の共有機能を使う | 付けられる |
+
+XとFacebookでは画像を直接付けられません。表示されるのはリンク先の<Term>OGP</Term>画像です。
+
+InstagramやTikTokには、Web から投稿する入口がありません。そこで `navigator.canShare({ files: [file] })` が true の端末（スマホや、Windows の Chrome・Edge）だけに「画像つきで共有」を出し、`navigator.share()` で端末の共有画面を開きます。
+
+~~~js
+let shareFile = null;
+
+async function openShareMenu() {
+  // メニューを開いた時点で画像を作っておく
+  const blob = await new Promise((r) => canvas.toBlob(r, "image/png"));
+  shareFile = new File([blob], "drawing.png", { type: "image/png" });
+  imageShareButton.hidden = !navigator.canShare?.({ files: [shareFile] });
+  menu.hidden = false;
+}
+
+imageShareButton.addEventListener("click", () => {
+  navigator.share({ files: [shareFile], text: shareText });
+});
+~~~
+
+**画像はメニューを開いた時に先に作ります。** ボタンを押してから Canvas を `toBlob` すると、待っている間に「利用者の操作」の扱いが切れ、スマホでは `share()` が断られることがあります。
+
+動画（MP4）を書き出したあとの窓にも、`canShare` が通る端末なら「動画を共有」を出しておくと便利です。
+
+## 4. アドレス欄を描くたびに書き換えない
+
+描くたびに `history.replaceState` で `?R=…` をアドレス欄に書き続ける作りは、利用者には分かりにくいものでした。URLは「共有する時」にだけ作るように変えました。
+
+<Term>Google Search Console</Term>の表示も、次のように読みます。
+
+| 表示 | 意味 |
+| --- | --- |
+| 代替ページ（適切な canonical タグあり） | `?R=…` 付きのURLが、正しく元のページにまとめられた印。直す必要はない |
+| クロール済み - インデックス未登録 | 公開直後によく出る。数週間待つ |
+
+## 5. 同じアニメーションを2か所で動かす
+
+全画面の再生と、図の中の再生で、同じアニメーションを使いたいことがあります。描く先の canvas を `get canvas()` で切り替え、操作ボタンのHTMLは1つの関数から2か所に出します。図の中では、横の数値の欄を0.1秒ごとに書き換えます。
+
+止めたときに、動いていた形をそのまま作図画面に残さないことも大事です。アニメーションは小数の値や場面ごとの点の数・線の太さで描いているため、整数のスライダーに写すと別の形になります。始める前の状態を保存しておき、止めたら戻します。
+
+## つまずきどころ
+
+- **`/en/` から相対パスの読み込みが404になる**。HTMLの `../` は直しても、JSが読む物を忘れがちです。
+- **非公開の動画を埋め込んでしまう**。組み込む前に oEmbed が200か確かめます。
+- **スマホで画像の共有が断られる**。押してから画像を作ると、利用者の操作と見なされないことがあります。先に作っておきます。
+- **アニメーションの途中の形が残る**。止めたら、始める前の状態に戻します。
+
+## 関連記事
+
+- [ビルドなしの多言語サイトを、言語別のURLで検索エンジンに対応させる](/articles/seo/no-build-multilingual-seo-pages)
+- [ビルドツール不要でバニラJSに多言語対応（i18n）を実装する方法](/articles/vanillajs/vanilla-i18n)
+- [CanvasのアニメーションをWebCodecsでMP4に保存する（サーバー不要）](/articles/vanillajs/canvas-animation-webcodecs-mp4)

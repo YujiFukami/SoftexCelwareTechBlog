@@ -1,0 +1,120 @@
+---
+title: "共有DBのロックがPC名変更で外れない原因と、PC固有IDでの直し方"
+category: "electron"
+slug: "shared-db-lock-file-machine-id-heartbeat"
+tags: ["Electron", "ロックファイル", "OneDrive", "排他制御", "SQLite", "Node.js"]
+description: "OneDrive上のDBをロックファイルで1台ずつ編集する作りで、PC名を変えると永久に読み取り専用になる原因と直し方です。PC固有ID、ハートビートによる期限切れ判定、保存直前の所有確認、強制取得ボタンまで分かります。"
+date: "2026-12-15"
+---
+
+OneDrive に置いたDBを複数のPCで使うため、ロックファイルで「1台ずつ編集する」作りにしていました。ところが、PC名を変えたあとから、アプリを1つしか開いていないのに毎回読み取り専用で起動するようになりました。
+
+この記事では、その原因と、ホスト名に頼らないPC固有ID・ハートビート・保存直前の所有確認で直す方法をまとめます。
+
+## もともとのロックの仕組み
+
+<Term>Electron</Term>アプリの起動時に、DBの横へ `app.lock.json` を書き、終了時に消す方式でした。中身はプロセスID（pid）、PC名（host）、開始時刻です。
+
+| ロックの状態 | 判定 |
+| --- | --- |
+| host が自分の `os.hostname()` と違う | 別PCで使用中 → 読み取り専用 |
+| host が同じで、pid が生きている | 自分のPCで使用中 → 読み取り専用 |
+| host が同じで、pid が死んでいる | 残骸なので奪う |
+
+## なぜ永久に読み取り専用になるのか
+
+PC名を変えると、再起動のタイミングなどでアプリが正常に終了せず、ロックファイルが残ることがあります。
+
+残ったロックの host は、変更前のPC名です。すると次の起動からは「別PCのロック」と判定されます。別PCのプロセスが生きているかは確かめる手段がないため、自動では二度と解除されません。
+
+調べるときは、ロックファイルの `host` と、今のPC名を比べます。
+
+~~~bash
+node -e "console.log(require('os').hostname())"
+~~~
+
+ロックの日時が何週間も前なら、残骸のロックです。
+
+## 直し方の全体像
+
+| 対策 | 目的 |
+| --- | --- |
+| PC固有IDで同じPCかを判定する | PC名が変わっても自分のロックと分かる |
+| ハートビートで更新時刻を書き続ける | 別PCのロックを、時刻で期限切れと判断できる |
+| 保存の直前に所有を確かめる | スリープ明けなどの二重書き込みを防ぐ |
+| 画面に「編集モードに切り替え」ボタンを置く | 残骸ロックを利用者が安全に外せる |
+
+## 1. PC固有IDを自分で発行する
+
+`app.getPath("userData")` の下に `machine-id.txt` を作り、`crypto.randomUUID()` で作った<Term>UUID</Term>を保存します。userData は `%APPDATA%` の下なので、<Term>OneDrive</Term>で同期されません。PCごとに別の値になります。
+
+同じPCかどうかは、ホスト名ではなくこの machineId で判定します。machineId を持たない古いロックだけ、ホスト名で比べます。
+
+## 2. ハートビートで期限切れを決める
+
+ロックを持っている間は、2分ごとに `updatedAt` を書き直します。別PCのロックは、`updatedAt`（無ければ `startedAt`）が15分より古ければ、放棄されたとみなして奪います。同じPCのロックは、これまでどおり pid の生死で判定します。
+
+~~~js
+const LOCK_HEARTBEAT_MS = 2 * 60 * 1000;
+const LOCK_STALE_MS = 15 * 60 * 1000;
+
+function isOwnLock(e) {
+  return Boolean(
+    e && e.pid === process.pid && (!e.machineId || e.machineId === getMachineId())
+  );
+}
+
+function isSameMachine(e) {
+  return e.machineId ? e.machineId === getMachineId() : e.host === os.hostname();
+}
+
+function lockAgeMs(e) {
+  const t = Date.parse(e.updatedAt || e.startedAt || "");
+  return Number.isFinite(t) ? Date.now() - t : Infinity;
+}
+
+function isLockActive(e) {
+  if (!e || e.unreadable) return Boolean(e);
+  if (isSameMachine(e)) return isProcessRunning(Number(e.pid)); // process.kill(pid, 0)
+  return lockAgeMs(e) < LOCK_STALE_MS;
+}
+
+function acquireLock(lockPath, { force = false } = {}) {
+  const existing = readJsonIfExists(lockPath);
+  if (!force && existing && !isOwnLock(existing) && isLockActive(existing)) {
+    return { ok: false, existing };
+  }
+  writeOwnLock(lockPath); // { pid, machineId, host, user, startedAt, updatedAt }
+  startLockHeartbeat();   // setInterval で updatedAt を更新
+  return { ok: true };
+}
+~~~
+
+`isProcessRunning` は `process.kill(pid, 0)` が例外にならないかで判定します。ハートビートの中では、ロックファイルが他者のものに変わっていないかも確かめ、変わっていたら所有フラグを下ろして画面へ知らせます。
+
+期限の15分は、OneDrive の同期の遅れ（数分）より十分長くしておきます。短すぎると、同期が遅れただけの生きたロックを奪ってしまいます。
+
+## 3. 保存の直前に所有を確かめる
+
+DBを書き込む直前に、ロックファイルがまだ自分のもの（pid と machineId が一致）かを確かめます。他のPCに奪われていたら保存を断り、画面へ知らせます。
+
+ノートPCがスリープから戻ったとき、その間に別のPCが期限切れとしてロックを取っていることがあります。この確認がないと、2台が同じDBへ書き込んでしまいます。
+
+## 4. 読み取り専用の画面に「編集モードに切り替え」を置く
+
+読み取り専用で開いたときは、ロックを持っているPC名と最終更新日時を表示します。そのうえで「編集モードに切り替え」ボタンを置き、確認ダイアログのあとに `force: true` でロックを取ります。
+
+取ったあとは、DBをファイルから読み直してから書き込みを許可します。メモリ上の古い内容のまま書き込むと、他のPCで入った変更を消してしまうためです。
+
+## つまずきどころ
+
+- **ホスト名は変わる**。PCの名前変更、買い替え、初期化で変わります。PCの同一性は、自分で発行して同期されない場所に置いたIDで判断します。
+- **別PCの生死は分からない**。自動で解除するには、時刻（ハートビート）で期限を決めるしかありません。
+- **残骸のロックを手で消す運用は事故のもと**。消したファイルが実は生きたロックだった、ということが起きます。アプリ側で「誰の・いつのロックか」を見せ、本人に選ばせます。
+- **試すときは本番DBを使わない**。環境変数（例 `APP_DB_PATH`）で一時フォルダの別DBを指定して起動します。起動して終了したあとロックファイルが消えていれば「取得と解放ができた」、残っていれば「競合した」と判断できます。
+
+## 関連記事
+
+- [共有フォルダのJSONを複数PCのChromeから同時に保存しても消さない方法](/articles/vanillajs/shared-folder-json-concurrent-save-verify-retry)
+- [sql.jsとElectron IPCでインストール不要のローカルDBを永続化する方法](/articles/electron/sqljs-electron-ipc)
+- [動画の書き出しをロックファイルで順番待ちにし、完成した動画をDiscordへ送る](/articles/audio/render-lock-discord-webhook)

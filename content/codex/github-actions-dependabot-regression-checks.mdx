@@ -5,6 +5,7 @@ slug: "github-actions-dependabot-regression-checks"
 tags: ["GitHub Actions", "Dependabot", "CI", "Supabase", "回帰テスト"]
 description: "push・PR・定期実行のCIに、型検査、DB権限テスト、ビルド、依存監査を組み込みます。Dependabotの通常更新とセキュリティ更新を分け、更新を継続して確認する手順を紹介します。"
 date: "2026-10-28"
+updated: "2026-12-15"
 ---
 
 アプリを修正していない期間にも、依存パッケージの問題は新たに見つかります。また改修時に本人確認が抜けても、通常の画面操作が成功するだけでは気づけません。
@@ -82,6 +83,32 @@ Dependabotアラートとセキュリティ更新の有効化は、リポジト�
 本人の正常操作だけでなく、別ユーザーIDの指定、未ログイン、他人の行への更新、RPCの途中失敗をテストします。使い捨てのテスト環境で本人確認を外してみて、テストが失敗することまで確かめると、検査対象が明確になります。
 
 `npm audit --omit=dev`は本番依存を対象にした一つの検査です。開発依存やCI自体の問題をすべて調べるものではありません。自動修正をCIで無条件に走らせず、lockfileの差分をPRでレビューします。
+
+## Dependabotの指摘を手元で直すとき
+
+Dependabotのアラートを手元で直す場合も、`cooldown`と同じ考え方で、公開から日が浅い版を避けます。npmの`--before`を使うと、指定した日より前に公開された版だけで解決できます。
+
+~~~bash
+B=$(date -d '-8 days' +%Y-%m-%d)
+npm audit fix --before=$B
+# audit fixで直らない入れ子の部品は、親を同じメジャー版の新しい版に上げる
+npm install -D eslint@^10.16.0 --before=$B
+~~~
+
+`npm audit fix`を何度実行しても同じ指摘が残るときは、親の部品が古い版を指定していることがあります。`npm ls <部品名>`で親を探し、親を上げます。
+
+直した後は、次を確かめます。
+
+| 確かめること | 方法 |
+| --- | --- |
+| 変わった部品と公開日 | lockfileの差分から一覧にし、`npm view <名前> time --json`で公開日を見る |
+| 本番用の部品が変わっていないか | lockfileで`dev: true`でない部品の差分を見る |
+| 取得元 | `resolved`がregistry.npmjs.orgで、`integrity`があること |
+
+## つまずきどころ
+
+- `npm audit fix --omit=dev`は、devDependenciesを`node_modules`から消すことがあります。TypeScriptが消えると、`npx tsc`が別物の`tsc`パッケージを拾います。実行後は`npm install`で戻します。上のCI例で`npx --no-install`を使っているのは、この取り違えを防ぐためです。
+- `.github/workflows/`を含む変更をpushすると、使っているトークンにworkflowの権限が無い場合は拒否されます。トークンの権限を確認します。
 
 ## 関連記事
 

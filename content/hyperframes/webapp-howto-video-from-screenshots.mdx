@@ -1,0 +1,113 @@
+---
+title: "Webアプリの使い方動画を画面写真から場面ごとに自動生成する"
+category: "hyperframes"
+slug: "webapp-howto-video-from-screenshots"
+tags: ["HyperFrames", "Playwright", "VOICEVOX", "使い方動画", "動画制作"]
+description: "Webアプリの使い方動画を、録画ではなく画面写真と生成スクリプトで作る方法です。手順の前後を撮る、ボタンの位置を書き出す、場面のHTMLを1本のスクリプトで作る流れと、赤枠やBGMのつまずきどころを整理します。"
+date: "2026-12-15"
+---
+
+お客様に渡す1枚のHTMLアプリについて、PDFの手順書に加えて2分ほどの使い方動画も用意したくなりました。画面録画で作ると、マウスのぶれや待ち時間、本物のフォルダ名などが映り込みます。直すたびに撮り直しにもなります。
+
+この記事では、録画をやめて「画面写真＋生成スクリプト」で場面を組み立てる方法を説明します。直すときはスクリプトを直して作り直すだけなので、撮り直しが要りません。
+
+## 全体の流れ
+
+| 段階 | 入力 | 出力 |
+|---|---|---|
+| 画面写真を撮る | 操作手順 | 手順ごとの「前」「後」の写真、`boxes.json` |
+| 音声を作る | 原稿 | 文ごとの音声、`timing.json`（長さ） |
+| 場面を作る | `boxes.json`、`timing.json` | `compositions/*.html`、`index.html` |
+| 確かめる | 場面のHTML | check の結果、スナップショット |
+
+音声は<Term>VOICEVOX</Term>で1文ずつ作り、その長さを場面の時間にします。動画の組み立てには<Term>HyperFrames</Term>を使います。
+
+## 手順の「前」と「後」を写真で撮る
+
+画面写真は<Term>Playwright</Term>で撮ります。`deviceScaleFactor: 2` にすると、拡大しても文字がぼやけません。
+
+撮るのは、各手順の「前」と「後」の2枚です。同時に、ボタンや入力欄の位置を CSS の座標で `boxes.json` に書き出します。
+
+~~~js
+await page.setViewportSize({ width: 1280, height: 800 });
+await page.screenshot({ path: "shots/step3-before.png" });
+const boxes = {};
+for (const [key, sel] of Object.entries(targets)) {
+  const b = await page.locator(sel).boundingBox();
+  boxes[key] = { x: b.x, y: b.y, w: b.width, h: b.height };
+}
+// 操作してから「後」を撮る
+await page.click(targets.saveButton);
+await page.screenshot({ path: "shots/step3-after.png" });
+~~~
+
+2台の端末でやり取りする操作は、タブごとに<Term>localStorage</Term>のキーの接頭辞と、ファイルの置き場所を分けると、1つのブラウザーで再現できます。
+
+## 場面のHTMLは1本のスクリプトで作る
+
+場面のHTMLは手で書きません。`tools/gen-scenes.mjs` が `timing.json` と `boxes.json` を読み、全場面のHTMLと、BGM・効果音・クリック音・音声を入れた `index.html` を出力します。
+
+スクリプトの中に `Scene` という部品を用意し、場面ごとに組み合わせます。
+
+| 部品 | 役割 |
+|---|---|
+| `wrap` | 写真を拡大し、はみ出しを隠す枠 |
+| `img` | 画面写真 |
+| `mask` | 「後」の写真の上に白い板を置き、時間で消す。入力が現れる様子になる |
+| `mark` | 注目させる赤い枠 |
+| `call` | 説明の吹き出し |
+| `cursor` | クリックの波紋つきカーソル。押した時刻を集めてクリック音を置く |
+
+「前」と「後」の2枚だけで、入力の途中を見せられるのが `mask` の利点です。直すときは次の順に回します。
+
+~~~bash
+node tools/gen-scenes.mjs
+npx hyperframes check
+npx hyperframes snapshot
+~~~
+
+本物の画面が撮れない物は、作った絵で表し、「※ 画面はイメージです」と書き添えます。例えば、エクスプローラーの右クリックメニュー、フォルダの選択画面、ブラウザーの許可の画面です。
+
+## 赤枠は拡大枠の外に描く
+
+拡大した枠（`overflow: hidden`）の中に赤枠を置くと、端で切れてしまいます。赤枠は枠の外、ルートの座標に直して描きます。
+
+~~~js
+// WX, WY: 拡大枠の左上、S: 拡大率
+const toRoot = (box) => ({
+  x: WX + box.x * S,
+  y: WY + box.y * S,
+  w: box.w * S,
+  h: box.h * S,
+});
+~~~
+
+縦に長い表は、高さを決めた枠の中で写真を上へ動かして見せます（パン）。この枠には `data-layout-allow-overflow` を付けて、はみ出しの警告を止めます。
+
+## つまずきどころ
+
+- **BGMを繰り返すループに終わりの条件を入れる。** 条件が無いと止まらず、メモリ不足（exit 134）で落ちます。
+
+~~~js
+for (let t = 0; ; t += dur) {
+  if (t + dur >= TOTAL - 0.01) break;
+  addBgm(t, dur);
+}
+~~~
+
+- **同じ画像を2つの場面で使うと、重複の警告が出る。** ファイルを別名で複写して使います。
+- **check の警告への対処。**
+  - 波紋などは、0秒の時点で `tl.set` を使って最初の状態にしておきます。
+  - <Term>SVG</Term>の文字には `data-layout-ignore` を付けます。
+  - 同じ要素の x と y の動きが重なったら、どちらかの開始を0.2秒ほどずらします。
+- **画面の隅に会社名などが出る写真は、小さな白い板で隠す。** 隣の説明文まで隠していないか、スナップショットで大きさを確かめます。
+
+## 結果
+
+10場面、1分48秒、約12MBの動画になりました。書き出しは約1分50秒でした。手順や文言を直したいときも、写真の撮り直しかスクリプトの修正だけで済みます。
+
+## 関連記事
+
+- [スマホ画面の操作をナレーションに合わせて自動で録画する](/articles/hyperframes/smartphone-operation-recording-narration-sync)
+- [PDF報告書からナレーションと字幕が同期した要約動画を作る](/articles/hyperframes/pdf-report-narration-caption-video)
+- [納品時の操作録画から、機密を隠した短いPR動画を作る手順](/articles/hyperframes/screen-recording-redaction-pr-video)

@@ -1,0 +1,144 @@
+---
+title: "ログインの戻り先のオープンリダイレクトと、Supabaseの守りの点検で見つけやすい穴"
+category: "nextjs"
+slug: "login-next-open-redirect-supabase-security-review"
+tags: ["Next.js", "Supabase", "RLS", "オープンリダイレクト", "セキュリティ", "security definer"]
+description: "ログイン後に ?next= へ戻す作りは、文字の形だけで確かめるとタブ文字などで外のサイトへ飛ばされます。URLとして読んで同じオリジンかで決める関数と、公開前のSupabase点検で実際に見つかったRLSやトリガーの穴をまとめます。"
+date: "2026-12-15"
+---
+
+ログインの後に `?next=/...` で元のページへ戻す作りはよく使います。この戻り先を文字の形だけで確かめていたところ、外のサイトへ飛ばされる穴がありました。いわゆる<Term>オープンリダイレクト</Term>です。
+
+この記事では、戻り先を安全に決める関数と、<Term>Next.js</Term>と<Term>Supabase</Term>のアプリを公開する前の点検で、実際に見つかった穴と直し方を紹介します。
+
+## 文字の形だけの確かめでは足りない
+
+よくある確かめ方は次のような形です。
+
+~~~ts
+const ok = next.startsWith('/') && !next.startsWith('//') && !next.startsWith('/\\');
+~~~
+
+これだと、`/` の直後にタブ文字を入れた `/(タブ)/evil.example` が通ります。クエリでは `%09` と書けば送れます。
+
+WHATWG の URL の決まりでは、URL を読むときにタブと改行を取り除きます。そのため `new URL(next, origin)` が `//evil.example` として読まれ、`https://evil.example/` に飛んでしまいます。
+
+## 解決策：URL として読み、同じオリジンかで決める
+
+文字の形で弾くのではなく、実際に URL として読んで、オリジンが変わらないかで決めます。
+
+~~~ts
+export function safeNextPath(next: string | null | undefined, fallback = '/dashboard'): string {
+  if (!next || next.length > 2000 || !next.startsWith('/')) return fallback;
+  // 制御文字とバックスラッシュが入っていたら使わない
+  if (/[\u0000-\u001f\u007f\\]/.test(next)) return fallback;
+
+  const base = 'https://app.invalid';
+  let url: URL;
+  try {
+    url = new URL(next, base);
+  } catch {
+    return fallback;
+  }
+  if (url.origin !== base) return fallback;
+
+  const out = `${url.pathname}${url.search}${url.hash}`;
+  // "/.//evil" は pathname が "//evil" になるので、最後にもう一度見る
+  return out.startsWith('//') ? fallback : out;
+}
+~~~
+
+- 土台のオリジンには、実在しない `app.invalid` を使います。読んだ結果がこのオリジンのままなら、自分のサイトの中です。
+- 返すのは、読み直した `pathname`・`search`・`hash` だけです。元の文字列は返しません。
+- `/.//evil` のように、読み直すと `//evil` になる形があるので、最後にもう一度見ます。
+
+テストでは次の形を確かめます。
+
+| 入力 | 結果 |
+|---|---|
+| `//x` | fallback |
+| `/\x` | fallback |
+| `/(タブ)/x`、`/(改行)/x` | fallback |
+| `https://x` | fallback |
+| `/.//x` | fallback |
+| `/a?b=1#c` | そのまま `/a?b=1#c` |
+
+## Supabase の守りの点検で見つかった穴
+
+公開の前に<Term>RLS</Term>やトリガーを点検したところ、次の穴が見つかりました。どれも「動くけれど守れていない」ので、普通に使っているだけでは気づきません。
+
+### 1. 外部取り込みの鍵の列を利用者が書ける
+
+外部のデータを取り込むとき、行と取り込み元をつなぐ鍵の列（`import_key` など）を持つことがあります。この列を利用者が書けると、他人の鍵を先に自分の行に書いておき、他人の取り込みデータを自分の行に付けさせることができます。
+
+**直し方**：鍵の列は運営だけが書けるように、トリガーで止めます。
+
+### 2. 表示名の表を全員が一覧できる
+
+`profiles`（表示名）の select のポリシーを `using (true)` にしていると、ログインした人なら全員の本名を一覧できます。
+
+**直し方**：select は「本人・同じチームの人・運営」だけにします。同じチームかの判定は、<Term>security definer</Term> の関数で行います。チームの外に名前を見せたい画面は、definer の<Term>RPC</Term>で必要な名前だけを返します。
+
+### 3. 子の行の RLS が親の公開範囲を見ていない
+
+コメントのような子の行の RLS が「チームのメンバーなら見える」だけだと、親（設計など）の公開範囲が狭いときに、子から中身が漏れます。
+
+**直し方**：子の select に「親が見える」の条件を足します。
+
+~~~sql
+create policy comments_select on public.comments
+  for select using (
+    exists (select 1 from public.designs d where d.id = comments.design_id)
+  );
+~~~
+
+`exists` の中の `designs` にも親の RLS が効くので、親が見えない人には子も見えません。
+
+### 4. security definer のトリガーで current_user を見ている
+
+「利用者が直接書き込んだか」を `current_user in ('authenticated', 'anon')` で見るトリガーがありました。このトリガー関数が security definer だと、`current_user` は関数の持ち主になります。そのため条件がいつも偽になり、利用者の書き込みも素通りしていました。
+
+**直し方**：current_user を見るトリガー関数は security invoker（既定）にします。
+
+### 5. 未ログイン向けの RPC が作った人の uuid を返している
+
+未ログインの人に返す RPC で、名前は消していたのに、作った人の uuid が残っていました。uuid があれば、ほかの情報とつなげられることがあります。
+
+**直し方**：未ログインに返す結果からは、名前だけでなく作った人の uuid も消します。
+
+### 6. 応答ヘッダーで埋め込みと推測を止める
+
+Next.js の `next.config` の `headers()` に、次を足しました。
+
+~~~ts
+const securityHeaders = [
+  { key: 'X-Frame-Options', value: 'DENY' },
+  { key: 'Content-Security-Policy', value: "frame-ancestors 'none'" },
+  { key: 'X-Content-Type-Options', value: 'nosniff' },
+  { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },
+];
+~~~
+
+<Term>CSP</Term>の全体は、外部の埋め込みが決まってから足します。まずは他のサイトに枠で埋め込ませない `frame-ancestors` だけにしました。
+
+## 点検の結果のまとめ方
+
+点検の結果は「重さ・場所・どう直すか・状態」の表にします。直した物には、<Term>PGlite</Term>で同じ穴を突くテストを足し、あとで戻らないようにします。
+
+| 重さ | 場所 | どう直すか | 状態 |
+|---|---|---|---|
+| 高 | ログイン後の戻り先 | `safeNextPath` に置き換え | 直した・テスト済み |
+| 高 | 子の行の RLS | 親が見える条件を足す | 直した・テスト済み |
+| 中 | `profiles` の select | 本人・同じチーム・運営だけ | 直した・テスト済み |
+
+## つまずきどころ
+
+- 戻り先は「文字の形で弾く」より「URL として読んで、同じオリジンか」で決めます。URL の読み方は思っているより寛容です。
+- RLS の中で null は「見えない」になりますが、トリガーや plpgsql の if では素通りになることがあります。
+- security definer は便利ですが、`current_user` の意味が変わります。トリガーで使うときは特に注意します。
+
+## 関連記事
+
+- [Next.js + SupabaseでOAuthログイン後にcallback routeを挟む実装パターン](/articles/nextjs/supabase-oauth-callback-route)
+- [PGliteでSupabaseのSQL・RLSをDockerなしでローカル検証する](/articles/nextjs/pglite-supabase-rls-testing)
+- [Supabase RLSで段階のある公開範囲と上書きしない版を守る](/articles/nextjs/supabase-rls-visibility-levels-append-only-revisions)

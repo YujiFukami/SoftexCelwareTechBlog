@@ -1,0 +1,136 @@
+---
+title: "スマホ画面の操作をナレーションに合わせて自動で録画する"
+category: "hyperframes"
+slug: "smartphone-operation-recording-narration-sync"
+tags: ["Chrome DevTools Protocol", "FFmpeg", "VOICEVOX", "画面録画", "使い方動画"]
+description: "Webアプリの使い方動画を、ナレーションの言葉に合わせてボタンを押しながら自動で録画する方法です。ヘッドレスChromeとCDPで撮影し、FFmpegで縦長動画に合成します。クリックが効かない、固定ヘッダーの下を押すなどのつまずきも整理します。"
+date: "2026-12-15"
+---
+
+スタッフ向けにWebアプリの使い方動画（縦長1080×1920、約2分20秒）を作りました。本物の画面（架空データ）を使い、「この言葉のときにこのボタンを押す」とナレーションに合わせたいところです。人が画面録画すると、言葉とのずれややり直しが多くなります。
+
+そこで、台本の時刻どおりにプログラムで操作しながら録画する仕組みにしました。この記事では、その流れと、実際にはまったところを説明します。
+
+## 全体の流れ
+
+1. 原稿を `scenes.json` に書く。場面ごとに見出し、字幕 `t`、読み `say` を持つ。
+2. <Term>VOICEVOX</Term>で1文ずつ wav を作る。読みは耳で確認し、誤読は `say` で直す（例：「開けます」を「ひらけます」）。
+3. wav の長さから `timeline.json`（各文の開始秒、場面の長さ）を作る。
+4. 画面を出さないヘッドレスの<Term>Chrome</Term>で場面ごとに録画する。
+5. 背景と字幕を作り、<Term>FFmpeg</Term>で合成する。
+
+## 撮影：画面写真を回し続け、台本の時刻に操作する
+
+録画には<Term>Chrome DevTools Protocol</Term>（CDP）を使います。`Page.captureScreenshot`（jpeg）を回し続け、各コマを撮った時刻を記録します。
+
+並行して台本を進め、「i 番目の文の開始から0.4秒後」まで待ってから、タップや選択、スクロールをします。
+
+~~~js
+await h.at(T[i] + 0.4);
+await h.tap('button[data-action="add"]');
+~~~
+
+撮り終えたら、コマごとの表示時間を書いたリストを作り、FFmpeg の concat で mp4 にします。
+
+~~~text
+file 'f0001.jpg'
+duration 0.083
+file 'f0002.jpg'
+duration 0.091
+~~~
+
+## スマホの画面幅の決め方
+
+スマホ幅は `mobile: false` のまま width を 390 にします。`mobile: true` にすると、meta viewport の無いページが 980px 幅で組まれてしまいます。
+
+`deviceScaleFactor: 2.2` にすると、858×1408 の細かい画像になり、縦長動画の中で拡大しても文字が読めます。
+
+## 合成：背景、字幕、音声を重ねる
+
+見出しの帯とスマホの枠を描いた背景、透明PNGの字幕を、Chromeで描いて画像にします。そのうえで FFmpeg で次のように重ねます。
+
+| 素材 | 重ね方 |
+|---|---|
+| 録画 | 背景のスマホの枠の中に `overlay` |
+| 字幕 | 文の時刻だけ `enable` で表示 |
+| 音声 | `adelay` で開始をずらし、`amix` で混ぜる |
+
+場面ごとに作ってから concat でつなぎ、最後に<Term>ラウドネス</Term>を `loudnorm`（-16 LUFS）でそろえます。
+
+字幕の改行は、`html` に `lang="ja"` を付けたうえで `word-break: auto-phrase` と `text-wrap: balance` を指定すると、文節で折れます。lang が無いと効きません。
+
+## つまずきどころ
+
+### 撮影中にクリックが効かない
+
+`captureScreenshot` を出している最中に `Input.dispatchMouseEvent` を送ると、イベントは届くのに効かないことがありました。モードが切り替わらない、行を押しても開かない、という症状です。
+
+押す直前に撮影のループを止め、出ている撮影が終わるのを待ってからクリックします。終わったら撮影を再開します。
+
+~~~js
+let hold = false;
+let inflight = Promise.resolve();
+
+// 撮影ループの側
+async function captureLoop() {
+  while (recording) {
+    if (hold) { await sleep(20); continue; }
+    inflight = send("Page.captureScreenshot", { format: "jpeg" });
+    const r = await inflight;
+    saveFrame(r.data, performance.now());
+  }
+}
+
+// クリックの側
+async function click(x, y) {
+  hold = true;
+  await inflight;
+  for (const type of ["mouseMoved", "mousePressed", "mouseReleased"]) {
+    await send("Input.dispatchMouseEvent", { type, x, y, button: "left", clickCount: 1 });
+  }
+  await sleep(40);
+  hold = false;
+}
+~~~
+
+ページを移動する前も同じように、撮影の完了を待ちます。待たないと capture が返らず、録画が止まったままになります。
+
+### 固定ヘッダーの下に隠れた行を押してしまう
+
+`scrollIntoView({ block: "center" })` は、sticky のヘッダーの下に要素が入ることがあります。するとカーソルが別の物（例えばカレンダーの日付）を押してしまいます。
+
+押す前に `elementFromPoint` で、中心にある要素が目的の要素か確かめます。違えば少しスクロールし、700ms 待ってから座標を取り直します。
+
+~~~js
+const r = el.getBoundingClientRect();
+const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+if (!el.contains(hit)) {
+  scrollBy({ top: r.top - innerHeight * 0.72, behavior: "smooth" });
+  // 700ms 待ってから getBoundingClientRect をもう一度取る
+}
+~~~
+
+smooth のスクロール中に座標を取ると、古い座標になります。必ず待ってから取り直します。
+
+### 文字で探すと別の要素に当たる
+
+文字でボタンを探すと、背面の一覧にある同じ文字の要素（区分のバッジなど）にも当たります。ボタンは属性で指します（例：`button[data-add-day="2026-12-01"]`、`#modal [data-kind="a"]`）。
+
+### その他
+
+- 権限が無いと出ないボタン（削除など）は、見本のデータ側で権限を付けておきます。
+- 指のカーソルは、`position: fixed; pointer-events: none` の丸と、押したときの波紋で作ります。動きは CSS の transition に任せます。
+
+## 確認は場面ごとの一覧画像で
+
+できた動画は、場面ごとに一覧画像にして、押した場所と画面の変化を目で確かめます。
+
+~~~bash
+ffmpeg -i scene03.mp4 -vf "fps=1/1.2,scale=286:-1,tile=6x2" -frames:v 1 scene03-check.jpg
+~~~
+
+## 関連記事
+
+- [Webアプリの使い方動画を画面写真から場面ごとに自動生成する](/articles/hyperframes/webapp-howto-video-from-screenshots)
+- [PDF報告書からナレーションと字幕が同期した要約動画を作る](/articles/hyperframes/pdf-report-narration-caption-video)
+- [長い操作録画を手元で下調べして「素材カルテ」にする](/articles/hyperframes/screen-recording-material-karte)

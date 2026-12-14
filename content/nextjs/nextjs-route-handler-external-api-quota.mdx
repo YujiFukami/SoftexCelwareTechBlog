@@ -1,0 +1,182 @@
+---
+title: "外部の計算APIをNext.jsでログインと回数制限つきで中継する"
+category: "nextjs"
+slug: "nextjs-route-handler-external-api-quota"
+tags: ["Next.js", "Route Handler", "Supabase", "RPC", "レート制限", "Vercel", "API中継"]
+description: "重い計算サーバーや無料枠のある外部APIを、Next.jsのRoute Handlerからログインした人だけに、1人あたりと全体の回数を制限して呼ぶ作り方です。回数はSupabaseの表とRPCで数えるので、サーバーが何台に分かれても効きます。"
+date: "2026-12-15"
+---
+
+重い計算をする外部のサーバー（Python の解析サーバーや、有料・無料枠のある外部 API）を、Web アプリから使いたい場面がありました。ブラウザから直接呼ぶと鍵が見えてしまい、誰でも何回でも呼べてしまいます。
+
+この記事では、<Term>Next.js</Term>の<Term>Route Handler</Term>で上流を中継し、ログインした人だけに、1人あたりと全体の回数を制限して使わせる方法を説明します。回数は<Term>Supabase</Term>の表と<Term>RPC</Term>で数えます。
+
+## 使う場面
+
+- 重い計算を、ブラウザからではなく Next.js のサーバー側から呼びたい
+- 上流の鍵をブラウザに渡したくない
+- ログインした人だけに使わせ、1人あたり・全体の回数を制限して、無料の範囲を守りたい
+- <Term>Vercel</Term>などで、サーバーが何台にも分かれる（メモリで回数を数えても効かない）
+
+## 回数は DB の表と RPC で数える
+
+メモリで数えると、サーバーの台数が増えたときに台ごとに別々の数になります。そこで回数は DB で数えます。
+
+### 表は利用者に読ませも書かせもしない
+
+~~~sql
+create table public.analysis_usage (
+  user_id    uuid not null,
+  kind       text not null,
+  created_at timestamptz not null default now()
+);
+alter table public.analysis_usage enable row level security;
+revoke all on public.analysis_usage from anon, authenticated;
+~~~
+
+<Term>RLS</Term>を有効にし、権限も取り上げるので、利用者はこの表を読めも書けもしません。
+
+### RPC で「数えて、通すか決める」を1回でする
+
+~~~sql
+create or replace function public.consume_analysis_quota(p_kind text)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  c_per_min  constant int := 3;
+  c_per_hour constant int := 30;
+  c_per_day  constant int := 100;
+  c_all_day  constant int := 1000;
+  v_uid uuid := auth.uid();
+  v_min int; v_hour int; v_day int; v_all int;
+begin
+  if v_uid is null then
+    return jsonb_build_object('allowed', false, 'reason', 'not_signed_in');
+  end if;
+
+  -- 同じ人の同時の呼び出しを順番にする
+  perform pg_advisory_xact_lock(hashtextextended('quota:' || v_uid::text, 0));
+
+  -- その人の古い記録を消す（cron 不要）
+  delete from public.analysis_usage
+   where user_id = v_uid and created_at < now() - interval '1 day';
+
+  select count(*) filter (where created_at > now() - interval '1 minute'),
+         count(*) filter (where created_at > now() - interval '1 hour'),
+         count(*)
+    into v_min, v_hour, v_day
+    from public.analysis_usage
+   where user_id = v_uid and kind = p_kind;
+
+  select count(*) into v_all
+    from public.analysis_usage
+   where kind = p_kind and created_at > now() - interval '1 day';
+
+  if v_min >= c_per_min then
+    return jsonb_build_object('allowed', false, 'reason', 'per_minute', 'retryAfterS', 60);
+  end if;
+  -- 1時間・1日・全体も同じように見る
+  ...
+
+  insert into public.analysis_usage (user_id, kind) values (v_uid, p_kind);
+  return jsonb_build_object('allowed', true, 'remainingToday', c_per_day - v_day - 1);
+end;
+$$;
+
+revoke all on function public.consume_analysis_quota(text) from public, anon;
+grant execute on function public.consume_analysis_quota(text) to authenticated;
+~~~
+
+ポイントは次のとおりです。
+
+- 利用者は `auth.uid()` で決めます。引数では受け取りません。
+- 制限の値は関数の中に定数で持ちます。引数にすると、利用者が自分で制限を緩められます。
+- `pg_advisory_xact_lock` で、同じ人が同時に何回も押しても順番に数えます。
+- 1分・1時間・1日の数は、`count(*) filter (where ...)` で1回の問い合わせで数えます。
+- 超えていたら数えずに `allowed: false` と、待つ秒数を返します。通るときだけ insert します。
+- 利用者がこの RPC を直接呼んでも、自分の回数が減るだけで害はありません。
+
+## Route Handler の順番
+
+`app/api/analyze/route.ts` では、安い確かめから順に行います。
+
+| 順 | 確かめること | 断るときの番号 |
+|---|---|---|
+| 1 | 本文の大きさ（Content-Length と実際の長さ） | 413 |
+| 2 | JSON の形、明らかに重い入力（点の数など） | 422 |
+| 3 | `getUser()` でログイン | 401 |
+| 4 | RPC で回数 | 429 |
+| 5 | 上流を `fetch` | 上流の結果による |
+
+入力の間違いで断った物は、回数に数えません。回数は上流に送る直前に数えます。
+
+~~~ts
+export const maxDuration = 90;
+
+const UPSTREAM_TIMEOUT_MS = 60_000;
+
+export async function POST(req: Request) {
+  // 1〜3 は省略
+  const { data: quota } = await supabase.rpc("consume_analysis_quota", { p_kind: "analyze" });
+  if (!quota?.allowed) {
+    return Response.json(
+      { detail: "回数の上限に達しました。しばらく待ってから試してください。", ...quota },
+      { status: 429, headers: { "Retry-After": String(quota?.retryAfterS ?? 60) } },
+    );
+  }
+
+  const key = process.env.ANALYSIS_API_KEY;
+  if (!key && process.env.NODE_ENV === "production") {
+    return Response.json({ detail: "サーバーの設定が足りません。" }, { status: 503 });
+  }
+
+  const res = await fetch(process.env.ANALYSIS_API_URL!, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
+    body: JSON.stringify(input),
+    signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS + 10_000),
+  });
+
+  if (res.status === 401 || res.status === 403) {
+    console.error("upstream auth error", res.status);
+    return Response.json({ detail: "解析サーバーとの接続に失敗しました。" }, { status: 502 });
+  }
+  return new Response(res.body, { status: res.status, headers: { "Content-Type": "application/json" } });
+}
+~~~
+
+- 鍵は `NEXT_PUBLIC_` を付けない<Term>環境変数</Term>に置き、`Authorization: Bearer` で送ります。
+- 本番で鍵が無ければ 503 で止めます。設定漏れのまま、鍵なしの上流が誰でも使える状態になるのを防ぎます。
+- 上流の 401・403 は「使う人ではなく設定の間違い」なので、中身を出さず 502 にして、サーバーのログに残します。
+- ほかの番号（200・422・503・504）は、番号と本文をそのまま返し、画面で出し分けます。
+- 失敗はどれも `detail` に日本語の文を入れた形にそろえます。
+- `export const maxDuration = 90` で、関数の打ち切りを延ばします。Next.js 16 の `cacheComponents` を有効にしていても、route の `maxDuration` は使えます。
+
+## 確かめ方
+
+### 回数の RPC は PGlite で
+
+<Term>PGlite</Term>で、superuser として過去の時刻の行を `generate_series` で足し、「時間を進める」代わりにします。
+
+- 1分・1時間・1日・全体の上限が効くか
+- 断った分を数えないか
+- anon が RPC を呼べないか
+- 利用者が表を読めないか
+
+### route は鍵なしで起動して断る道を見る
+
+Supabase の鍵なしで `next start` し、断る道（503・413・422・405）を確かめます。上流には、route が組み立てる本文を直接送り、鍵なし・違う鍵・正しい鍵で返り方を確かめます。
+
+## つまずきどころ
+
+- 上流の Python サーバー（FastAPI と uvicorn）で `ModuleNotFoundError` が出ることがあります。src レイアウトで、editable で入れていない venv では `--app-dir src` が要ります。
+- Windows の Python で `open(p, 'w')` すると改行が CRLF になります。テスト用のファイルを書くときは `newline=''` を付けます。
+
+## 関連記事
+
+- [素のHTMLとVercelのAPI関数で、GASのスプレッドシートDBを中継する](/articles/nextjs/vercel-api-functions-gas-relay)
+- [Cloudflare Workersでログイン不要のAI相談APIを公開するときの守り方](/articles/summary/cloudflare-workers-anonymous-ai-api)
+- [Supabase RLSで段階のある公開範囲と上書きしない版を守る](/articles/nextjs/supabase-rls-visibility-levels-append-only-revisions)

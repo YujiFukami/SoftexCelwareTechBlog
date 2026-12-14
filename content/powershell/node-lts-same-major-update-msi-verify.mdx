@@ -1,0 +1,81 @@
+---
+title: "Node.jsのLTSを同じ系列のまま安全に上げる（Windows・MSI）"
+category: "powershell"
+slug: "node-lts-same-major-update-msi-verify"
+tags: ["Node.js", "LTS", "winget", "MSI", "Windows", "セキュリティ更新"]
+description: "wingetでは同じ系列のまま最新のセキュリティ修正版へ上げられないときに、公式のMSIを取得して入れる手順です。ハッシュと署名の両方を確かめてから入れる方法と、上げた後の確認点をまとめます。"
+date: "2026-12-15"
+---
+
+<Term>Node.js</Term>のセキュリティ修正版が出たので入れようとしたら、wingetでは思った版に上げられませんでした。今使っている24系のまま、修正版の24.24.0にしたいだけなのに、うまくいかない状態です。
+
+この記事では、公式サイトのMSIを取得し、ハッシュと署名を確かめてから入れる手順をまとめます。
+
+## wingetで上げられない理由
+
+| winget のパッケージ | 困ったこと |
+| --- | --- |
+| `OpenJS.NodeJS.LTS` | 新しい系列（26系）を指していて、24系のままにできない |
+| `OpenJS.NodeJS.24` | 版の反映が遅れる。24.24.0が出た日に24.22.3のままだった |
+
+系列を変えずに、出たばかりの修正版を入れたい場合は、公式のMSIを直接使うのが確実です。
+
+## 1. MSIとハッシュの一覧を取得する
+
+作業用の空のフォルダで、MSIと`SHASUMS256.txt`を取得します。Git Bashで実行する例です。
+
+~~~bash
+V=24.24.0
+curl -sfLO https://nodejs.org/dist/v$V/node-v$V-x64.msi
+curl -sfLO https://nodejs.org/dist/v$V/SHASUMS256.txt
+~~~
+
+## 2. ハッシュを比べる
+
+一覧に載っている値と、取得したファイルの値を並べて出します。2行が同じ値なら、取得したファイルは壊れておらず、すり替わってもいません。
+
+~~~bash
+grep " node-v$V-x64.msi$" SHASUMS256.txt
+sha256sum node-v$V-x64.msi
+~~~
+
+## 3. 署名を確かめてから入れる
+
+<Term>PowerShell</Term>で署名を確かめ、正しいときだけインストーラーを起動します。管理者の確認画面が出ます。
+
+~~~powershell
+$m = "$env:USERPROFILE\Downloads\node-v24.24.0-x64.msi"
+$s = Get-AuthenticodeSignature $m
+$s.Status                        # Valid であること
+$s.SignerCertificate.Subject     # CN=OpenJS Foundation を含むこと
+if ($s.Status -eq 'Valid') {
+  Start-Process msiexec.exe -ArgumentList "/i `"$m`" /passive /norestart" -Verb RunAs -Wait
+}
+& "C:\Program Files\nodejs\node.exe" -v
+~~~
+
+最後の`node -v`で、新しい版になったことを確かめます。
+
+## ハッシュと署名の両方を見る理由
+
+| 確かめるもの | 分かること |
+| --- | --- |
+| ハッシュ | 取得したファイルが、公開されている物と同じであること |
+| 署名 | そのファイルを出したのがOpenJS Foundationであること |
+
+ハッシュの一覧も同じサイトから取るので、ハッシュだけでは発行元までは確かめられません。署名もあわせて見ておくと安心です。
+
+## 上げた後に確かめること
+
+同じ系列（24から24）の更新なら、使い方は変わりません。`node_modules`を入れ直す必要もありません。<Term>npm</Term>のビルドだけは確かめておきます。主な作業場所で`npm run build`が通ることだけ確かめます。
+
+## つまずきどころ
+
+- 系列を変える（24から26）のは別の作業です。使っている部品が新しい系列に対応しているかを、先に確かめます。ネイティブ部品は特に注意が要ります。
+- 新しい系列を入れたつもりがなくても、`OpenJS.NodeJS.LTS`で更新すると系列が変わることがあります。wingetで一括更新する前に、どのパッケージで入れたかを確認します。
+
+## 関連記事
+
+- [PC移行後にbetter-sqlite3が入らないときは、アプリが使うNodeの版を指定する](/articles/powershell/better-sqlite3-node-version-pc-migration)
+- [OneDrive配下のNodeビルド遅延を避け、C:\devで開発するワークフロー](/articles/powershell/onedrive-node-build-slow-c-dev-workflow)
+- [Node製ローカルアプリをWindowsでオフライン配布する起動設計](/articles/powershell/windows-node-offline-launcher-distribution)

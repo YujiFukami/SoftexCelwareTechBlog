@@ -1,0 +1,172 @@
+---
+title: "PyInstaller配布の部品をハッシュで固定し、文字入力をSendInputに替える"
+category: "python-windows"
+slug: "pyinstaller-hash-pinned-build-sendinput-text"
+tags: ["PyInstaller", "GitHub Actions", "pip-tools", "SendInput", "ctypes", "サプライチェーン"]
+description: "GitHub ActionsでEXEを作るときに、pipの部品をハッシュつきで固め、actionsをコミットSHAで固定する手順をまとめます。更新が止まったkeyboard部品を外し、SendInputで日本語や絵文字を入力する方法も紹介します。"
+date: "2026-12-15"
+---
+
+GitHub ActionsでWindows用のEXEを作っていると、作るたびに入る部品が変わりうる点が気になります。乗っ取られた版が混ざると、配布物にそのまま入ってしまいます。
+
+この記事では、<Term>PyInstaller</Term>で配布するツールについて、部品をハッシュつきで固定する方法、actionsをコミットのSHAで固定する方法、部品の弱点をOSVで調べる方法をまとめます。あわせて、更新が止まった文字入力の部品を外し、Windows標準の<Term>SendInput</Term>で置き換えた例も紹介します。
+
+## 何が困るのか
+
+| 気になる点 | 起きうること |
+| --- | --- |
+| `pip install -r requirements.txt` | 作るたびに違う版の部品が入りうる |
+| actionsを`@v4`のようなタグで呼ぶ | タグを付け替えられると別物が動く |
+| 文字の自動入力に`keyboard`部品を使う | 2020年から更新が止まっている |
+
+どれも<Term>サプライチェーン攻撃</Term>の入り口になりえます。配布物を受け取る人の環境で動くものなので、作る側で固めておきます。
+
+## 部品をハッシュつきで固める（pip-tools）
+
+ビルド用の部品一覧を`.in`ファイルに書き、pip-toolsでハッシュつきの一覧を作ります。
+
+~~~text
+# requirements-build.in
+-r requirements.txt
+pyinstaller==6.22.3
+~~~
+
+~~~bash
+pip install pip-tools
+pip-compile --generate-hashes --allow-unsafe -o requirements-build.txt requirements-build.in
+~~~
+
+<Term>GitHub Actions</Term>側では、ハッシュの確認を必須にして入れます。
+
+~~~yaml
+- run: python -m pip install --require-hashes --no-deps -r requirements-build.txt
+~~~
+
+- `--allow-unsafe`を付けないと、setuptoolsなどが一覧から抜けます。その結果、`--require-hashes`で落ちます。
+- `--no-deps`を付けると、一覧に無い部品が勝手に入るのを止められます。
+
+## actionsをコミットのSHAで固める
+
+タグではなく、40桁のコミットSHAで呼びます。どの版か分かるように、コメントでタグ名を残します。
+
+~~~yaml
+permissions:
+  contents: read          # ジョブの外は読むだけ
+jobs:
+  build:
+    permissions:
+      contents: write     # Releaseを作るジョブだけ書ける
+    steps:
+      - uses: actions/checkout@<40桁のSHA>   # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@<40桁のSHA>   # v7.1.0
+        with:
+          python-version: "3.12.10"          # 細かい版まで固定
+~~~
+
+SHAは次のコマンドで引けます。注釈つきタグの場合は、返ってきたobjectをもう1回たどります。
+
+~~~bash
+gh api repos/<owner>/<repo>/git/ref/tags/<tag>
+~~~
+
+- 書き込み権限は、Releaseを作るジョブだけに付けます。
+- 出て数日以内の版は避けます。乗っ取りの多くは数日のうちに見つかるためです。
+- ZIPのSHA256を`.sha256`ファイルと<Term>GitHub Releases</Term>の本文に載せると、受け取った人が確かめられます。
+
+## 部品の弱点をOSVで調べる
+
+OSVのAPIに、部品名と版を送ります。
+
+~~~bash
+curl -s -X POST https://api.osv.dev/v1/query \
+  -d '{"package":{"name":"pillow","ecosystem":"PyPI"},"version":"13.0.0"}'
+~~~
+
+`{}`が返れば、登録されている弱点は0件です。
+
+版の一覧と公開日は、次のどちらかで取ります。
+
+- `https://pypi.org/simple/<名前>/`（`Accept: application/vnd.pypi.simple.v1+json`を付ける）
+- `https://pypi.org/pypi/<名前>/<版>/json`
+
+`https://pypi.org/pypi/<名前>/json`（全版まとめ）は、部品によってはとても大きく、処理が止まったように見えます。版を指定する形を使います。
+
+## 文字の自動入力はSendInputで足りる
+
+文字の自動入力は、Windows標準のSendInputに`KEYEVENTF_UNICODE`を付けて送れば足ります。ctypesだけで書けるので、追加の部品は要りません。
+
+~~~python
+import ctypes, time
+from ctypes import wintypes
+
+INPUT_KEYBOARD = 1
+KEYEVENTF_KEYUP = 0x0002
+KEYEVENTF_UNICODE = 0x0004
+VK_RETURN, VK_TAB = 0x0D, 0x09
+ULONG_PTR = ctypes.c_size_t
+
+class KEYBDINPUT(ctypes.Structure):
+    _fields_ = [("wVk", wintypes.WORD), ("wScan", wintypes.WORD),
+                ("dwFlags", wintypes.DWORD), ("time", wintypes.DWORD),
+                ("dwExtraInfo", ULONG_PTR)]
+
+class MOUSEINPUT(ctypes.Structure):   # unionの大きさ合わせに必要
+    _fields_ = [("dx", wintypes.LONG), ("dy", wintypes.LONG),
+                ("mouseData", wintypes.DWORD), ("dwFlags", wintypes.DWORD),
+                ("time", wintypes.DWORD), ("dwExtraInfo", ULONG_PTR)]
+
+class _U(ctypes.Union):
+    _fields_ = [("ki", KEYBDINPUT), ("mi", MOUSEINPUT)]
+
+class INPUT(ctypes.Structure):
+    _fields_ = [("type", wintypes.DWORD), ("u", _U)]
+
+_send = ctypes.windll.user32.SendInput
+_send.argtypes = (wintypes.UINT, ctypes.POINTER(INPUT), ctypes.c_int)
+_send.restype = wintypes.UINT
+
+def _key(vk=0, scan=0, flags=0):
+    i = INPUT(type=INPUT_KEYBOARD)
+    i.u.ki = KEYBDINPUT(vk, scan, flags, 0, 0)
+    return i
+
+def _push(items):
+    arr = (INPUT * len(items))(*items)
+    if _send(len(items), arr, ctypes.sizeof(INPUT)) != len(items):
+        raise OSError(ctypes.get_last_error() or "SendInput failed")
+
+def send_text(text, delay=0.01):
+    for ch in text:
+        if ch == "\r":
+            continue
+        if ch in ("\n", "\t"):
+            vk = VK_RETURN if ch == "\n" else VK_TAB
+            _push([_key(vk=vk), _key(vk=vk, flags=KEYEVENTF_KEYUP)])
+        else:
+            data = ch.encode("utf-16-le")
+            for k in range(0, len(data), 2):          # 絵文字は2単位
+                cu = int.from_bytes(data[k:k+2], "little")
+                _push([_key(scan=cu, flags=KEYEVENTF_UNICODE),
+                       _key(scan=cu, flags=KEYEVENTF_UNICODE | KEYEVENTF_KEYUP)])
+        if delay:
+            time.sleep(delay)
+~~~
+
+- 日本語や絵文字も、<Term>IME</Term>を通さずにそのまま入ります。tkinterの入力欄で、`'あいう ABC\n2行目😀'`が入ることを確かめました。
+- 絵文字はUTF-16で2単位になるため、1単位ずつ送ります。
+- 部品を1つ減らせたので、EXEも28MBから19MBに小さくなりました。
+
+## つまずきどころ
+
+- `MOUSEINPUT`を定義しないと、unionの大きさが足りません。`ctypes.sizeof(INPUT)`が実際の大きさと合わず、SendInputが失敗します。
+- 改行を`KEYEVENTF_UNICODE`で送ると、アプリによっては無視されます。改行とタブは`VK_RETURN`、`VK_TAB`のキーとして送ります。
+- ホットキーの直後に送るときは、0.3秒ほど待ちます。押した修飾キーが離れる前に送ると、Ctrlなどと組み合わさってしまいます。
+- 設定ファイルの読み込みで、コマンド実行やファイルを開く動作が含まれていたら、一覧を出して確認します。既定は「いいえ」にします。他人から受け取った設定ファイル経由で、意図しない実行が起きるのを防ぐためです。
+
+## 関連記事
+
+- [PyInstallerで本体EXEとランチャーEXEを同時ビルドする構成](/articles/python-windows/pyinstaller-dual-exe-build)
+- [GitHub Pages + ReleasesでWindows EXE配布ページを作る](/articles/python-windows/github-pages-releases-exe-distribution)
+- [GitHub ActionsとDependabotで依存更新と権限の退行を継続チェックする](/articles/codex/github-actions-dependabot-regression-checks)

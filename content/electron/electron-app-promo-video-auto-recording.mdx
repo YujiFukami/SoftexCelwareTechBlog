@@ -5,6 +5,7 @@ slug: "electron-app-promo-video-auto-recording"
 tags: ["Electron", "Playwright", "FFmpeg", "画面録画", "CDP", "動画"]
 description: "Electronアプリの操作画面を、PlaywrightとCDPのスクリーンキャストで1920×1080（縦は1080×1920）の動画にする方法です。カーソルの表示、狙った場所のクリック、FFmpegでのmp4化、時刻のずれの注意点まで分かります。"
 date: "2026-12-08"
+updated: "2026-12-15"
 ---
 
 アプリの紹介動画やポートフォリオに、実際の操作画面の録画を入れたいことがあります。手で画面録画すると、操作のもたつき、通知の写り込み、解像度のばらつきが出がちです。
@@ -103,6 +104,55 @@ ffmpeg -sseof -0.2 -i out.mp4 -frames:v 1 last.png    # 最後の所
 - Webアプリの `page.screenshot()` は deviceScaleFactor が効くので、静止画はそのまま撮れる（Electron と違う所）
 - カーソルの部品は `evaluateOnNewDocument`（Playwright なら `addInitScript`）で入れる
 - 画質より手軽さを取るなら `recordVideo` でも十分。`ffmpeg-win64.exe` が無いと言われたら `npx playwright install ffmpeg` で入る
+
+## 操作の見せ方と仕上げのコツ
+
+### スライダーと選択欄を「人が動かしたように」写す
+
+- **スライダー**は、つまみの位置を `min`・`max`・`value` と幅から計算し、`mouse.down` → `mouse.move`（steps を付ける）→ `mouse.up` で動かします。値を直接書き換えるより、操作している様子が伝わります。
+- **選択欄（select）**は、カーソルで欄を押す動きを見せてから `page.selectOption()`（Puppeteer は `page.select()`）で選び、`Escape` を押します。開いた一覧は録画に写りませんが、押した印と値の変化で伝わります。
+
+### 全画面の表示の中でもカーソルを出す
+
+全画面の再生など、z-index の高い層が開くと、自前のカーソルがその下に隠れます。`MutationObserver` で層が開いたのを見つけ、カーソルの要素をその層の中へ移します。操作バーが隠れている間はカーソルも消すと自然です。
+
+~~~css
+.auto-show:not(.is-bar-visible) #rec-cursor { opacity: 0; }
+~~~
+
+### 縦長版は「見せる用」のCSSで画面を整える
+
+縦長（1080×1920）では、ツールバーや横の欄が場所を取ります。録画のときだけ `html` に印のクラスを付け、それらを隠すCSSを当てます。スマホの幅で撮るなら、`432×768`・`deviceScaleFactor: 2.5` でも1080×1920になります。
+
+### recordVideo で手早く撮るときの手順
+
+- `browser.newContext({ viewport: { width: 1920, height: 1080 }, recordVideo: { dir, size: { width: 1920, height: 1080 } } })` で撮る
+- 場面ごとに context を作り直し、`ctx.close()` のあと `page.video().path()` のファイルを場面名に変えて移す
+- できた webm は、編集で扱いやすい mp4 に直して渡す
+
+~~~bash
+ffmpeg -i scene.webm -c:v libx264 -pix_fmt yuv420p -crf 20 -r 30 scene.mp4
+~~~
+
+### 本物の名前が入った試作は「動画用の写し」で撮る
+
+試作のHTMLに実際の人名などが入っているときは、元のファイルは直さずに動画用の写しを作ります。
+
+- 名前を「担当A〜E」のような仮の名前に置き換える
+- 確認事項のメモなど、見せたくない表示をCSSで隠す
+- `localStorage` のキーを変え、元の試作の保存内容とぶつからないようにする
+
+### 終わりの画面とQRコード
+
+横長と縦長の終わりの画面は、1枚のHTMLを `@media (orientation: portrait)` で分けて作れます。撮るときは `setDeviceMetricsOverride` で 1920×1080／1080×1920 を指定します（`--window-size` だけだと、窓の枠の分だけ小さくなります）。
+
+QRコードを載せるなら、作った画像を読み取りライブラリ（例 OpenCV の `QRCodeDetector`）で読み戻し、URLが正しいかを確かめておきます。
+
+### 編集する人への渡し方
+
+- 指示書は「時間帯 × 担当 × いまの作業 × 開く画面 × 録画のファイル名」の1枚の表を骨組みにすると、使い方の説明として筋が通ります
+- 絵コンテは、場面ごとに1ページ、小さく縮めた mp4 をループさせ、下に場面の長さどおりのタイムラインを付けたWebページにすると、編集する人と同じ物を見て話せます
+- 早回ししてよい場面と、その倍率の目安も書いておきます
 
 ## つまずきどころ
 
