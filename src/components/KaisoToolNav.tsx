@@ -28,6 +28,7 @@ const toolPages = [
   { href: "/tools/kaiso/features/formula-flow", label: "数式の流れ" },
   { href: "/tools/kaiso/features/sheet-map", label: "シートの地図" },
   { href: "/tools/kaiso/features/tools", label: "便利な道具" },
+  { href: "/tools/kaiso/features/cell-slide", label: "範囲ずらし" },
   { href: "/tools/kaiso/features/cell-color", label: "セルの色" },
   { href: "/tools/kaiso/features/bookmark", label: "ブックマーク" },
   { href: "/tools/kaiso/features/feedback", label: "ご意見・ご要望" },

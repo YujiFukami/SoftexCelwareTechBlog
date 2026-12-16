@@ -140,6 +140,9 @@ export default function KaisoTopPage() {
           <Link href="/tools/kaiso/features/tools" className="rounded bg-white p-4 text-sm font-medium text-blue-700 ring-1 ring-blue-100 hover:bg-blue-50">
             便利な道具（列の番号・イベント・範囲の画像）
           </Link>
+          <Link href="/tools/kaiso/features/cell-slide" className="rounded bg-white p-4 text-sm font-medium text-blue-700 ring-1 ring-blue-100 hover:bg-blue-50">
+            範囲ずらし（選んだ範囲を上下左右へ）
+          </Link>
           <Link href="/tools/kaiso/features/cell-color" className="rounded bg-white p-4 text-sm font-medium text-blue-700 ring-1 ring-blue-100 hover:bg-blue-50">
             セルの色
           </Link>
