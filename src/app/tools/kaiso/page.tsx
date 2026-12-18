@@ -128,6 +128,9 @@ export default function KaisoTopPage() {
           <Link href="/tools/kaiso/features/command-launcher" className="rounded bg-white p-4 text-sm font-medium text-blue-700 ring-1 ring-blue-100 hover:bg-blue-50">
             コマンド呼び出し
           </Link>
+          <Link href="/tools/kaiso/features/window-tools" className="rounded bg-white p-4 text-sm font-medium text-blue-700 ring-1 ring-blue-100 hover:bg-blue-50">
+            ウィンドウの道具（新しいウィンドウ・並べて表示・画面へ送る）
+          </Link>
           <Link href="/tools/kaiso/features/name-list" className="rounded bg-white p-4 text-sm font-medium text-blue-700 ring-1 ring-blue-100 hover:bg-blue-50">
             名前定義の一覧
           </Link>

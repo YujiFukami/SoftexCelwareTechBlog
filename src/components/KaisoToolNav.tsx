@@ -24,6 +24,7 @@ const pages = [
 const toolPages = [
   { href: "/tools/kaiso/features/ribbon-editor", label: "リボンエディター" },
   { href: "/tools/kaiso/features/command-launcher", label: "コマンド呼び出し" },
+  { href: "/tools/kaiso/features/window-tools", label: "ウィンドウの道具" },
   { href: "/tools/kaiso/features/name-list", label: "名前定義の一覧" },
   { href: "/tools/kaiso/features/formula-flow", label: "数式の流れ" },
   { href: "/tools/kaiso/features/sheet-map", label: "シートの地図" },
