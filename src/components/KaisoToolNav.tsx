@@ -17,7 +17,7 @@ const pages = [
   { href: "/tools/kaiso/customize", label: "設定" },
   { href: "/tools/kaiso/vba-api", label: "VBA連携" },
   { href: "/tools/kaiso/troubleshoot", label: "FAQ" },
-  { href: "/tools/kaiso/releases/v3-1-0-62", label: "更新情報" },
+  { href: "/tools/kaiso/releases/v3-1-0-63", label: "更新情報" },
 ];
 
 // リボンの「階層化」タブの道具 (v3.1.0.58〜。v3.1.0.59 で目的別のグループに並べ替え)
