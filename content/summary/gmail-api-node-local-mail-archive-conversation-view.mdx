@@ -1,0 +1,200 @@
+---
+title: "Gmail APIで取引先のメールをPCのフォルダに保存し、会話の形で読む"
+category: "summary"
+slug: "gmail-api-node-local-mail-archive-conversation-view"
+tags: ["Gmail API", "Node.js", "OAuth", "PKCE", "文字コード", "セキュリティ"]
+description: "特定の相手とのメールを、Node.jsとGmail APIでPCの案件フォルダに.mdと添付で保存し、ローカルの画面で会話の形に並べる方法です。外部ライブラリなしのOAuth、文字化けしない本文の読み方、ローカル画面の守り方が分かります。"
+date: "2026-12-18"
+---
+
+取引先とGmailで直接やり取りしていると、過去のメールを探すたびにGmailを検索することになります。スクリーンショットを撮って連絡履歴に書き写す、といった手間も生まれがちです。
+
+この記事では、相手のアドレスに当たるメールを、PCの中の案件フォルダに`.md`と添付ファイルで保存し、見るときはローカルの画面で会話の形に並べる仕組みを紹介します。<Term>Node.js</Term>から<Term>Gmail API</Term>を呼び、外部のライブラリは使いません。
+
+## 全体の流れ
+
+~~~text
+login   ブラウザで許可 → refresh_token だけを保存
+fetch   相手のアドレスで検索 → From/To/Cc で確かめ直す
+        → 本文を .md、添付をそのまま、案件フォルダの「メール履歴」へ
+view    127.0.0.1 だけで待つ画面で、会話の形に並べて表示
+reparse 保存済みのメールの本文だけを読み直す（読み方を直したとき）
+~~~
+
+GASでもGmailは読めますが、保存先はGoogleドライブになります。PCの中のフォルダへ直接書きたかったので、Node.jsで作りました。
+
+## 外部ライブラリなしでOAuthを通す
+
+Google Cloudで「デスクトップ アプリ」のクライアントを作り、<Term>OAuth</Term>の認可コードフローを自前で書きます。
+
+| 項目 | やり方 |
+| --- | --- |
+| 戻り先 | `http.createServer` を `127.0.0.1:0` で立て、空いた番号を redirect_uri にする（ループバック） |
+| なりすまし対策 | PKCE（S256）と state を付ける |
+| 長く使う鍵 | `access_type=offline` と `prompt=consent` で refresh_token を受け取る |
+| 保存するもの | refresh_token だけ。置き場は `%APPDATA%` の下など、同期フォルダの外 |
+| 権限 | `gmail.readonly` だけ |
+
+~~~js
+const http = require('http');
+const crypto = require('crypto');
+
+const b64url = (buf) => buf.toString('base64url');
+const verifier = b64url(crypto.randomBytes(32));
+const challenge = b64url(crypto.createHash('sha256').update(verifier).digest());
+const state = b64url(crypto.randomBytes(16));
+
+const server = http.createServer();
+server.listen(0, '127.0.0.1', () => {
+  const redirectUri = `http://127.0.0.1:${server.address().port}`;
+  const url = new URL('https://accounts.google.com/o/oauth2/v2/auth');
+  url.search = new URLSearchParams({
+    client_id: CLIENT_ID,
+    redirect_uri: redirectUri,
+    response_type: 'code',
+    scope: 'https://www.googleapis.com/auth/gmail.readonly',
+    code_challenge: challenge,
+    code_challenge_method: 'S256',
+    state,
+    access_type: 'offline',
+    prompt: 'consent',
+  });
+  // url をブラウザで開き、戻ってきた code と state を確かめてトークンに替える
+});
+~~~
+
+公開状態が「テスト中」のアプリは、許可が7日で切れます。トークンの取得で `invalid_grant` が返ったら、「login をやり直してください」と出すようにしておくと迷いません。
+
+## 検索してから、アドレスで確かめ直す
+
+検索の式は、中かっこで囲むと OR の意味になります。ドメインだけの指定もできます。
+
+~~~text
+{from:taro@example.com to:taro@example.com cc:taro@example.com from:@example.co.jp to:@example.co.jp} -in:drafts
+~~~
+
+ただし、Gmailの検索は本文や表示名にも当たります。取ってきたメールの From・To・Cc のアドレスで、もう一度確かめます。
+
+- 合わなかったメールのIDも覚えておき、次からは読まない（覚えないと毎回読み直す）
+- 案件フォルダの `.index.json` に取得済みのIDを持ち、何度動かしても新しいものだけを取る
+
+## 本文は charset を信じず、中身で文字コードを決める
+
+`format=full` で取ったパーツの `body.data` は、元の文字コードのままのバイト列です。`new TextDecoder(charset)` で読みます。Node.js 24 なら ISO-2022-JP や <Term>Shift_JIS</Term> も読めます。Subject などのヘッダーは、Gmail が読める文字にして返してくれます。
+
+ところが、`charset=iso-2022-jp` と書かれたまま、中身だけ UTF-8 になって返ってくることがありました。そのまま読むと文字化けします。そこで、文字コードは中身で決めます。
+
+~~~js
+function decodeBody(bytes, declared) {
+  const hasEsc = bytes.includes(0x1b);
+  const has8bit = bytes.some((b) => b >= 0x80);
+  // 1. ISO-2022-JP は 7bit なので UTF-8 としても通ってしまう。先に判定する
+  if (hasEsc && !has8bit) return new TextDecoder('iso-2022-jp').decode(bytes);
+  // 2. UTF-8 として正しければ UTF-8
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {}
+  // 3. 候補で読み、置き換え文字（U+FFFD）が一番少ないものを選ぶ
+  const candidates = [declared, 'shift_jis', 'euc-jp'].filter(Boolean);
+  let best = null;
+  for (const cs of candidates) {
+    try {
+      const text = new TextDecoder(cs).decode(bytes);
+      const bad = (text.match(/�/g) || []).length;
+      if (!best || bad < best.bad) best = { text, bad };
+    } catch {}
+  }
+  return best ? best.text : '';
+}
+~~~
+
+## Outlookのメールは HTML から本文を作る
+
+Outlookから届くメールの text/plain は、段落ごとに空行が入って縦に長くなります。X-Mailer に Outlook がある、または HTML に `MsoNormal` があるときは、HTML から本文を作ります。
+
+- HTML の中の改行と空白は、まとめて1つにする
+- 段落の終わりは1行、`<br>` は改行にする
+- 片側が日本語の折り返しは、空白にせず詰める（「お世話になって おります」を防ぐ）
+- 全角空白や `&nbsp;` だけの行は空行にし、続く空行は1つにまとめる
+
+箇条書きにも注意が要ります。`<ol><li>` の番号は HTML に書かれておらず、ブラウザが振っています。文字にするときは自分で「1. 」を振ります（`start`、`value`、入れ子にも対応）。`<ul>` には「・」を付けます。Outlook は `<li><p>…</p></li>` と書くので、箇条の中の空行は落とします。
+
+## ファイル名とGmailへのリンク
+
+| 項目 | 決め方 |
+| --- | --- |
+| ファイル名 | `YYYYMMDD_HHMM_件名.md`。日時は internalDate を Asia/Tokyo にしたもの |
+| 使えない文字 | Windowsのファイル名に使えない9つの記号と制御文字は `_` に替える |
+| 件名の頭 | `Re:` や `Fwd:` は取る |
+| 名前がぶつかったとき | `_2` を付ける |
+
+Windowsのファイル名に使えない記号は、`\ / : * ? " < >` と縦棒の9つです。
+
+`.md` には、Gmailで元のメールを開くリンクを2つ書いておきます。
+
+~~~text
+https://mail.google.com/mail/u/0/#all/<メッセージID>
+https://mail.google.com/mail/u/0/#search/rfc822msgid%3A<Message-ID>
+~~~
+
+## 会話の形で見せるときの引用と署名のたたみ方
+
+返信には前のメールの引用が付くので、そのまま並べると同じ文が何度も出てきます。2行目以降で、次のどれかに当たる行から下をたたみます。
+
+- `>` で始まる行
+- `On … wrote:`
+- `2026年12月11日(木) 14:38 山田 太郎 <taro@example.com>:` のような行
+- `-----Original Message-----`
+- `From:` または `差出人:`
+
+署名は、`--` や `━━━━` などの区切りの行のうち、本文の終わりから18行以内で最初に見つかったものから下をたたみます。
+
+## ローカルの画面を守る
+
+ローカルの画面でも、ブラウザで開いている別のページから狙われることがあります。次の4つを入れました。
+
+- サーバーは `127.0.0.1` だけで待つ
+- Host ヘッダーが `127.0.0.1` か `localhost` でない頼みは断る（<Term>DNS</Term> rebinding よけ）
+- Origin が違う POST は断る（ほかのページから「ファイルを開く」を押させない）
+- 開けるのは、その案件の「メール履歴」フォルダの下だけ
+
+~~~js
+const path = require('path');
+
+function isInside(baseDir, target) {
+  const base = path.resolve(baseDir) + path.sep;
+  const resolved = path.resolve(baseDir, target);
+  return resolved.startsWith(base);
+}
+~~~
+
+## 試し方
+
+本物のGmailにつなぐ前に、偽のGmailで通しで確かめました。Gmail API の場所と鍵の置き場を<Term>環境変数</Term>で差し替えられるようにしておき、Python の `http.server` で token・profile・messages・attachments に答える偽のサーバーを立てます。
+
+確かめたのは次の7つです。
+
+1. ISO-2022-JP のメール
+2. HTML だけのメール
+3. 添付ファイル
+4. ファイル名に使えない文字を含む件名
+5. ドメインで指定したアドレス
+6. 関係ないメールを飛ばすこと
+7. 2回目は取り直さないこと
+
+## つまずきどころ
+
+| 症状 | 原因と対処 |
+| --- | --- |
+| ファイルを開くつもりがフォルダが開く、またはその逆 | `explorer.exe ファイル` は既定のアプリで開く。`explorer.exe /select,ファイル` はフォルダを開いてそのファイルを選ぶ |
+| 画面の HTML を直しても変わらない | 起動時に読み込んでいた。頼みが来るたびに読むようにする |
+| 日本語が化ける | 宣言された charset と中身が違う。中身で判定する |
+| 箇条書きの番号が消える | `<ol>` の番号はブラウザが振っている。自分で振る |
+
+読み方を直したときのために、保存済みの分を作り直すコマンド（`reparse`。本文だけを読み直し、添付は取り直さない）を用意しておくと便利です。また、本文を出さずにタグの数（`<ol>`、`<li>`、`mso-list:Ignore` など）や作りだけを出すコマンド（`inspect`）があると、メールの中身を読まずに原因を探せます。お客様のメールを扱う道具では特に役立ちます。
+
+## 関連記事
+
+- [GASでGmailを読み取り専用で読み、通知メールからリンクを取る](/articles/gas/gas-gmail-readonly-notification-link)
+- [GASでShift-JIS CSVを入出力する方法: Drive保存・複数ファイル取込・桁落ち回避](/articles/gas/gas-shift-jis-csv-import-file-reader)
+- [ps1の文字化けとbatの改行コードの対策（PowerShell 5.1）](/articles/powershell/bat-ps1-encoding-line-ending)

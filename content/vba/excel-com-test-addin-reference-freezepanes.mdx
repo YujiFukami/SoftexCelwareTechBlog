@@ -1,0 +1,97 @@
+---
+title: "COMテストで自作アドインの参照が切れる・FreezePanesが1004になるときの対処"
+category: "vba"
+slug: "excel-com-test-addin-reference-freezepanes"
+tags: ["Excel VBA", "COM", "PowerShell", "アドイン", "参照設定", "FreezePanes"]
+description: "PowerShellのCOMで別のExcelを立ててブックを開くと、自作アドイン（.xlam）への参照が切れてコンパイルエラーが出ることがあります。アドインのコピーを先に開いて回避する方法と、画面更新を止めたままの枠の固定が1004になる問題の対処をまとめます。"
+date: "2026-12-18"
+---
+
+<Term>PowerShell</Term>から<Term>COM</Term>で非表示の Excel を立て、VBA のブックを開いて自動テストしていたところ、2つの問題に当たりました。1つは、自作のアドイン（.xlam）を参照しているブックで「プロジェクトまたはライブラリが見つかりません」が出ること。もう1つは、枠の固定で実行時エラー 1004 が出ることです。この記事では、それぞれの原因と対処を紹介します。
+
+## 問題1：アドインを使っている最中だと参照が切れる
+
+ブックが<Term>VBE</Term>の参照設定で自作のアドインを参照しているとします。利用者が自分の Excel でそのアドインを読み込んでいる間に、COM で**別の** Excel を立ててブックを開くと、次のことが起きます。
+
+- アドインへの参照が「参照不可」になる
+- アドインの手続きを呼ぶ所で「コンパイルエラー：プロジェクトまたはライブラリが見つかりません」が出る
+- このエラーのダイアログは、非表示の Excel から**利用者の画面に出てしまう**
+
+元の .xlam を読み取り専用で開こうとしても失敗しました。壊れた参照を `References.Remove` で外そうとしても `0x800A03EC` になります。
+
+## 対処：アドインのコピーを、ブックより先に開く
+
+.xlam を作業用のフォルダに**コピー**し、COM の Excel では**ブックより先にそのコピーを開きます**。同じプロジェクト名のアドインがすでに開いているので、ブックの参照がそのコピーに付け替わり、コンパイルが通ります。
+
+~~~powershell
+# パスは例。作業用フォルダにアドインのコピーを置く
+$addinSrc  = 'D:\work\addin-src\MyAddin.xlam'
+$addinCopy = 'D:\work\test\addin\MyAddin.xlam'
+$bookPath  = 'D:\work\test\target.xlsm'
+
+New-Item -ItemType Directory -Force (Split-Path $addinCopy) | Out-Null
+Copy-Item $addinSrc $addinCopy -Force
+
+$xl = New-Object -ComObject Excel.Application
+$xl.Visible = $false
+$xl.DisplayAlerts = $false
+
+# 先にアドインのコピーを開く（リンクの更新なし・読み取り専用）
+$null = $xl.Workbooks.Open($addinCopy, 0, $true)
+
+# その後でブックを開く
+$wb = $xl.Workbooks.Open($bookPath)
+~~~
+
+### 注意：保存すると参照先がコピーの場所になる
+
+この状態でブックを保存すると、参照のパスは**コピーの場所**で記録されます。仕上げた後は、コピーを消すかフォルダ名を変えます。そうすると利用者の Excel では、開いているアドインに名前で付き直します。
+
+それでも「参照不可」が出た場合は、VBE の［ツール］→［参照設定］でアドインにチェックを付け直して保存するよう、利用者に案内します。
+
+## 問題2：画面更新を止めたままの FreezePanes が 1004 になる
+
+処理を速くするために `Application.ScreenUpdating = False` にしたまま、次を実行するとエラーになります。
+
+~~~vb
+ActiveWindow.FreezePanes = True
+'実行時エラー 1004「Window クラスの FreezePanes プロパティを設定できません」
+~~~
+
+## 対処：画面更新を戻してから、まとめて枠を固定する
+
+シートの設定は画面更新を止めて行い、**画面更新を戻した後で**、シートごとに枠の固定をまとめて行います。
+
+~~~vb
+Application.ScreenUpdating = False
+For Lng_No = 1 To Lng_シート数
+    Call S__シート設定(Lng_No)
+Next
+Application.ScreenUpdating = True
+
+'画面更新を戻してから枠を固定する
+For Lng_No = 1 To Lng_シート数
+    Call S__枠の固定(Get__シート(Lng_No))
+Next
+
+Private Sub S__枠の固定(ByRef Sheet_対象 As Worksheet)
+    Sheet_対象.Activate
+    ActiveWindow.FreezePanes = False
+    Sheet_対象.Range("A3").Select
+    ActiveWindow.FreezePanes = True
+End Sub
+~~~
+
+高速化用の共通の手続き（画面更新や再計算をまとめて止める・戻す手続き）を使っている場合は、「戻す」手続きを呼んだ後に枠の固定を行います。
+
+## つまずきどころ
+
+- **新しく足したシートのコード名**：新しく足したシートは、保存して開き直すまで `VBComponents` に出ません。コード名を変えるのは、開き直した後にします。
+- **利用者の画面にダイアログが出たら**：「終了」を押してもらいます。テスト側で止めるのは、自分が立てた Excel のプロセスだけにします。利用者の Excel まで止めないようにします。
+- **アドインのコピーの後始末**：テストが終わったらコピーを消し、保存したブックの参照がコピーの場所を指したままになっていないかを確かめます。
+
+## 関連記事
+
+- [PowerShellのCOMテストで非表示のExcelを残さない後片付け](/articles/powershell/excel-com-test-process-cleanup)
+- [アドイン（.xlam）のVBAをExcelを開かずに読む：olevbaでテキストに書き出す](/articles/vba/olevba-read-addin-vba-without-excel)
+- [VBE References から Project 種別の参照だけを抽出する](/articles/vsto/vbe-project-references)

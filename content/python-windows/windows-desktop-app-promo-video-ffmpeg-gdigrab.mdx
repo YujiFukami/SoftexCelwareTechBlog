@@ -1,0 +1,119 @@
+---
+title: "Windowsアプリの紹介動画をFFmpegのgdigrabで自動録画する"
+category: "python-windows"
+slug: "windows-desktop-app-promo-video-ffmpeg-gdigrab"
+tags: ["Python", "FFmpeg", "画面録画", "Win32 API", "匿名化", "動画"]
+description: "Windowsのデスクトップアプリの紹介動画の素材を、本物の画面で自動操作しながらFFmpegのgdigrabで録る方法です。タスクバーやほかの窓、個人のフォルダ名を写さないための背景の窓、前に出た窓の見張り、写ったコマの検出と差し替えまで分かります。"
+date: "2026-12-18"
+---
+
+Windowsのデスクトップアプリ（ランチャー型の常駐アプリ）の紹介動画を作るため、本物の画面で自動操作して素材を録りました。主モニターをそのまま撮ると、タスクバーや通知、ほかの作業の窓、個人のフォルダ名が写ってしまいます。
+
+この記事では、<Term>Python</Term>と<Term>FFmpeg</Term>のgdigrabで、写してはいけない物を写さずに録画する工夫をまとめます。ブラウザの中で動くアプリなら、「[Electronアプリの紹介動画の素材をPlaywrightで自動録画する](/articles/electron/electron-app-promo-video-auto-recording)」の方法の方が手軽です。
+
+## 困ったこと
+
+- 主モニター全体を撮ると、タスクバー・通知・ほかの作業の窓が写る。
+- エクスプローラーの左の一覧や、ファイルを選ぶ画面に、クイックアクセス（最近使ったフォルダ）が出る。
+- 自動操作で窓を閉じたとき、Windowsが別の窓（エディターなど）を勝手に前へ出す。
+
+## 1. 画面の一部だけを撮って拡大する
+
+FFmpegのgdigrabで、画面の中の1280×720の範囲だけを撮り、1920×1080に拡大します。表示倍率150%くらいの大きな文字になり、動画で読みやすくなります。
+
+~~~bat
+ffmpeg -f gdigrab -framerate 30 -offset_x 320 -offset_y 180 -video_size 1280x720 -i desktop ^
+  -vf scale=1920:1080:flags=lanczos -c:v libx264 -crf 16 -pix_fmt yuv420p out.mp4
+~~~
+
+録画を止めるときは、FFmpegの標準入力に`q`を送ります。プロセスを強制終了すると、mp4が壊れることがあります。
+
+~~~python
+import subprocess
+p = subprocess.Popen(cmd, stdin=subprocess.PIPE)
+# ... 操作する ...
+p.communicate(b"q")
+~~~
+
+## 2. 背景の窓を後ろに置く
+
+tkinterで全画面の無地の窓を作り、撮る範囲の後ろに置きます。撮る前に必ずこの窓を前に出し、その上に撮影する窓を置きます。撮影する窓は、`SetWindowPos`で撮る範囲の中に置きます。
+
+これで、撮る範囲の中にデスクトップのアイコンやほかの窓が写らなくなります。
+
+## 3. 前に出た窓を見張って、一番後ろへ回す
+
+録画中は、0.05秒ごとに前面の窓を調べます。許した実行ファイル（撮影するアプリ、背景の窓、撮影用のブラウザなど）以外の窓が撮る範囲に重なったら、その窓を**一番後ろへ回します**。閉じたり動かしたりはしません。ユーザーの窓を壊さないためです。
+
+~~~python
+import ctypes
+from ctypes import wintypes
+u32 = ctypes.windll.user32
+k32 = ctypes.windll.kernel32
+HWND_BOTTOM = 1
+SWP_NOSIZE_NOMOVE_NOACTIVATE = 0x0001 | 0x0002 | 0x0010
+
+def exe_of(hwnd):
+    pid = wintypes.DWORD()
+    u32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+    h = k32.OpenProcess(0x1000, False, pid.value)  # PROCESS_QUERY_LIMITED_INFORMATION
+    if not h:
+        return ""
+    buf = ctypes.create_unicode_buffer(260)
+    size = wintypes.DWORD(260)
+    k32.QueryFullProcessImageNameW(h, 0, buf, ctypes.byref(size))
+    k32.CloseHandle(h)
+    return buf.value.lower()
+
+def watch_once(allowed, log, t):
+    h = u32.GetForegroundWindow()
+    exe = exe_of(h)
+    if exe and not any(exe.endswith(a) for a in allowed):
+        u32.SetWindowPos(h, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOSIZE_NOMOVE_NOACTIVATE)
+        log.append((t, exe))
+~~~
+
+回した時刻は記録しておき、録画の最後に知らせます。その時刻の前後は、次の検出で特に念入りに確かめます。
+
+## 4. 写ったコマを検出して差し替える
+
+見張りをすり抜けて一瞬写ることがあります。そこで、録画を全部、機械で確かめます。
+
+- mp4を192×108の小さなRGBのコマに下げて読む
+- 「暗い灰色」の画素（RGBの最大が50未満、かつ最大と最小の差が8未満）が4%を超えるコマを出す。今回の撮影では、背景の窓も撮るアプリも明るい色なので、暗い色の窓が写ったと分かる
+- 出たコマは、直前のよいコマに置き換えて、同じコマ数で作り直す（長さが変わらないので、後で付けるキーの表示もずれない）
+
+判定の色の条件は、撮るアプリの見た目に合わせて変えてください。
+
+## 5. 撮影用のブラウザに分ける
+
+アプリがURLを開く場面では、普段のブラウザが開くと、履歴やブックマーク、ログイン中のアカウントが写ります。<Term>Chrome</Term>を`--user-data-dir=<撮影用のフォルダ>`で起動して、撮影用のプロフィールに分けます。
+
+アプリがPythonの`webbrowser`でURLを開く場合は、<Term>環境変数</Term>`BROWSER`に撮影用のブラウザを起動する実行ファイルを入れると、開くブラウザを差し替えられます。
+
+## 6. 個人の物を消す設定は、後で必ず戻す
+
+- **エクスプローラーの左の一覧**：レジストリの`HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Modules\GlobalSettings\Sizer`にある`PageSpaceControlSizer`で幅を0にします。前の値を控えておき、撮影後に戻します。
+- **ファイルを選ぶ画面**：保存の画面は「フォルダーの非表示」、開く画面は「整理」→「レイアウト」→「ナビゲーション ウィンドウ」を外します。この設定は**アプリ（実行ファイル）ごとに覚えられる**ので、戻すときも同じアプリの画面で戻します。確かめるときは、個人の物が出ない所だけを切り出して見ます。
+
+## 7. そのほかの工夫
+
+| 場面 | 工夫 |
+| --- | --- |
+| 右クリックのメニューが範囲からはみ出す | 窓を範囲の下の方に置くと、メニューが上向きに開いて収まる。Windows 11の「タスク バーにピン留めする」は「その他のオプションを確認」の中にある |
+| 押したキーを動画に出したい | 操作ごとに`{"t": 秒, "key": "表示の文字"}`を記録し、録画ごとにJSONにまとめる。動画を作る側がキーの表示に使う |
+| 自動更新の場面を撮りたい | 古い版を別フォルダにビルドし、127.0.0.1でだけ動く試験用の更新APIを立てて撮る。本物の公開版の配布は使わない |
+| 図や題字の画像 | 1つのHTMLに場面ごとの`section`を並べ、ヘッドレスのChromeで1枚ずつPNGにする。`--default-background-color=00000000`で背景を透明にできる |
+
+## つまずきどころ
+
+- 撮るたびに静止画を抜いて目で見て、さらに4の検出をかけます。写ってはいけない物が写った録画は、すぐに消します。
+- 休憩のタイマーなど、決まった時刻にユーザーの物が出るアプリがあれば、その時刻を避けて撮ります。
+- 普段使いの同じアプリが動いていると、撮影用と取り合いになります。止めてから撮り、終わったら起動し直します。止めてよいのは、自分で起動したプロセスだけです。
+- 個人の物を消す設定（6）は、戻し忘れると普段の作業が不便になります。撮影の台本の最後に、戻す処理を必ず入れます。
+
+## 関連記事
+
+- [Electronアプリの紹介動画の素材をPlaywrightで自動録画する](/articles/electron/electron-app-promo-video-auto-recording)
+- [納品時の操作録画から、機密を隠した短いPR動画を作る手順](/articles/hyperframes/screen-recording-redaction-pr-video)
+- [VSTOアドインの使い方ページ用に、画面写真と短い動画を自動で撮る](/articles/vsto/auto-capture-usage-screenshots-videos)

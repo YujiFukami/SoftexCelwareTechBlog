@@ -1,0 +1,117 @@
+---
+title: "Excelの新しいウィンドウへ枠の固定・分割を正しく写すVSTOの手順"
+category: "vsto"
+slug: "excel-new-window-copy-view-settings-freeze-split"
+tags: ["VSTO", "Excel", "C#", "COM", "ウィンドウ枠の固定", "テスト"]
+description: "Workbook.NewWindowで作ったウィンドウへ、全シートの枠の固定・分割・倍率・目盛線・スクロール位置を写すVSTOの手順です。写す順番を間違えると固定が失敗したり分割が1行ずれたりする理由と、自動テストでのはまりどころが分かります。"
+date: "2026-12-18"
+---
+
+Excelの「新しいウィンドウ」で開いた窓は、枠の固定や分割、倍率などの表示の設定を、今のシートの一部しか引き継ぎません。アドインから全部のシートの設定を写そうとしたところ、固定が「設定できません」で失敗したり、分割の線が1行ずれたりしました。
+
+この記事では、<Term>VSTO</Term>アドインから、元のウィンドウの表示の設定を新しいウィンドウへ正しく写す順番と、自動テストで気づいた落とし穴をまとめます。公開ツール「[階層化フォーム](/tools/kaiso)」の「新しいウィンドウ」「ウィンドウを1つにする」の機能で使っているやり方です。
+
+## なぜ素直に写せないのか
+
+`Workbook.NewWindow()`は、Excelの標準の「新しいウィンドウ」と同じ動きです。表示の設定のうち、引き継がれるのは今のシートの一部だけです。
+
+さらに、ウィンドウの表示の設定（`Window.FreezePanes`や`Window.Zoom`など）は、**そのシートをウィンドウの中で選んでいるときしか**読み書きできません。つまり、シートを1枚ずつ選び直しながら、読んで、写す必要があります。
+
+| 種類 | 例 | 写し方 |
+| --- | --- | --- |
+| シートごとの設定 | 固定・分割・倍率・目盛線・見出し・0の表示・スクロール位置・選択 | シートを選んでから写す |
+| ウィンドウ全体の設定 | シート見出しの幅（TabRatio）・スクロールバー・シート見出しの表示 | シートを選ばずに写せる |
+
+## 写す順番
+
+画面のちらつきとイベントを止めてから、シートを順に`ws.Activate()`し、シートごとに次の順で写します。**順番が大事**です。
+
+1. `View`（標準・改ページプレビューなど）。改ページプレビューは倍率を別に持つので、倍率より先に写します
+2. 固定と分割を、いったん外す（`FreezePanes = false`、`Split = false`）
+3. `Zoom`
+4. 目盛線・見出し・0の表示などの見た目。見出しを隠すと分割の線が数ポイント動くので、**固定・分割より先に**写します
+5. 固定・分割（次の節で説明します）
+6. 選択（`Range.Select`のあと`ActiveCell.Activate`）。固定のためにセルを選ぶので、その後で戻します
+7. 区画ごとのスクロール位置
+8. 元のアクティブシートと、作業グループの選択に戻す
+
+~~~csharp
+var app = wb.Application;
+app.ScreenUpdating = false;
+app.EnableEvents = false;
+try
+{
+    foreach (Excel.Worksheet ws in wb.Worksheets)
+    {
+        if (ws.Visible != Excel.XlSheetVisibility.xlSheetVisible) continue; // 非表示のシートは選べない
+        ws.Activate();
+        var w = newWindow;
+        var s = state[ws.Name];
+
+        w.View = s.View;
+        w.FreezePanes = false;
+        w.Split = false;
+        w.Zoom = s.Zoom;
+        w.DisplayGridlines = s.Gridlines;
+        w.DisplayHeadings = s.Headings;
+        w.DisplayZeros = s.Zeros;
+
+        ApplyFreezeOrSplit(w, ws, s);   // 5
+        ApplySelection(w, ws, s);       // 6
+        ApplyPaneScroll(w, s);          // 7
+    }
+}
+finally
+{
+    app.EnableEvents = true;
+    app.ScreenUpdating = true;
+}
+~~~
+
+最後に作業グループを戻すときは、`wb.Sheets[names].Select(true)`のあと、元のアクティブシートを`Activate`します。グラフシートには表示の設定が無いので飛ばします。
+
+## 固定は「セルを選んでFreezePanes」で写す
+
+最初は、`SplitRow`と`SplitColumn`に数を入れてから`FreezePanes = true`にしました。元のウィンドウでは動きますが、**新しいウィンドウでは「FreezePanes プロパティを設定できません」**で失敗しました。
+
+確実だったのは、Excelで手で固定するときと同じ動きです。
+
+1. 左上の区画の位置へ`ScrollRow`と`ScrollColumn`を合わせる
+2. 「左上の行＋SplitRow」「左上の列＋SplitColumn」のセルを選ぶ
+3. `FreezePanes = true`
+
+~~~csharp
+w.ScrollRow = s.TopRow;
+w.ScrollColumn = s.LeftColumn;
+ws.Cells[s.TopRow + s.SplitRow, s.LeftColumn + s.SplitColumn].Select();
+w.FreezePanes = true;
+~~~
+
+## 固定しない分割は、線の位置（ポイント）で写す
+
+固定しない分割を`SplitRow`で写すと、端の行の数え方の違いで**1行ずれる**ことがありました。分割は`SplitHorizontal`と`SplitVertical`（線の位置、ポイント）で写します。
+
+Excelは線を行・列の境目に寄せるので、写した後のポイントは数ポイント変わります。写せたかを比べるときは、ポイントではなく`SplitRow`と`SplitColumn`で比べます。
+
+## 区画ごとのスクロール位置
+
+- 分割のときは、区画を`Panes(i).Activate()`してから`ScrollRow`と`ScrollColumn`を入れます。最後に元の`ActivePane`をActivateし直します。
+- 固定のときは、区画をActivateしません。選択が動いてしまうためです。固定された区画は動かせないので、失敗しても無視します。
+
+## つまずきどころ
+
+自動テストでは、<Term>PowerShell</Term>から<Term>COM</Term>でExcelを起動して確かめました。そのとき、次の点ではまりました。
+
+- **見えないExcel（`Visible = false`）では、新しいウィンドウの大きさが0×0になる**。`UsableWidth`が0、`VisibleRange`がA1だけになり、固定・分割の試しになりません。見えるExcelを画面の外に置き、前に出さずに試します。新しく作った窓は画面の中に出るので、作るたびに自分のプロセスの窓を探して画面の外へ動かします。
+- `Workbook.Windows(n)`や`Application.Windows(n)`のnは**前にある順**で、題名の「- 2」の番号（`WindowNumber`）とは違います。番号で選ぶときは`WindowNumber`を比べます。
+- 窓を閉じた後の`Workbook.Windows.Count`は、0を返すことがありました。閉じたかどうかは、題名（`ActiveWindow.Caption`）で確かめます。
+- 題名は今のExcelでは「Book1  -  2」の形（ハイフンの前後に空白2つ）です。古い「Book1:2」の形ではありません。
+- `NewWindow()`をすると、ブックは「変更あり」（`Saved = false`）になります。Excelの標準の「新しいウィンドウ」と同じ動きなので、そのままにしています。
+
+画面の外にExcelを置く方法は、「[VSTOアドインの使い方ページ用に、画面写真と短い動画を自動で撮る](/articles/vsto/auto-capture-usage-screenshots-videos)」でも使っています。
+
+## 関連記事
+
+- [VSTOアドインの使い方ページ用に、画面写真と短い動画を自動で撮る](/articles/vsto/auto-capture-usage-screenshots-videos)
+- [PowerShellのCOMテストで非表示のExcelを残さない後片付け](/articles/powershell/excel-com-test-process-cleanup)
+- [VSTOアドインで独立UIを出す3つのホスティングパターン](/articles/vsto/vsto-independent-form-hosting-patterns)

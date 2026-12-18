@@ -1,0 +1,228 @@
+---
+title: "Excelのセルだけで六角形のハニカムを作る：傾けたセルの罫線を使うVBA"
+category: "vba"
+slug: "excel-honeycomb-hexagon-rotated-cells"
+tags: ["Excel VBA", "セル", "罫線", "ハニカム", "SelectionChange"]
+description: "図形を使わず、文字の向きを傾けたセルの塗りと罫線で正六角形を敷き詰める方法を解説します。正六角形にする行の高さと角度、2行×6列の型を写す作り方、クリックした六角形だけを塗るイベント処理まで分かります。"
+date: "2026-12-18"
+---
+
+Excel のシートに六角形をすき間なく並べ、六角形ごとに塗り分けたいと考えました。図形を何百個も置くと重くなり、位置もずれやすくなります。この記事では、<Term>Excel VBA</Term>で**セルの罫線と塗りだけ**を使って正六角形のハニカムを作り、クリックした六角形を塗り替える方法を紹介します。
+
+## しくみ：傾けたセルは平行四辺形に描かれる
+
+<Term>Excelセル</Term>の「文字の向き」（`Orientation`）に角度を付けると、セルの塗りと左右の罫線が**平行四辺形**に描かれます。この性質を使うと、四角いセルで六角形の斜めの辺を作れます。
+
+1つの六角形は6つのセルでできています。上の行 r の列 c〜c+3 の4セルと、下の行 r+1 の列 c+1・c+2 の2セルです。
+
+| 番号 | 場所 | Orientation | 罫線 |
+|---|---|---|---|
+| 1 | (r, c) | ＋角度 | 左・上 |
+| 2, 3 | (r, c+1), (r, c+2) | 0 | なし |
+| 4 | (r, c+3) | −角度 | 右・上 |
+| 5 | (r+1, c+1) | −角度 | 左・下 |
+| 6 | (r+1, c+2) | ＋角度 | 右・下 |
+
+隣の行とは3列ずつずらして並べます。こうすると、六角形どうしが互い違いにかみ合います。
+
+## 正六角形にする寸法と角度
+
+四角い方眼紙のまま（行の高さ＝列の幅）だと、斜めの辺が45度になり、六角形がつぶれます。正六角形にするには次のようにします。
+
+- **行の高さ＝列の幅×√3**（約1.732倍）
+- 角度＝atan(高さ÷幅)＝**60度**
+
+大きさはポイントで合わせます。行は `RowHeight` にピクセル×0.75を入れます。列の `ColumnWidth` は文字数の単位なので、値を入れてから `Columns(1).Width` を測り、比で3回まで直します。フォントが違う環境でもずれにくくなります。
+
+~~~vb
+'列の幅を、指定したポイントに合うまで直す
+Private Sub S__列の幅を合わせる(ByRef Sheet_対象 As Worksheet, ByVal Value_ポイント As Double)
+
+    Dim Value_幅            As Double:   Value_幅 = Value_ポイント / 5.25
+    Dim Lng_回数            As Long
+
+    For Lng_回数 = 1 To 3
+        Sheet_対象.Cells.ColumnWidth = Value_幅
+        Dim Value_実際          As Double:   Value_実際 = Sheet_対象.Columns(1).Width
+        If Value_実際 <= 0 Then Exit For
+        If Abs(Value_実際 - Value_ポイント) < 0.4 Then Exit For
+        Value_幅 = Value_幅 * Value_ポイント / Value_実際
+    Next
+
+End Sub
+
+'斜めの辺の角度（度）：atan(高さ÷幅)
+Private Function Get__角度(ByVal Value_幅 As Double, ByVal Value_高さ As Double) As Long
+
+    Const Value_円周率      As Double = 3.14159265358979
+    Dim Lng_度              As Long
+    Lng_度 = CLng(Atn(Value_高さ / Value_幅) * 180 / Value_円周率)
+    If Lng_度 > 90 Then Lng_度 = 90
+    If Lng_度 < 1 Then Lng_度 = 1
+    Get__角度 = Lng_度
+
+End Function
+~~~
+
+行の高さは0.75ポイント刻みに丸められます。そのため角度は、丸めた後の `Rows(1).Height` から計算します。
+
+## 2行×6列の型を作って写す
+
+セルごとに書式を付けると遅いので、左上の **2行×6列** だけを型として作り、`Copy Destination:=` で範囲全体に写します。写す先の範囲は、横を6列、縦を2行の倍数にそろえます。
+
+各セルには1〜6の番号を入れておきます。番号は表示形式 `;;;` で見えなくします（<Term>表示形式</Term>のセミコロン3つは、値を何も表示しない指定です）。
+
+~~~vb
+'セルの位置から 1から6 の番号を決める（隣の行とは3列ずれる）
+Public Function Get__番号(ByVal Row_対象 As Long, ByVal Col_対象 As Long) As Long
+
+    If Row_対象 Mod 2 = 0 Then
+        Get__番号 = ((Col_対象 - 1) Mod 6) + 1
+    Else
+        Get__番号 = ((Col_対象 + 2) Mod 6) + 1
+    End If
+
+End Function
+
+'番号ごとの角度と罫線
+Private Sub S__角度と罫線(ByRef Cell_対象 As Range, ByVal Lng_番号 As Long, ByVal Lng_角度 As Long)
+
+    Select Case Lng_番号
+    Case 1
+        Cell_対象.Orientation = Lng_角度
+        Call S__罫線を引く(Cell_対象, xlEdgeLeft)
+        Call S__罫線を引く(Cell_対象, xlEdgeTop)
+    Case 4
+        Cell_対象.Orientation = -Lng_角度
+        Call S__罫線を引く(Cell_対象, xlEdgeRight)
+        Call S__罫線を引く(Cell_対象, xlEdgeTop)
+    Case 5
+        Cell_対象.Orientation = -Lng_角度
+        Call S__罫線を引く(Cell_対象, xlEdgeLeft)
+        Call S__罫線を引く(Cell_対象, xlEdgeBottom)
+    Case 6
+        Cell_対象.Orientation = Lng_角度
+        Call S__罫線を引く(Cell_対象, xlEdgeRight)
+        Call S__罫線を引く(Cell_対象, xlEdgeBottom)
+    Case Else
+        Cell_対象.Orientation = 0
+    End Select
+
+End Sub
+
+'型を作って、範囲全体に写す
+Dim CellArea_型 As Range: Set CellArea_型 = Sheet_対象.Range("A1:F2")
+CellArea_型.Interior.Color = vbWhite
+CellArea_型.NumberFormatLocal = ";;;"
+For Each Cell_対象 In CellArea_型.Cells
+    Lng_番号 = Get__番号(Cell_対象.Row, Cell_対象.Column)
+    Cell_対象.Value = Lng_番号
+    Call S__角度と罫線(Cell_対象, Lng_番号, Lng_角度)
+Next
+CellArea_型.Copy Destination:=CellArea_対象   '6列×2行の倍数の範囲
+Application.CutCopyMode = False
+~~~
+
+## クリックした六角形を塗る
+
+シートの `Worksheet_SelectionChange` で、選んだセルの番号を読みます。番号から六角形の左上（番号1）のセルを逆算し、6セルを `Union` でまとめて塗ります。シートの端からはみ出すセルは外します。
+
+~~~vb
+'シートのモジュール
+Private Sub Worksheet_SelectionChange(ByVal Target As Range)
+    Call Event01_六角形のクリックで塗り替え(Target)
+End Sub
+~~~
+
+~~~vb
+Public Sub Event01_六角形のクリックで塗り替え(ByVal Target As Range)
+
+    If Target.CountLarge <> 1 Then Exit Sub
+    If IsEmpty(Target.Value) = True Then Exit Sub
+    If IsNumeric(Target.Value) = False Then Exit Sub
+
+    Dim Lng_番号 As Long: Lng_番号 = CLng(Target.Value)
+    If Lng_番号 < 1 Or Lng_番号 > 6 Then Exit Sub
+
+    '番号1のセルの位置
+    Dim Row_起点 As Long, Col_起点 As Long
+    Select Case Lng_番号
+    Case 1 To 4: Row_起点 = Target.Row:     Col_起点 = Target.Column - (Lng_番号 - 1)
+    Case 5:      Row_起点 = Target.Row - 1: Col_起点 = Target.Column - 1
+    Case 6:      Row_起点 = Target.Row - 1: Col_起点 = Target.Column - 2
+    End Select
+
+    '六角形の6セル：上の行に4つ、下の行の2列目と3列目
+    Dim List_行 As Variant: List_行 = Array(0, 0, 0, 0, 1, 1)
+    Dim List_列 As Variant: List_列 = Array(0, 1, 2, 3, 1, 2)
+    Dim CellArea_六角形 As Range
+    Dim Lng_i As Long
+    For Lng_i = 0 To 5
+        Dim Row_対象 As Long: Row_対象 = Row_起点 + List_行(Lng_i)
+        Dim Col_対象 As Long: Col_対象 = Col_起点 + List_列(Lng_i)
+        If Row_対象 >= 1 And Col_対象 >= 1 Then
+            If CellArea_六角形 Is Nothing Then
+                Set CellArea_六角形 = Target.Worksheet.Cells(Row_対象, Col_対象)
+            Else
+                Set CellArea_六角形 = Union(CellArea_六角形, Target.Worksheet.Cells(Row_対象, Col_対象))
+            End If
+        End If
+    Next
+    If CellArea_六角形 Is Nothing Then Exit Sub
+
+    Application.EnableEvents = False
+    If Target.Interior.Color = vbBlack Then
+        CellArea_六角形.Interior.Color = vbWhite
+    Else
+        CellArea_六角形.Interior.Color = vbBlack
+    End If
+    Application.EnableEvents = True
+
+End Sub
+~~~
+
+## マウスの位置から六角形を求めるとき
+
+傾けたセルの塗りは、隣のセルにはみ出して描かれます。そのため「マウスの下にある六角形」を正確に知りたいときは、セルの番地ではなく**シート上の座標**で求めます。
+
+列の幅を w、行の高さを h とすると、六角形の中心は次の位置にあります（k は0以上の整数）。
+
+| 行 | 中心の x | 中心の y |
+|---|---|---|
+| 偶数行 r | (6k＋2)×w | r×h |
+| 奇数行 r | (6k＋5)×w | r×h |
+
+縦方向を √3÷h 倍して縦横の縮尺をそろえ、いちばん近い中心を選びます。正六角形の敷き詰めでは、いちばん近い中心の六角形が、その点を含む六角形です。
+
+## 元のシートに戻す
+
+`Cells.ColumnWidth` でシート全体の幅を変えると、そのシートの**標準の列の幅（`StandardWidth`）も変わります**。元に戻すときは、新しいシートを一時的に足して `StandardWidth` を測り、それを `StandardWidth` と `Cells.ColumnWidth` に入れます。行の高さは `Cells.UseStandardHeight = True` で戻せます。
+
+~~~vb
+Private Function Get__新しいシートの標準の幅() As Double
+
+    Dim Sheet_元   As Worksheet: Set Sheet_元 = ActiveSheet
+    Dim Sheet_一時 As Worksheet: Set Sheet_一時 = ThisWorkbook.Worksheets.Add
+    Get__新しいシートの標準の幅 = Sheet_一時.StandardWidth
+
+    Application.DisplayAlerts = False
+    Sheet_一時.Delete
+    Application.DisplayAlerts = True
+    Sheet_元.Activate
+
+End Function
+~~~
+
+## つまずきどころ
+
+- **方眼紙のまま作る**：行の高さと列の幅が同じだと角度が45度になり、六角形がつぶれます。高さは幅の√3倍にします。
+- **行の高さの上限**：行の高さは409ポイントまでです。マスを大きくしすぎると√3倍にできません。
+- **同じセルを続けてクリック**：選択が変わらないので `SelectionChange` は起きません。2回目のクリックでは塗り替わりません。
+- **イベントの入れ子**：塗る間は `Application.EnableEvents = False` にし、終わったら必ず戻します。
+- **自動テスト**：<Term>COM</Term>から動作を確かめるときは、入力欄が出る入口の手続きを避け、`$xl.Run("'ブック名'!モジュール名.手続き名", 引数)` で中の手続きを直接呼ぶと止まりません。形の確認は、範囲を画像にして目で見ます。
+
+## 関連記事
+
+- [Excelのセル範囲だけを安全に画像化して、実績紹介に使う](/articles/powershell/excel-range-safe-capture-image)
+- [Excel VBAで回転したスマホ写真を枠内にトリミングする](/articles/vba/rotated-picture-crop-to-frame)
+- [Shapeを90度回転してセル範囲に合わせるExcel VBA汎用プロシージャ](/articles/vba/rotate-shape-fit-cell)

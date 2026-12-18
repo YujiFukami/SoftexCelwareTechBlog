@@ -1,0 +1,117 @@
+---
+title: "Playwrightで使い方画像の説明の枠をボタンの位置から自動で出す"
+category: "vanillajs"
+slug: "playwright-screenshot-guide-marks-from-element-position"
+tags: ["Playwright", "JavaScript", "スクリーンショット", "getBoundingClientRect", "JSON", "使い方ページ"]
+description: "使い方ページの画面写真に重ねる説明の枠（x, y, w, h）を、手で測らずにPlaywrightの撮影台本の中でボタンの位置から書き出す方法です。全体写真と画面だけの写真での座標の違い、余白、はみ出しや見つからない要素の扱いが分かります。"
+date: "2026-12-18"
+---
+
+お客様に見てもらう確認ページに、Webアプリの使い方の説明を載せることにしました。画面写真の上に「ここを押すと…」という番号付きの枠を重ねたいのですが、枠の位置を手で測ると時間がかかり、画面を撮り直すたびにずれてしまいます。
+
+この記事では、<Term>Playwright</Term>で画面を撮る台本の中で、ボタンの位置をそのまま枠の座標として書き出す方法をまとめます。
+
+## 考え方
+
+枠を付けたい要素の`getBoundingClientRect()`を、写真を撮るのと同じ台本の中で読みます。写真と同じ瞬間の位置なので、画面のレイアウトが変わっても、撮り直せば枠も一緒に直ります。
+
+出力は、写真ごとの枠の一覧を持つ<Term>JSON</Term>です。
+
+~~~json
+{
+  "01-top.png": [
+    { "x": 35, "y": 115, "w": 170, "h": 50, "text": "新しいデータは、ここから作ります" },
+    { "x": 230, "y": 300, "w": 1100, "h": 58, "text": "行を押すと、詳しい画面が開きます" }
+  ]
+}
+~~~
+
+説明の文とこのJSONを、別の小さな台本で合わせて、確認ページのデータを組み立てます。
+
+## 座標を写真のピクセルに合わせる
+
+- ブラウザの`deviceScaleFactor`を1にします。これで、写真の1ピクセルがCSSの1ピクセルと同じになります。
+- ページ全体の写真（`fullPage`）なら、`scrollY`を足します。`getBoundingClientRect()`は今見えている範囲からの位置だからです。
+- モーダルなど、画面に見えている範囲だけの写真なら、足しません。
+- 枠は要素より5ピクセルずつ大きくします。ボタンの縁に線が重ならず、見やすくなります。
+
+~~~js
+const box = async (loc, full) => {
+  const b = await loc.evaluate((el, full) => {
+    const r = el.getBoundingClientRect();
+    return { x: r.left + (full ? scrollX : 0), y: r.top + (full ? scrollY : 0), w: r.width, h: r.height };
+  }, full);
+  const p = 5;
+  return {
+    x: Math.max(0, Math.round(b.x - p)),
+    y: Math.max(0, Math.round(b.y - p)),
+    w: Math.round(b.w + p * 2),
+    h: Math.round(b.h + p * 2),
+  };
+};
+~~~
+
+## 印を付ける関数と、撮る関数
+
+台本は、`mk`で枠を足し、`shot`で写真を撮ってその写真の枠を確定する、という2つの関数で書きます。
+
+~~~js
+const MARKS = {};
+let marks = [];
+
+// 印を足す。見つからない要素は止めずに飛ばして知らせる
+const mk = async (loc, text, full = true) => {
+  if (!(await loc.count())) { console.log("  印なし:", text); return; }
+  marks.push({ ...(await box(loc.first(), full)), text });
+};
+
+// 写真を撮り、写真の外に出た枠を捨てて記録する
+const shot = async (name, { full = true, maxH = 1700 } = {}) => {
+  await page.waitForTimeout(250);
+  await page.evaluate(() => {
+    const t = document.querySelector("#toast");
+    if (t) t.style.visibility = "hidden"; // 知らせの写り込みを防ぐ
+  });
+  const file = `${name}.png`;
+  let H = 900; // 画面の高さ
+  if (full) {
+    H = Math.min(await page.evaluate(() => document.documentElement.scrollHeight), maxH);
+    await page.screenshot({ path: `img/${file}`, fullPage: true, clip: { x: 0, y: 0, width: 1440, height: H } });
+  } else {
+    await page.screenshot({ path: `img/${file}` });
+  }
+  MARKS[file] = marks.filter(m => m.y + m.h <= H).map(m => ({ ...m, w: Math.min(m.w, 1440 - m.x) }));
+  marks = [];
+};
+~~~
+
+使うときは、画面を開いて、枠と文を足し、撮るだけです。
+
+~~~js
+await mk(page.locator('[data-act="new"]'), "新しいデータは、ここから作ります");
+await mk(page.locator("#nav a").nth(1), "左の帯で、ほかの画面に移ります");
+await shot("01-top", { maxH: 900 });
+
+await page.click('[data-act="new"]');
+await mk(page.locator('[data-act="save"]'), "押すと保存されます", false); // モーダルは画面のまま
+await shot("02-new", { full: false });
+
+fs.writeFileSync("marks.json", JSON.stringify(MARKS, null, 1));
+~~~
+
+本文の①②③は、`mk`を呼んだ順に番号が振られる前提で書きます。説明の順番を変えたいときは、`mk`の順番を入れ替えます。
+
+## つまずきどころ
+
+- **写真の高さを`clip`で切ると、下の方の枠がはみ出る**。はみ出た枠は捨てます。残すと、確認ページを組み立てるときの検査で止まります。
+- **見つからない要素で止めない**。データの状態によって出ないボタンもあります（例：選択済みの版では「選ぶ」ボタンが出ない）。止めずに飛ばし、ログで知らせます。
+- **トーストなどの知らせが写る**。撮る直前に`visibility: hidden`にします。消すのではなく隠すので、レイアウトは変わりません。
+- **公開直後の確認ページを撮ると、「読み込んでいます…」が写ることがある**。6秒ほど待ってから撮ります。
+- **最後は目で確かめる**。撮った写真に枠を描き込んだ確認用の画像を<Term>Pillow</Term>で作り、位置を目で見てから登録します。
+- 確認ページの仕組みが自動で付ける項目（例：目次の前の「はじめに」）と、同じ名前の項目を自分で作ると、2つ並びます。項目の名前やアンカーには半角の空白を入れないようにすると、リンクで指しやすくなります。
+
+## 関連記事
+
+- [サーバーなしでEdgeのヘッドレス撮影をし、操作後の画面の状態を作って確認する](/articles/vanillajs/edge-headless-inject-state-screenshot)
+- [Cloudflare Pages FunctionsでGASを中継し、ログインなしで画像に書き込んでコメントできるページを作る](/articles/summary/cloudflare-pages-functions-gas-relay-image-comments)
+- [記事の流れ図と注釈画像をYAML・固定HTMLから作る](/articles/python-windows/yaml-html-png-article-figures)

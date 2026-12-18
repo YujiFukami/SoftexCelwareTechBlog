@@ -1,0 +1,124 @@
+---
+title: "WSL2にUbuntu 24.04とROS 2 Jazzyを入れる手順とつまずきどころ"
+category: "powershell"
+slug: "wsl2-ubuntu-2404-ros2-jazzy-install"
+tags: ["WSL2", "Ubuntu", "ROS 2", "Windows 11", "MoveIt 2"]
+description: "Windows 11のWSL2にUbuntu 24.04を入れ、ROS 2 Jazzyをtalkerとlistenerの通信まで動かした手順です。ターミナルが固まったように見える原因や、MoveIt 2のデモでライブラリが見つからない罠への対処も分かります。"
+date: "2026-12-18"
+---
+
+Windows 11のPCで、ロボット用のミドルウェアである<Term>ROS 2</Term>を試したくなりました。Linuxの専用機を用意しなくても、<Term>WSL2</Term>のUbuntuに入れれば動かせます。
+
+この記事では、WSL2にUbuntu 24.04とROS 2 Jazzyを入れ、サンプルの talker と listener が通信するところまでの手順をまとめます。途中で固まったように見えた原因や、MoveIt 2のデモで起きた罠も紹介します。
+
+## 版の組み合わせ
+
+| ROS 2 | Ubuntu | 備考 |
+| --- | --- | --- |
+| Jazzy Jalisco（LTS） | 24.04 Noble | ほかの版のUbuntuには入らない |
+
+手順は公式のインストール手順（docs.ros.org の Ubuntu (deb packages)）と照らし合わせながら進めてください。リポジトリの登録方法は2025年に変わっています。
+
+## 1. WSL2とUbuntu 24.04を入れる（Windows側）
+
+管理者の<Term>PowerShell</Term>で、次を実行します。
+
+~~~powershell
+wsl --install -d Ubuntu-24.04
+~~~
+
+- <Term>WSL</Term>が入っていなかったPCでも、WSL本体とUbuntuが続けて入り、再起動なしでそのまま起動しました
+- 最初にLinux側のユーザー名とパスワードを決めます。パスワードは入力しても画面に出ません
+- `wsl --status` の出力はUTF-16なので、ほかのツールから読むと文字化けして見えることがあります
+
+## 2. ROS 2 Jazzyを入れる（Ubuntu側）
+
+起動直後は `/mnt/c/WINDOWS/system32` にいることがあるので、まずホームへ移ります。
+
+~~~bash
+cd ~
+
+# ロケール
+sudo apt update && sudo apt install locales
+sudo locale-gen en_US en_US.UTF-8
+sudo update-locale LC_ALL=en_US.UTF-8 LANG=en_US.UTF-8
+export LANG=en_US.UTF-8
+
+# Universe リポジトリ（Enter 待ちで止まる）
+sudo apt install software-properties-common
+sudo add-apt-repository universe
+~~~
+
+続いて、ROS 2のリポジトリを登録します。2025年からは、`ros2-apt-source` の .deb を入れる方式です。
+
+~~~bash
+sudo apt update && sudo apt install curl -y
+export ROS_APT_SOURCE_VERSION=$(curl -s https://api.github.com/repos/ros-infrastructure/ros-apt-source/releases/latest | grep -F "tag_name" | awk -F\" '{print $4}')
+echo "version: $ROS_APT_SOURCE_VERSION"   # 空なら GitHub API の取得に失敗している
+curl -L -o /tmp/ros2-apt-source.deb "https://github.com/ros-infrastructure/ros-apt-source/releases/download/${ROS_APT_SOURCE_VERSION}/ros2-apt-source_${ROS_APT_SOURCE_VERSION}.$(. /etc/os-release && echo ${UBUNTU_CODENAME:-${VERSION_CODENAME}})_all.deb"
+sudo dpkg -i /tmp/ros2-apt-source.deb
+~~~
+
+本体を入れます。先に upgrade を済ませてから入れます。
+
+~~~bash
+sudo apt update
+sudo apt upgrade -y
+sudo apt install -y ros-dev-tools
+sudo apt install -y ros-jazzy-desktop
+
+# ターミナルを開くたびに ROS 2 の環境を読み込む
+echo "source /opt/ros/jazzy/setup.bash" >> ~/.bashrc
+source ~/.bashrc
+~~~
+
+desktop は部品が数百個、数GBあります。依存の関係でJava（openjdk-21）まで入りますが、正常です。手元では ros2-apt-source 1.3.0、ros-jazzy-desktop 0.11.0 が入りました。
+
+## 3. 動作確認
+
+ターミナルを2つ開き、それぞれで実行します。
+
+~~~bash
+ros2 run demo_nodes_cpp talker      # ターミナル1
+ros2 run demo_nodes_py listener     # ターミナル2
+~~~
+
+listener 側に `I heard: [Hello World: 1]` のような行が出れば成功です。Ctrl+C で止めます。
+
+## つまずきどころ
+
+| 症状 | 原因と対処 |
+| --- | --- |
+| apt の進み具合が止まり、固まったように見える | ターミナルの中をクリックして「選択」モードになっている。タイトルが「選択 ユーザー名@...」になる。Esc で再開する。処理中は中をクリックしない |
+| 複数行を貼ったら、後ろの行が実行されない | `add-apt-repository universe` の「Press [ENTER]」が後ろの行を食った。Enter で進めた後、残りの行をもう一度貼る（2回実行しても問題ない） |
+| Ctrl+V で貼れない | ターミナルの右クリックで貼る |
+| `ros2` が見つからない | Windows Terminal の新しいタブがPowerShellだった。`wsl` と打って入るか、既定のプロファイルを Ubuntu-24.04 にしておく |
+| 2つ目のノードが起動しない | 1つのターミナルに貼ると、2行目は1行目のノードが終わるまで待つ。ノードは1つにつき1タブで動かす |
+
+## MoveIt 2のデモ（Pandaアーム）でライブラリが見つからない罠
+
+ロボットアームの動作計画ツール MoveIt 2 のデモも動かしました。
+
+~~~bash
+sudo apt install -y ros-jazzy-moveit ros-jazzy-moveit-resources-panda-moveit-config
+source ~/.bashrc                       # 必須（下の罠を参照）
+export LIBGL_ALWAYS_SOFTWARE=1         # WSL の RViz が黒い・落ちるときの予防
+ros2 launch moveit_resources_panda_moveit_config demo.launch.py 2>&1 | tee ~/moveit_log.txt
+~~~
+
+apt でROSのパッケージを入れた後、同じターミナルのまま起動すると、`libsdformat14.so.14: cannot open shared object file` で `robot_state_publisher` と `move_group` が落ちます。RViz は開きますがアームが出ず、Planning Group が空になります。
+
+原因は、ライブラリの置き場所の登録です。sdformat_vendor などの vendor パッケージは `/opt/ros/jazzy/opt/` の下に入り、`setup.bash` を読んだときに `LD_LIBRARY_PATH` という<Term>環境変数</Term>に足されます。インストール前に読み込んだシェルは、その場所を知りません。
+
+**apt でROSのパッケージを足したら、`source ~/.bashrc` するか新しいタブを開いて、環境を読み直します。**
+
+- 調べるときは、`tee` で残したログを `grep -nE 'ERROR|died' ~/moveit_log.txt` で探すと早い
+- Windows側から `wsl -d Ubuntu-24.04 -- bash スクリプト.sh` で `ros2 node list` なども確かめられる。PowerShellから `bash -c` に `$` を含む文を渡すと、PowerShell側で展開されてしまうので、スクリプトファイルにして渡す
+- 画面下の `RvizVisualToolsGui could not be loaded` は無害（`ros-jazzy-rviz-visual-tools` を入れれば消える）
+- 使い方は、アーム先端のマーカーをドラッグし、Planning タブの「Plan & Execute」を押す。Velocity Scaling 0.10 は遅いので、0.5 くらいにすると見やすい
+
+## 関連記事
+
+- [OneDrive配下のNodeビルド遅延を避け、C:\devで開発するワークフロー](/articles/powershell/onedrive-node-build-slow-c-dev-workflow)
+- [ps1の文字化けとbatの改行コードの対策（PowerShell 5.1）](/articles/powershell/bat-ps1-encoding-line-ending)
+- [Windowsバッチの制御文字混入とPATH欠落を切り分ける](/articles/powershell/windows-batch-control-characters-path)
