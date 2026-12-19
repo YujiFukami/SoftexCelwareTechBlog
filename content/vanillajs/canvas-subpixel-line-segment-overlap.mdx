@@ -12,9 +12,16 @@ updated: "2026-12-19"
 
 この記事では、<Term>Canvas</Term> で曲線を**1区間ずつ別々に描く**ことで、細い線を薄く描きつつ、重なった所ほど濃く見せる方法を紹介します。
 
+**この記事の前提**
+
+- 対象：スピログラフのように、細い線を何千本も重ねて描く作図ツールを作っている人
+- 必要な知識：Canvas 2D の基本（`beginPath()`・`lineTo()`・`stroke()`）
+- 動かす場所：ブラウザの JavaScript。デスクトップ版の Chrome で確認しました
+- 確認した時期：2026年12月（SVG の細い線の見え方は Chrome の版で変わります）
+
 ## 1区間ずつ stroke する
 
-1px 未満の線は、Canvas では「幅に比例した薄さ」で描かれます。区間ごとに別の `stroke()` にすると、重なった所はアルファ値が積み重なって濃くなります。
+1px 未満の線は、Canvas では「幅に比例した薄さ」で描かれます。たとえば幅 0.25px の線は、1px の線の4分の1くらいの濃さに見えます。区間ごとに別の `stroke()` にすると、重なった所はアルファ値（色の不透明さ）が積み重なって濃くなります。
 
 ~~~js
 // points は Float64Array [x0, y0, x1, y1, ...]
@@ -39,7 +46,41 @@ function strokeSegments(ctx, points, color, lineWidth) {
 | 全点を1本のパスにして1回 `stroke()` | 同じパスの中の重なりは1回しか塗られず、濃くならない |
 | 1区間ごとに `beginPath()` と `stroke()` | 重なるたびに色が足され、鉛筆の重ね描きのように濃くなる |
 
-速さも十分です。ヘッドレスの Chrome で測ったところ、4,000 区間で 1 回 1ms 未満でした。数万区間でもアニメーションに耐えます。
+同じ曲線（幅 0.25px、6万区間）を2つの方法で描くと、次のように変わります。
+
+<figure>
+  <img src="/articles/vanillajs/canvas-subpixel-line-segment-overlap/overlap-before-after.png" alt="同じスピログラフを、1本のパスで描いた場合と1区間ずつ描いた場合で並べた比較画像。1区間ずつ描いた方が、線の重なりが多い所ほど濃くなっている" />
+  <figcaption>左は全点を1本のパスにして1回だけ stroke() したもの、右は1区間ずつ stroke() したものです。下の段は赤枠の部分の拡大で、右の方が線の重なりが多い所ほど濃く、奥行きが出ています（ヘッドレスの Chrome で描画）。</figcaption>
+</figure>
+
+### 呼び出し例
+
+次の HTML をファイルに保存してブラウザで開くと、右側と同じ描き方のスピログラフが表示されます。`strokeSegments` は上のコードをそのまま使います。
+
+~~~html
+<canvas id="c" width="600" height="600" style="width:300px;height:300px"></canvas>
+<script>
+// （ここに上の strokeSegments 関数を貼る）
+
+// スピログラフの点列を作る
+const n = 60000, pts = new Float64Array(n * 2);
+for (let i = 0; i < n; i++) {
+  const t = 600 * Math.PI * i / (n - 1);
+  pts[i * 2]     = 1.9985 * Math.cos(t) + 4.6 * Math.cos(1.9985 / 3.0015 * t);
+  pts[i * 2 + 1] = 1.9985 * Math.sin(t) - 4.6 * Math.sin(1.9985 / 3.0015 * t);
+}
+
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+const k = canvas.width / 15.6;             // 曲線の座標 → Canvas の実ピクセル
+ctx.setTransform(k, 0, 0, k, canvas.width / 2, canvas.height / 2);
+strokeSegments(ctx, pts, 'rgb(30, 40, 90)', 0.25 / k); // 実ピクセルで 0.25px 幅
+</script>
+~~~
+
+`strokeSegments` の中身を「1本のパスにまとめて1回 `stroke()`」に書き換えると、左側の見え方になります。
+
+速さも十分です。ヘッドレスの Chrome で測ったところ、4,000 区間で 1 回 1ms 未満でした。この速さなら、数万区間でもアニメーションに使える見込みです。
 
 ## SVG の作図ツールを Canvas 表示に置き換えるときの形
 
@@ -79,7 +120,12 @@ SVG を `Image` で読んで `drawImage` するやり方だと、細い線の見
 
 - `canvas.toDataURL('image/jpg')` は JPEG にならず、PNG が出ます。正しくは `'image/jpeg'` です。
 - `--disable-gpu` を付けた<Term>ヘッドレス</Term>の Chrome では、GPU による細い線の霞みが再現されません。方式を選ぶ前に比較用のページを作り、普段使いの Chrome で見比べてください。
-- 線幅の下限を外すときは、スライダーの最小値も見直します。今回は 0.01 から 0.001 に下げました。
+- 線幅の下限を外すときは、スライダーの最小値も見直します。たとえば最小値が 0.01 のままだと、それより細くできません。0.001 くらいまで下げると、薄さの違いを試せます。
+
+## 使いどころ
+
+- **向く場面**：何千〜何万本の細い線を重ね、重なりの濃さで模様や奥行きを見せたいとき
+- **向かない場面**：線の本数が少なく、太さ1px以上で描くとき（1本のパスで描いても見た目は変わらず、その方が手軽です）。半透明の太い線で、重なりを濃くしたくないときも1本のパスの方が向きます
 
 ## 関連記事
 

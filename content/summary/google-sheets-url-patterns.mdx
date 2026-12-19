@@ -13,6 +13,13 @@ image: "/articles/summary/google-sheets-url-patterns/cover.png"
 
 たとえば、テンプレートとして配布したいときは`/copy`、見た目だけ確認させたいときは`/preview`、PDFやExcel形式で出力したいときは`/export`を使えます。帳票テンプレート、入力フォーム、業務改善ツールを作るときに覚えておくと便利な小技です。
 
+**この記事の前提**
+
+- 対象：Googleスプレッドシートを配布したり、PDF・Excel・CSVで取り出したりしたい人
+- 必要なもの：Googleアカウントと、対象のファイルを開ける権限
+- 動かす場所：URLはブラウザのアドレス欄に入れます。後半のコードは Google Apps Script（GAS）のエディタで動かします。エディタは script.google.com か、スプレッドシートの「拡張機能 → Apps Script」で開けます
+- 確認した時期：2026年12月。特に`/export`のURLとそのパラメータは、Googleが公式に説明していない仕様で、将来変わる可能性があります
+
 <figure>
   <a href="/articles/summary/google-sheets-url-patterns/cover.png" target="_blank" rel="noreferrer">
     <img src="/articles/summary/google-sheets-url-patterns/cover.png" alt="GoogleスプレッドシートのURL変更パターンをまとめた解説図" />
@@ -86,18 +93,66 @@ https://docs.google.com/spreadsheets/d/スプレッドシートID/export?format=
 
 帳票PDF、見積書、報告書、社内配布用ファイルなどを作るときに使います。<Term>Google Apps Script</Term>からPDFを取得する場合も、基本的にはこのエクスポートURLを組み立てて使います。
 
-GASから取得するときは、`UrlFetchApp`でURLを開くだけでは、ログイン画面のHTMLが返ってきてPDFになりません。実行しているユーザーのトークンを`Authorization`ヘッダーに付けて取得します。
+GASから取得するときは、<Term>UrlFetchApp</Term>でURLを開くだけでは、ログイン画面のHTMLが返ってきてPDFになりません。実行しているユーザーのトークン（「このユーザーとしてアクセスしてよい」という証明の文字列）を`Authorization`ヘッダーに付けて取得します。
+
+### GASでシートをPDFにしてDriveに保存する例
+
+次のコードは、指定したシートを出力URLで取り出し、マイドライブに保存する一式です。新しいGASプロジェクト（[script.google.com](https://script.google.com) で「新しいプロジェクト」）に貼り、先頭の`SPREADSHEET_ID`と`SHEET_NAME`を自分のものに書き換えて、`exportInvoicePdf`を実行します。
 
 ```javascript
-function exportSheetAsPdf_(spreadsheetId, gid) {
-  const url = 'https://docs.google.com/spreadsheets/d/' + spreadsheetId +
-    '/export?format=pdf&gid=' + gid;
+// 自分のスプレッドシートのIDとシート名に書き換える（下のIDは架空の例）
+const SPREADSHEET_ID = '1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789abcd';
+const SHEET_NAME = '請求書';
+
+// シートを指定した形式で取り出し、Blob（ファイルの中身）として返す
+function exportSheet_(format, extraParams) {
+  const sheet = SpreadsheetApp.openById(SPREADSHEET_ID).getSheetByName(SHEET_NAME);
+  if (!sheet) throw new Error('シートが見つかりません: ' + SHEET_NAME);
+
+  const params = Object.assign({ format: format, gid: sheet.getSheetId() }, extraParams || {});
+  const query = Object.keys(params)
+    .map(function (key) { return key + '=' + encodeURIComponent(params[key]); })
+    .join('&');
+  const url = 'https://docs.google.com/spreadsheets/d/' + SPREADSHEET_ID + '/export?' + query;
+
   const response = UrlFetchApp.fetch(url, {
     headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() },
+    muteHttpExceptions: true,
   });
-  return response.getBlob().setName('output.pdf');
+  if (response.getResponseCode() !== 200) {
+    throw new Error('出力に失敗しました（HTTP ' + response.getResponseCode() + '）');
+  }
+  return response.getBlob();
+}
+
+// シートをA4縦のPDFにして、マイドライブに保存する
+function exportInvoicePdf() {
+  const blob = exportSheet_('pdf', { size: 'A4', portrait: 'true', fitw: 'true', gridlines: 'false' });
+  const today = Utilities.formatDate(new Date(), 'Asia/Tokyo', 'yyyyMMdd');
+  const file = DriveApp.createFile(blob.setName(SHEET_NAME + '_' + today + '.pdf'));
+  Logger.log('保存しました: ' + file.getUrl());
+}
+
+// 同じシートをCSVの文字列として読む（データ連携用）
+function readSheetAsCsv() {
+  const csv = exportSheet_('csv').getDataAsString('UTF-8');
+  Logger.log(csv.split('\n').slice(0, 3).join('\n')); // 先頭3行だけ表示
 }
 ```
+
+初めて実行すると、権限の許可を求める画面が出ます。許可すると、実行ログに次のような行が出て、マイドライブに`請求書_20261219.pdf`のようなPDFができます。
+
+```text
+保存しました: https://drive.google.com/file/d/（作られたPDFのID）/view?usp=drivesdk
+```
+
+ポイントは次の3つです。
+
+- `gid`は`sheet.getSheetId()`で取ります。URLを見て手で書き写すより確実です
+- コードの中で`DriveApp`を使っているので、トークンにGoogle Driveを読む権限が含まれ、出力URLを読めます。<Term>SpreadsheetApp</Term>だけのコードに同じ処理を足すときは、権限が足りず失敗することがあります
+- `muteHttpExceptions: true`にして、失敗したときはHTTPの番号をエラーに出します。HTMLが返ってきたのにPDFとして保存してしまう、という事故を防げます
+
+保存先のフォルダを決めたい場合は、後の「GASで保存先フォルダを制御する考え方」の`getOutputFolder_()`と組み合わせ、`DriveApp.createFile`の代わりに`getOutputFolder_().createFile(...)`を使います。
 
 よく使うPDF出力パラメータの例です。なお、`/export`のURLやそのパラメータ（特に`size`、`portrait`、`fitw`、`gridlines`など）は、Googleが公式に説明している仕様ではありません。2026年12月時点で使えている値の例として扱い、将来変わる可能性がある前提で使います。
 
@@ -226,6 +281,11 @@ function getOutputFolder_() {
 | 保存先フォルダまで制御する | GASとDriveAppを使う |
 
 小さな業務改善では、URLを少し変えるだけで十分な場合があります。一方で、ファイル保存、PDF作成、データ連携、権限管理まで含める場合は、<Term>Google Apps Script</Term>で処理を組む方が安全です。
+
+## 使う場面／使わない場面
+
+- **使う場面**：テンプレートを配る、確認だけしてほしい人に見せる、手作業や小さなGASでPDF・CSVを取り出す、のように「人が開く」「少しだけ自動化する」とき
+- **使わない場面**：取引先に届ける帳票を毎日大量に作るなど、止まると困る処理の中心に`/export`を置くとき。公式に説明されていない仕様なので、変わったときに気づける仕組み（失敗の通知など）を用意するか、公式のAPI（Sheets API・Drive API）で作れないかを先に検討します
 
 ## 関連記事
 
