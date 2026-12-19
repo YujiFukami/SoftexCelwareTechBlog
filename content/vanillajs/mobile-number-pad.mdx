@@ -5,6 +5,7 @@ slug: "mobile-number-pad"
 tags: ["バニラJS", "モバイルUI", "数値入力", "料金計算", "スマホ対応"]
 description: "スマートフォンで金額を入力しやすくするために、数字、増減、全消去、1字削除ボタンを画面内に置く入力UIパターンです。"
 date: "2026-05-29"
+updated: "2026-12-19"
 ---
 
 ## はじめに
@@ -13,7 +14,14 @@ date: "2026-05-29"
 
 料金計算や見積確認の<Term>Webアプリ</Term>では、画面内のボタンだけで金額を操作できると、試算がかなり楽になります。
 
-この記事では、[ココナラ見積・手取り・予算逆算ツール](/tools/coconala-fee-calculator)で使ったモバイル向け数値入力パッドの構成を整理します。
+この記事では、[ココナラ見積・手取り・予算逆算ツール](/tools/coconala-fee-calculator)で使ったモバイル向け数値入力パッドの構成を整理し、そのまま試せる1ファイルの例を載せます。
+
+**この記事の前提**
+
+- 対象：スマホでも使う計算系の<Term>Webアプリ</Term>を、フレームワークを使わずにHTMLとJavaScriptで作っている人
+- 必要な知識：HTMLのボタン、JavaScriptの `addEventListener`、CSSの `grid` の基本
+- 動かす場所：ブラウザ。記事の後半の例は、HTMLファイル1つに保存して開くだけで動きます
+- 確認した時期：2026年12月。デスクトップ版のChromeで、ボタンの動きと、画面の幅による並びの切り替えを確かめました
 
 ## 使う場面
 
@@ -24,7 +32,7 @@ date: "2026-05-29"
 
 ## HTML構成
 
-数字ボタン、増減ボタン、全消去、1字消すボタンを画面内に置きます。
+数字ボタン、増減ボタン、全消去、1字消すボタンを画面内に置きます（数字ボタンは一部だけの抜粋です。全部入りは後半の例を見てください）。
 
 ```html
 <input id="amount" inputmode="numeric" autocomplete="off" />
@@ -52,7 +60,7 @@ date: "2026-05-29"
 
 ## JavaScriptで入力値を更新する
 
-内部処理では、カンマを外した数値文字列を扱います。
+内部処理では、カンマを外した数値文字列を扱います。次は数字ボタンの部分の抜粋です（`amountInput`・`setAmountValue`・`calculateAndRender` は、後半の「そのまま試せる例」で定義しています）。
 
 ```javascript
 document.querySelectorAll("[data-digit]").forEach((button) => {
@@ -62,12 +70,15 @@ document.querySelectorAll("[data-digit]").forEach((button) => {
 function appendDigit(digit) {
   const raw = amountInput.value.replace(/,/g, "").replace(/\D/g, "");
   const nextRaw = raw === "0" ? digit : `${raw}${digit}`;
+  if (nextRaw.length > 9) return; // 9桁を超える入力は受け付けない
   setAmountValue(Number(nextRaw));
   calculateAndRender();
 }
 ```
 
-表示用のカンマ整形と内部数値は分けます。
+表示用のカンマ整形と内部数値は分けます。入力欄には「12,000」のようにカンマ付きで表示し、計算に使うときは毎回カンマを外して数値に戻します。こうしておくと、表示の形を変えても計算の部分に手を入れずに済みます。
+
+桁数の上限（ここでは9桁）を決めておくのは、JavaScriptの数値が大きすぎると正確に扱えなくなるのと、表示が入力欄からはみ出すのを防ぐためです。
 この分離をしておくと、[計算ロジックを純粋関数に分離する設計](/articles/vanillajs/pure-function-calculation-logic)とも相性がよくなります。
 
 ## スマホ幅での配置
@@ -88,7 +99,152 @@ function appendDigit(digit) {
 }
 ```
 
-よく使う増減ボタンは大きめに、ネタ用や特殊入力ボタンは控えめにするなど、主操作の優先度を見た目に反映します。
+よく使う増減ボタンは大きめに、遊び心のあるボタンや特殊な入力ボタンは控えめにするなど、よく使う操作ほど目立つように見た目で差を付けます。
+
+同じHTMLでも、画面の幅によってボタンの並びが次のように変わります。
+
+<figure>
+  <img src="/articles/vanillajs/mobile-number-pad/width-compare.png" alt="同じ数値入力パッドを、パソコンの幅では数字ボタンが5列、スマホの幅では3列に並べて表示した比較画像" />
+  <figcaption>幅が640pxより広いときは数字ボタンを5列、640px以下では3列に並べます。スマホでもボタンがはみ出さず、指で押しやすい大きさを保てます（ヘッドレスのChromeで表示）。</figcaption>
+</figure>
+
+## そのまま試せる例
+
+ここまでの部品を1つにまとめた例です。次の内容を `number-pad.html` という名前で保存し、ブラウザで開きます。
+
+```html
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>数値入力パッドの例</title>
+<style>
+  body { font-family: sans-serif; margin: 16px; max-width: 640px; }
+  #amount { width: 100%; box-sizing: border-box; font-size: 28px; padding: 8px; text-align: right; }
+  button { font-size: 20px; padding: 12px 0; border: 1px solid #94a3b8; border-radius: 8px; background: #f8fafc; }
+  .quick-amounts, .number-pad-actions { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; margin: 12px 0; }
+  .quick-amounts button { background: #eff6ff; }
+  .number-pad {
+    display: grid;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
+    gap: 8px;
+  }
+  .number-pad-actions { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .number-pad-actions button { font-size: 16px; background: #fff; }
+  #result { font-size: 20px; margin-top: 12px; }
+  @media (max-width: 640px) {
+    .number-pad {
+      grid-template-columns: repeat(3, minmax(0, 1fr));
+    }
+  }
+</style>
+</head>
+<body>
+<label for="amount">金額（円）</label>
+<input id="amount" inputmode="numeric" autocomplete="off" value="0" />
+
+<div class="quick-amounts">
+  <button type="button" data-step="-10000">-1万</button>
+  <button type="button" data-step="1000">+千</button>
+  <button type="button" data-step="10000">+1万</button>
+</div>
+
+<div class="number-pad" aria-label="数字入力">
+  <button type="button" data-digit="1">1</button>
+  <button type="button" data-digit="2">2</button>
+  <button type="button" data-digit="3">3</button>
+  <button type="button" data-digit="4">4</button>
+  <button type="button" data-digit="5">5</button>
+  <button type="button" data-digit="6">6</button>
+  <button type="button" data-digit="7">7</button>
+  <button type="button" data-digit="8">8</button>
+  <button type="button" data-digit="9">9</button>
+  <button type="button" data-digit="0">0</button>
+</div>
+
+<div class="number-pad-actions">
+  <button type="button" data-number-action="clear">全消去</button>
+  <button type="button" data-number-action="backspace">1字消す</button>
+</div>
+
+<p id="result"></p>
+
+<script>
+const amountInput = document.getElementById("amount");
+const resultText = document.getElementById("result");
+const MAX_AMOUNT = 999999999; // 9桁まで
+
+// 入力欄の文字から、カンマなどを除いた数値を取り出す
+function getAmountValue() {
+  const raw = amountInput.value.replace(/,/g, "").replace(/\D/g, "");
+  return raw === "" ? 0 : Number(raw);
+}
+
+// 数値を受け取り、範囲内に収めてからカンマ区切りで表示する
+function setAmountValue(value) {
+  const safe = Math.min(Math.max(value, 0), MAX_AMOUNT);
+  amountInput.value = safe.toLocaleString("ja-JP");
+}
+
+// 計算して結果を表示する（例：税込金額。税率10%は架空の例）
+function calculateAndRender() {
+  const amount = getAmountValue();
+  const withTax = Math.floor(amount * 1.1);
+  resultText.textContent = `税込 ${withTax.toLocaleString("ja-JP")} 円`;
+}
+
+function appendDigit(digit) {
+  const raw = amountInput.value.replace(/,/g, "").replace(/\D/g, "");
+  const nextRaw = raw === "0" ? digit : `${raw}${digit}`;
+  if (nextRaw.length > 9) return; // 9桁を超える入力は受け付けない
+  setAmountValue(Number(nextRaw));
+  calculateAndRender();
+}
+
+document.querySelectorAll("[data-digit]").forEach((button) => {
+  button.addEventListener("click", () => appendDigit(button.dataset.digit));
+});
+
+document.querySelectorAll("[data-step]").forEach((button) => {
+  button.addEventListener("click", () => {
+    setAmountValue(getAmountValue() + Number(button.dataset.step));
+    calculateAndRender();
+  });
+});
+
+document.querySelectorAll("[data-number-action]").forEach((button) => {
+  button.addEventListener("click", () => {
+    if (button.dataset.numberAction === "clear") {
+      setAmountValue(0);
+    } else {
+      const raw = String(getAmountValue());
+      setAmountValue(Number(raw.slice(0, -1)));
+    }
+    calculateAndRender();
+  });
+});
+
+// キーボードで直接入力したときも、カンマ区切りに整えて計算し直す
+amountInput.addEventListener("input", () => {
+  setAmountValue(getAmountValue());
+  calculateAndRender();
+});
+
+calculateAndRender();
+</script>
+</body>
+</html>
+```
+
+開いたら、次のように動けば成功です（税率10%は架空の計算例です）。
+
+- 「1」「2」「0」「0」「0」と押すと、入力欄が「12,000」、下に「税込 13,200 円」と出る
+- 「+1万」で「22,000」、「-1万」を何度押しても0より下にはならない
+- 「1字消す」で末尾が1桁消え、「全消去」で「0」に戻る
+- 入力欄にキーボードで「3a4,5」と打っても、数字だけが残って「345」になる
+
+スマホでの見え方は、Chromeの開発者ツール（F12）のデバイス表示に切り替えると確かめられます。
 
 ## 注意点
 
@@ -96,6 +252,11 @@ function appendDigit(digit) {
 - カンマ区切り表示と内部数値を分ける
 - スマホ幅では横にはみ出さないグリッドにする
 - 全消去や特殊ボタンは誤タップしにくい位置に置く
+
+## 使う場面／使わない場面
+
+- **使う場面**：金額や数量を何度も打ち直して試算する画面。「+1万」のような決まった増減をよく使う画面
+- **使わない場面**：小数や負の数、電話番号のような「数字の並び」を入れる欄。この例は0以上の整数だけを想定しています。また、入力欄が1つだけで一度入れれば終わりのフォームなら、`inputmode="numeric"` でスマホの数字キーボードを出すだけで十分です
 
 ## 実例
 

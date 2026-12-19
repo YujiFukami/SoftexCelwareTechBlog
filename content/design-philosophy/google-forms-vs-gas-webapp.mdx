@@ -5,6 +5,7 @@ slug: "google-forms-vs-gas-webapp"
 tags: ["設計思想", "Googleフォーム", "Google Apps Script", "Googleスプレッドシート", "業務改善"]
 description: "Googleスプレッドシートへの入力を効率化するときに、Googleフォームで十分なケースと、GAS Webアプリを作った方がよいケースを判断する考え方を整理します。"
 date: "2026-06-17"
+updated: "2026-12-19"
 image: "/articles/design-philosophy/google-forms-vs-gas-webapp/cover.png"
 ---
 
@@ -15,6 +16,13 @@ image: "/articles/design-philosophy/google-forms-vs-gas-webapp/cover.png"
 ただし、業務によってはGoogleフォームでは少し足りず、<Term>Google Apps Script</Term>で<Term>Webアプリ</Term>として専用の入力画面を作った方がよい場合があります。
 
 判断のポイントは、スプレッドシートとのデータの流れです。**一方通行でよいならGoogleフォーム、双方向に使いたいならGAS Webアプリ**という考え方を持つと整理しやすくなります。
+
+**この記事の前提**
+
+- 対象：Googleスプレッドシートで業務を管理していて、入力画面をGoogleフォームにするか、GAS（Google Apps Script）で作るかを迷っている人
+- 必要なもの：Googleアカウントとスプレッドシート。後半の最小例を試すなら、GASエディタ（スプレッドシートの「拡張機能 → Apps Script」）
+- 動かす場所：Googleフォームはブラウザで作ります。GAS Webアプリは、GASエディタにコードを貼って「デプロイ → ウェブアプリ」で公開します
+- 確認した時期：2026年12月。Googleフォームの機能は少しずつ増えるので、迷ったら最新のヘルプも確かめてください
 
 <figure>
   <a href="/articles/design-philosophy/google-forms-vs-gas-webapp/cover.png" target="_blank" rel="noreferrer">
@@ -51,12 +59,14 @@ Googleフォームは、入力項目を用意して回答を集める用途に�
 - 地域を選ぶと、配送方法や送料を変えたい
 - 在庫がない商品は選べないようにしたい
 - 予約済みの時間帯を選択肢から外したい
-- 顧客区分によって入力項目を出し分けたい
+- 顧客区分などの組み合わせに応じて、入力項目を細かく出し分けたい（選んだ答えで次の質問ページを変える程度なら、Googleフォームの「回答に基づいてセクションに移動」でもできます）
 - スプレッドシート上のルールに応じて入力チェックを変えたい
 
 ここで「Googleフォームでは絶対にできない」と断定するのは正確ではありません。<Term>Google Apps Script</Term>のForms Serviceを使えば、Googleフォームの項目や選択肢を更新すること自体は可能です。
 
 ただし、Googleフォームは固定的な回答フォームとして使う前提が強いため、回答者の入力内容やスプレッドシート上の状態に応じて、画面をリアルタイムに柔軟制御する業務画面としては使いづらいです。
+
+理由は、スクリプトで書き換えるのが「フォームそのもの」だからです。選択肢を更新すると、それ以降に開く全員に同じ内容が出ます。回答者が入力している途中の値を見て、その人の画面だけ合計金額を出したり、選択肢を変えたりすることはできません。
 
 ## GAS Webアプリなら双方向に連携しやすい
 
@@ -82,6 +92,98 @@ GAS Webアプリ
 ```
 
 この双方向の流れを作れるため、業務ルールに合わせた入力画面を作りやすくなります。
+
+## 双方向の最小例：商品マスタを読んで、合計をその場で出す
+
+「スプレッドシートを読んで画面を変える」がどういうことか、最小の注文画面で確かめます。準備するのは、スプレッドシートの2つのシートです（値は例です）。
+
+| シート | 1行目（見出し） | 2行目以降の例 |
+| --- | --- | --- |
+| 商品マスタ | 商品名・単価・在庫数 | りんご・300・10／みかん・200・0／ぶどう・800・3 |
+| 注文 | 日時・商品名・数量・金額 | （空のまま） |
+
+そのスプレッドシートの「拡張機能 → Apps Script」を開き、`Code.gs` に次のコードを貼ります。
+
+```javascript
+function doGet() {
+  return HtmlService.createHtmlOutputFromFile("index").setTitle("注文入力");
+}
+
+// 「商品マスタ」シート（A列：商品名、B列：単価、C列：在庫数）から、在庫のある商品だけ返す
+function getProducts() {
+  const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName("商品マスタ");
+  const rows = sheet.getDataRange().getValues().slice(1); // 1行目の見出しを除く
+  return rows
+    .filter(r => r[0] !== "" && Number(r[2]) > 0)
+    .map(r => ({ name: String(r[0]), price: Number(r[1]) }));
+}
+
+// 画面から受け取った注文を、もう一度マスタと照らして「注文」シートへ保存する
+function saveOrder(order) {
+  const product = getProducts().find(p => p.name === order.name);
+  if (!product) throw new Error("在庫のない商品です");
+  const qty = Number(order.qty);
+  if (!Number.isInteger(qty) || qty < 1) throw new Error("数量は1以上の整数で入れてください");
+
+  const total = product.price * qty; // 金額は画面の計算を信用せず、サーバー側で計算し直す
+  SpreadsheetApp.getActiveSpreadsheet().getSheetByName("注文")
+    .appendRow([new Date(), product.name, qty, total]);
+  return total;
+}
+```
+
+続けて、エディタの「＋ → HTML」で `index` という名前のファイルを作り、次の内容に置き換えます。
+
+```html
+<!DOCTYPE html>
+<html>
+<head>
+  <base target="_top">
+  <meta charset="utf-8">
+</head>
+<body>
+  <p><label>商品 <select id="product"></select></label></p>
+  <p><label>数量 <input id="qty" type="number" min="1" value="1"></label></p>
+  <p>合計：<span id="total">-</span> 円</p>
+  <button id="send">注文する</button>
+  <p id="msg"></p>
+  <script>
+    let products = [];
+    const $ = id => document.getElementById(id);
+
+    function updateTotal() {
+      const p = products.find(x => x.name === $("product").value);
+      const qty = Number($("qty").value);
+      $("total").textContent = p && qty >= 1 ? (p.price * qty).toLocaleString() : "-";
+    }
+
+    // 開いたときに、スプレッドシートの商品マスタを読んで選択肢を作る
+    google.script.run.withSuccessHandler(list => {
+      products = list;
+      for (const p of list) $("product").add(new Option(`${p.name}（${p.price}円）`, p.name));
+      updateTotal();
+    }).getProducts();
+
+    $("product").addEventListener("change", updateTotal);
+    $("qty").addEventListener("input", updateTotal);
+
+    $("send").addEventListener("click", () => {
+      $("msg").textContent = "送信中…";
+      google.script.run
+        .withSuccessHandler(total => { $("msg").textContent = `受け付けました（合計 ${total.toLocaleString()} 円）`; })
+        .withFailureHandler(err => { $("msg").textContent = err.message; })
+        .saveOrder({ name: $("product").value, qty: $("qty").value });
+    });
+  </script>
+</body>
+</html>
+```
+
+「デプロイ → 新しいデプロイ → ウェブアプリ」で公開し、表示されたURLを開きます。在庫が0の「みかん」は選択肢に出ず、「ぶどう」を選んで数量を3にすると、合計に「2,400」と出ます。「注文する」を押して「受け付けました（合計 2,400 円）」と表示され、「注文」シートに1行増えれば成功です。
+
+ポイントは2つです。1つは、画面を開いたときに `google.script.run`（画面からGASの関数を呼ぶ仕組み）で `getProducts` を呼び、スプレッドシートの今の在庫で選択肢を作っていることです。もう1つは、保存するときにもう一度マスタと照らし、金額をサーバー側で計算し直していることです。画面の表示は利用者の手元で書き換えられるため、保存する値は画面の計算を信用しません。
+
+Googleフォームでは、この「開くたびに在庫を見て選択肢を変える」「入力に合わせて合計を出す」の部分が難しくなります。
 
 ## 比較表で見る判断ポイント
 
@@ -158,6 +260,12 @@ Googleフォームで十分な場合は、無理に専用Webアプリを作る�
 一方で、スプレッドシート上のマスタ、料金表、在庫、予約枠を使って入力画面を制御したい場合は、GAS Webアプリとして設計した方が、現場に合うことがあります。
 
 「Googleフォームで足りるのか、GAS Webアプリにした方がよいのか」が分からない場合は、現在の管理表や入力フローを見ながら、必要なデータの流れを整理するのが最初の一歩です。
+
+## 使う場面／使わない場面
+
+- **Googleフォームを使う場面**：項目が固定で、回答を集めてスプレッドシートで確認・集計できればよいとき。まず短期間で始めたいとき
+- **GAS Webアプリを使う場面**：在庫・予約枠・料金表など、スプレッドシートの今の状態を見ながら入力させたいとき
+- **中間の手**：入力中の画面は変えなくてよく、送信後に金額を計算してメールで知らせる程度なら、Googleフォームの送信時にGASを動かす（フォーム送信時のトリガー）だけで足りることがあります
 
 ## 関連記事
 

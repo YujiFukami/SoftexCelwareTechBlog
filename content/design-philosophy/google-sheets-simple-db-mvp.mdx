@@ -11,7 +11,14 @@ image: "/articles/design-philosophy/google-sheets-simple-db-mvp/cover.png"
 
 業務改善系のWebアプリでは、最初から本格的なデータベースを用意するよりも、<Term>Googleスプレッドシート</Term>を簡易DBとして使った方が早い場面があります。
 
-この記事は、まだ実装済み事例ではなく、**MVP段階のアイデア整理**です。小規模な業務アプリや試作で、どこまでGoogleスプレッドシートをデータ保存先として使えるか、どこから本格DBへ移行すべきかを整理します。
+この記事は、まだ実装済み事例ではなく、**MVP段階のアイデア整理**です。MVP（Minimum Viable Product）は、業務に合うかを確かめるための、必要最小限の機能だけを持った最初の版のことです。小規模な業務アプリや試作で、どこまでGoogleスプレッドシートをデータ保存先として使えるか、どこから本格DBへ移行すべきかを整理します。
+
+**この記事の前提**
+
+- 対象：日報・予約・問い合わせなどの小さな業務アプリを、まず安く早く試したい人
+- 必要なもの：Googleアカウント、保存先にするGoogleスプレッドシート、Google Apps Script（GAS）の基本
+- 動かす場所：サンプルの `doPost` はスプレッドシートの「拡張機能 → Apps Script」に貼り、Webアプリとして公開します。`fetch` は呼び出す側のWebページのJavaScriptです
+- 確認した時期：2026年12月。GASやGoogle Sheets APIの利用上限は変わることがあるため、使う前に公式の情報を確かめてください
 
 <figure>
   <img src="/articles/design-philosophy/google-sheets-simple-db-mvp/cover.png" alt="Googleスプレッドシートを簡易DBとして使うMVP構成の解説図" />
@@ -76,16 +83,18 @@ Googleスプレッドシート
 
 GASに慣れている場合はこちらの方が始めやすいです。Googleスプレッドシート、Google Drive、PDF出力、メール通知などを同じGoogle Workspace内で扱えるため、小規模な業務改善とは相性が良いです。
 
-たとえば、登録処理だけなら次のような形で考えられます。
+たとえば、登録処理だけなら次のような形で考えられます。保存先のスプレッドシートに「データ」という名前のシートを作り、1行目に `ID`・`登録日時`・`名前`・`メール`・`メモ` の見出しを入れておきます。コードは、そのスプレッドシートの「拡張機能 → Apps Script」に貼ります。
 
 ```javascript
 function doPost(e) {
   const json = JSON.parse(e.postData.contents);
 
-  const ss = SpreadsheetApp.openById("スプレッドシートID");
+  // コンテナバインド（スプレッドシートから開いたスクリプト）なら、IDを書かずに開ける
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
   const sheet = ss.getSheetByName("データ");
 
   sheet.appendRow([
+    Utilities.getUuid(), // あとで更新・移行するときに行を特定するID
     new Date(),
     json.name,
     json.email,
@@ -96,14 +105,27 @@ function doPost(e) {
     .createTextOutput(JSON.stringify({ success: true }))
     .setMimeType(ContentService.MimeType.JSON);
 }
+
+// 公開する前に、エディタから動きを確かめるための関数
+function testDoPost() {
+  const e = {
+    postData: {
+      contents: JSON.stringify({ name: "テスト 花子", email: "test@example.com", memo: "動作確認" })
+    }
+  };
+  const res = doPost(e);
+  Logger.log(res.getContent()); // {"success":true} と出れば成功
+}
 ```
+
+エディタで `testDoPost` を選んで実行すると（初回は権限の確認が出ます）、実行ログに `{"success":true}` と出て、「データ」シートの末尾に1行増えます。`e.postData.contents` は、Webアプリに POST された本文の文字列です。
 
 このスクリプトは、GASエディタの「デプロイ」から「ウェブアプリ」として公開します。そのとき「次のユーザーとして実行」（自分か、アクセスしているユーザーか）と「アクセスできるユーザー」（自分のみ、組織内、全員など）を選びます。外部のWebアプリから呼ぶために「全員」にすると、URLを知っている人なら誰でもログインなしでデータを書き込めます。URLを社外に出さない、合言葉を送って照合するなど、書き込みを受け付ける相手を絞る工夫が必要です。
 
-Webアプリ側では、フォーム送信時にGASのWebアプリURLへPOSTします。
+Webアプリ側では、フォーム送信時にGASのWebアプリURLへPOSTします。URLは、デプロイ後に表示される `https://script.google.com/macros/s/…/exec` の形のものです。
 
 ```javascript
-await fetch("GASのWebアプリURL", {
+const res = await fetch("GASのWebアプリURL", {
   method: "POST",
   body: JSON.stringify({
     name: "山田太郎",
@@ -111,6 +133,7 @@ await fetch("GASのWebアプリURL", {
     memo: "問い合わせ内容"
   })
 });
+console.log(await res.json()); // { success: true } と出れば、シートに1行増えている
 ```
 
 ここで `Content-Type: application/json` のヘッダーをあえて付けていないのは、付けるとブラウザが本送信の前に確認用のリクエスト（CORSのプリフライト）を送り、GAS Webアプリはそれに応答できないため、送信が失敗するからです。ヘッダーを付けずに文字列を送ると、プリフライトの要らない単純なリクエストとして扱われます。GAS側では `e.postData.contents` の文字列を `JSON.parse` して使います。
@@ -162,13 +185,20 @@ Googleスプレッドシートを簡易DBとして使う構成は、次のよう
 - 予約枠を同時に取り合う
 - ステータスを見て次の処理を判断する
 
-このような処理では、読み取りと書き込みの間に別ユーザーの操作が入る可能性があります。GASで作る場合は<Term>LockService</Term>を使う、更新対象にIDを持たせる、追記中心の設計にするなど、同時実行を前提にした設計が必要です。
+このような処理では、読み取りと書き込みの間に別ユーザーの操作が入る可能性があります。たとえば在庫数を2人がほぼ同時に1つずつ減らすと、次の図の上の段のように、片方の減算が消えてしまいます。
+
+<figure>
+  <img src="/articles/design-philosophy/google-sheets-simple-db-mvp/stock-update-race.png" alt="在庫5の商品を利用者AとBがほぼ同時に読み、どちらも4を書き込んで在庫が3にならない様子と、LockServiceで順番に処理すると正しく3になる様子を並べた時間の流れの図" />
+  <figcaption>上は鍵なしで、AとBが同じ「5」を読んでどちらも「4」を書くため、1個分の減算が消えます。下は LockService で鍵を取ってから読み書きする場合で、Bは鍵が空くまで待つので正しく「3」になります。</figcaption>
+</figure>
+
+GASで作る場合は<Term>LockService</Term>を使う、更新対象にIDを持たせる、追記中心の設計にするなど、同時実行を前提にした設計が必要です。
 
 ### API制限を前提にする
 
 Google Sheets APIやGoogle Apps Scriptには、リクエスト数、実行時間、日次利用量などの制限があります。
 
-これらの制限の値は変わる可能性があります。実案件で使う場合は、必ず公式ドキュメントで最新のクォータを確認し、アクセスが増えたときに止まらない設計にします。
+これらの制限の値は変わる可能性があります。実案件で使う場合は、必ず公式ドキュメントで最新のクォータ（1日や1分あたりに使える回数・時間の上限）を確認し、アクセスが増えたときに止まらない設計にします。
 
 小規模な社内利用であれば問題になりにくい一方、一般公開サービスのように誰でも大量にアクセスできる構成には向きません。
 
@@ -221,6 +251,12 @@ Softex Celwareで扱うような業務改善では、Excel VBA、<Term>Google Ap
 - 本格的な管理画面を作る前に運用を検証したい
 
 特に「スマホ入力 × シート管理」の形は、導入コストと運用しやすさのバランスがよいです。
+
+## 使う場面／使わない場面
+
+- **使う場面**：利用者が数人〜数十人の社内業務で、管理者がシートを直接見て直したいとき。業務の流れがまだ固まっておらず、まず試したいとき
+- **使わない場面**：在庫の引き当てや予約枠の取り合いのように、同時の更新が多く、1件の食い違いも許されないとき。最初から<Term>Supabase</Term>やPostgreSQLなどの専用DBを使います
+- **代わりの手**：入力して記録するだけなら、画面を作らずGoogleフォームで足りることもあります（[GoogleフォームとGAS Webアプリの比較](/articles/design-philosophy/google-forms-vs-gas-webapp)）
 
 ## 関連記事
 

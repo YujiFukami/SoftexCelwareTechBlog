@@ -5,6 +5,7 @@ slug: "excel-vba-deprecation-myth"
 tags: ["Excel VBA", "VBA", "マクロ", "Office Scripts", "Office Add-ins", "Power Automate", "技術選定"]
 description: "Excel VBAやマクロは昔から「そのうち使えなくなる」と言われ続けています。VBA廃止説が繰り返される背景と、実務での現実的な使い分けを整理します。"
 date: "2026-06-01"
+updated: "2026-12-19"
 image: "/articles/summary/excel-vba-deprecation-myth/cover.png"
 ---
 
@@ -20,7 +21,13 @@ Excelを使った業務改善や社内ツール開発に関わっている人で
 
 たしかに、VBAは最新のWeb技術やクラウド型の自動化ツールと比べると、古い技術に見えます。マクロウイルス対策の流れで、インターネット由来のマクロ実行が厳しく制限されてきたことも事実です。
 
-しかし、現実の業務現場では、VBAは今でも多くのExcel業務で使われています。この記事では、VBA廃止説がなぜ何度も語られてきたのか、そして実務ではどう捉えるのが現実的なのかを整理します。
+しかし、現実の業務現場では、VBAは今でも多くのExcel業務で使われています。この記事では、VBA廃止説がなぜ何度も語られてきたのか、最近Microsoftが実際に何を変えたのか、そして実務ではどう捉えるのが現実的なのかを整理します。
+
+**この記事の前提**
+
+- 対象：Excel VBAで作ったツールを使っている、またはこれから作るかどうか迷っている人
+- 扱う範囲：主にWindowsのデスクトップ版Excel（Microsoft 365）のVBAです。Mac版やWeb版のExcelの事情は一部だけ触れます
+- 確認した時期：2026年12月。Microsoftの公開情報（Microsoft Learn、Microsoft 365 Developer Blog）をこの時点で確かめた内容です。将来の予定は変わることがあるので、判断の前に最新の公式情報を見直してください
 
 <figure>
   <img src="/articles/summary/excel-vba-deprecation-myth/cover.png" alt="Excel VBA廃止説の歴史と現実を整理した図" />
@@ -46,7 +53,7 @@ Excelを使った業務改善や社内ツール開発に関わっている人で
 
 ## なぜVBA廃止説は繰り返されるのか
 
-VBA廃止説が繰り返される理由は、大きく4つあります。
+VBA廃止説が繰り返される理由は、大きく6つあります。
 
 ### 1. 古い技術に見えるから
 
@@ -88,9 +95,28 @@ Microsoftは、インターネットから取得したOfficeファイル内の�
 
 このような変更があると、「マクロが禁止されるのでは」「VBAはもう使えなくなるのでは」という話が出やすくなります。
 
+具体的には、Windows版のMicrosoft 365では、2022年7月（Current Channel のバージョン2206）から、インターネットから取得したファイル（メールの添付やブラウザでダウンロードしたファイル）のマクロが既定でブロックされるようになりました。以前のような「コンテンツの有効化」ボタンは出ず、「セキュリティリスク」という赤い帯が表示されます。
+
 ここで重要なのは、問題になっているのは主に信頼できないファイルやインターネット経由の危険なマクロであり、すべての業務用マクロが同じ扱いではないことです。
 
-社内で管理されたファイル、信頼済みの場所、署名付きマクロなど、適切に管理された運用は残されています。
+Microsoftの説明では、ファイルのプロパティで「ブロックの解除」をする、信頼できる場所（Trusted Locations）に置く、信頼済みの発行元のデジタル署名を付ける、といった方法で、信頼できるファイルのマクロは今も動かせます。社内で管理されたファイルを適切に運用すれば、業務用マクロは使い続けられます。
+
+### 5. VBScriptの廃止が「VBAの廃止」と混同されやすいから
+
+2023年10月、MicrosoftはWindowsのVBScript（`.vbs`ファイルで動かす、Windows付属の簡易スクリプト言語）を将来廃止すると発表しました。名前が似ているため「VBAも廃止される」と受け取られがちですが、廃止されるのはVBScriptです。
+
+ただし、VBAにまったく関係がないわけではありません。2025年9月9日のMicrosoft 365 Developer Blogの記事「Prepare your VBA projects for VBScript deprecation in Windows」では、影響を受けるVBAとして次の2つが挙げられています。
+
+- VBAから外部の `.vbs` ファイルを実行している
+- 正規表現のために `VBScript.RegExp`（参照設定の「Microsoft VBScript Regular Expressions 5.5」）を使っている
+
+同じ記事によると、廃止は3段階で進みます。2026年から2027年ごろまではVBScriptが既定で有効なまま（第1段階）、その後、既定で無効になり（第2段階）、最後に将来のWindowsから削除されます（第3段階、時期は未定）。正規表現については、Microsoft 365のバージョン2508（ビルド19127.20154）以降、RegExpのクラスがVBA自体に組み込まれ、外部の参照なしで使えるようになっています。
+
+### 6. 新しいOutlookがVBAに対応していないから
+
+Windows向けの「新しいOutlook」は、VBAとマクロに対応していません（Microsoft Learn、2026年5月更新のページで確認）。代わりの手段として、Power Automate、Microsoft Graph、Office Add-ins（Office.js）が案内されています。従来のOutlook（クラシック版）では、引き続きVBAが動きます。
+
+Outlookの自動化にVBAを使っている現場にとっては、実際に影響のある変化です。ただし、これはOutlookの話で、ExcelのVBAが使えなくなるという発表ではありません。
 
 ## 歴史的には「終了説」が何度も出ている
 
@@ -101,7 +127,8 @@ Microsoftは、インターネットから取得したOfficeファイル内の�
 | 1990年代 | VBAがExcelやOfficeに定着 | 業務自動化の標準的な手段として広がる |
 | 2000年代 | .NET / VSTOが登場 | 「これからは.NETでは」という見方が出る |
 | 2010年代 | Office Add-insが登場 | Web技術ベースのOffice拡張が注目される |
-| 2020年代 | Office Scripts、Power Automate、マクロセキュリティ強化 | 「マクロ終了」「VBA不要」という話が再燃 |
+| 2020年代前半 | Office Scripts、Power Automate、インターネット由来のマクロを既定でブロック（2022年） | 「マクロ終了」「VBA不要」という話が再燃 |
+| 2023年〜 | WindowsのVBScript廃止の発表（2023年）、新しいOutlookがVBA非対応 | 名前の似たVBScriptや、Outlookの話が「VBA廃止」と混同される |
 
 新しい技術が出るたびに、「今度こそVBAは終わるのでは」という話が繰り返されてきました。
 
@@ -111,7 +138,7 @@ Microsoftは、インターネットから取得したOfficeファイル内の�
 
 VBAが今も使われる理由は、単に昔からあるからではありません。業務現場における合理的な理由があります。
 
-## 既存資産が膨大にある
+### 既存資産が膨大にある
 
 多くの会社には、長年使われてきたExcelファイルがあります。
 
@@ -127,7 +154,7 @@ VBAが今も使われる理由は、単に昔からあるからではありま�
 
 既存業務に深く入り込んだExcelマクロを、すべて別技術に置き換えるには、大きなコストと時間がかかります。そのため、現実的には「使えるものは保守しながら使う」という判断になりやすいです。
 
-## 導入コストが低い
+### 導入コストが低い
 
 VBAの強みは、Excelさえあれば始めやすいことです。
 
@@ -137,7 +164,7 @@ VBAの強みは、Excelさえあれば始めやすいことです。
 
 もちろん、すべての業務をVBAで行うべきではありません。しかし、「まず現場の作業を少し楽にする」「今あるExcelを改善する」という目的では、VBAは今でも有効です。
 
-## Excel利用者が多い
+### Excel利用者が多い
 
 Excelは多くの業務現場で使われています。
 
@@ -153,7 +180,7 @@ Excelは多くの業務現場で使われています。
 
 Excelが業務現場の共通言語になっているからこそ、VBAも残り続けています。
 
-## 現場の小回りが利く
+### 現場の小回りが利く
 
 VBAは、現場の細かな要望に対応しやすい技術です。
 
@@ -207,6 +234,8 @@ Microsoftは、VBAを積極的に最新技術として大きく進化させて�
 
 一方で、Microsoft LearnにはVBAの公式ドキュメントが存在し、OfficeでVBAを使うための情報も公開されています。Office ScriptsやOffice Add-insの公式情報も整備されています。
 
+2026年12月時点で調べた範囲では、Microsoftが「ExcelのVBAを廃止する」と発表した公式情報は見つかりませんでした。前述の2025年9月のVBScriptの記事でも、VBAは「Officeの作業を自動化し機能を広げるもの」として、今使われている前提で書かれています。それどころか、正規表現の機能をVBA本体に取り込むという、VBAを使い続ける人向けの手当てもされています。
+
 この状況を見ると、次のように考えるのが自然です。
 
 - 既存のデスクトップOffice利用者向けには、VBA互換性を維持する
@@ -217,6 +246,15 @@ Microsoftは、VBAを積極的に最新技術として大きく進化させて�
 ただし、「Microsoftが将来にわたってVBAを必ず残す」と断定することはできません。将来の仕様変更やセキュリティ方針変更はあり得ます。
 
 そのため、実務では「VBAが使えるうちは既存資産を活かす」「新規開発では用途に応じて別技術も検討する」というバランスが重要です。
+
+## 今あるVBAで確かめておくこと
+
+廃止説に振り回されないために、実際に影響が出る可能性のある点だけを、手元のブックで確かめておくと安心です。
+
+- **`.vbs`を呼び出していないか**：コード内で `.vbs` や `wscript`、`cscript` を検索します。VBScriptが既定で無効になると動かなくなります
+- **`VBScript.RegExp`を使っていないか**：`CreateObject("VBScript.RegExp")` や、参照設定の「Microsoft VBScript Regular Expressions 5.5」を探します。Microsoft 365のバージョン2508以降なら、VBAに組み込まれたRegExpに置き換えられます
+- **Outlookを操作していないか**：ExcelのVBAからOutlookでメールを送る処理は、利用者が新しいOutlookに切り替えると動かない可能性があります（ExcelのVBAからOutlookを操作する従来の方法は、クラシック版のOutlookがあることを前提にしています）
+- **配布の仕方**：メール添付やダウンロードで配ると、マクロがブロックされます。共有フォルダや信頼できる場所への配置、ブロックの解除の手順を、利用者向けにまとめておきます
 
 ## まとめ
 
@@ -248,4 +286,7 @@ VBA廃止説をそのまま信じるのではなく、実際の業務内容、�
 - [Microsoft Learn: Getting started with VBA in Office](https://learn.microsoft.com/en-us/office/vba/library-reference/concepts/getting-started-with-vba-in-office)
 - [Microsoft Learn: Office Scripts in Excel](https://learn.microsoft.com/en-us/office/dev/scripts/overview/excel)
 - [Microsoft Learn: Office Add-ins platform overview](https://learn.microsoft.com/en-us/office/dev/add-ins/overview/office-add-ins)
-- [Microsoft Learn: Macros from the internet are blocked by default in Office](https://learn.microsoft.com/en-us/deployoffice/security/internet-macros-blocked)
+- [Microsoft Learn: Macros from the internet are blocked by default in Office](https://learn.microsoft.com/en-us/microsoft-365-apps/security/internet-macros-blocked)
+- [Microsoft 365 Developer Blog: Prepare your VBA projects for VBScript deprecation in Windows（2025年9月9日）](https://devblogs.microsoft.com/microsoft365dev/how-to-prepare-vba-projects-for-vbscript-deprecation/)
+- [Windows IT Pro Blog: VBScript deprecation: Timelines and next steps](https://techcommunity.microsoft.com/blog/windows-itpro-blog/vbscript-deprecation-timelines-and-next-steps/4148301)
+- [Microsoft Learn: VBA, Macros, and Custom Flows Alternatives（新しいOutlook）](https://learn.microsoft.com/en-us/microsoft-365-apps/outlook/get-started/vba-alternatives)

@@ -5,6 +5,7 @@ slug: "clickonce-runtimeidentifiers-win-error"
 tags: ["VSTO", "ClickOnce", ".NET Framework", "NuGet", "RuntimeIdentifier"]
 description: "VSTOプロジェクトのClickOnce発行時に Your project file doesn't list 'win' as a RuntimeIdentifier と出る場合の原因と、旧形式csprojへRuntimeIdentifiersを追加する対策を整理します。"
 date: "2026-05-18"
+updated: "2026-12-19"
 ---
 
 ## 概要
@@ -18,7 +19,16 @@ and then re-run NuGet restore.
 ```
 
 .NET Framework 4.8の旧形式csprojでは、もともと<Term>RuntimeIdentifier</Term>を強く意識しないことが多いです。
-しかし、参照先にSDK形式のcsprojや<Term>NuGet</Term>の`PackageReference`を使ったプロジェクトがあると、復元時にランタイムIDの検証が入り、VSTO側にも指定を求められることがあります。
+しかし、参照先にSDK形式のcsprojや<Term>NuGet</Term>の`PackageReference`を使ったプロジェクトがあると、復元時にランタイムIDの検証が入り、VSTO側にも指定を求められることがあります。ランタイムID（RID）は、`win-x64` のように「どのOS・CPU向けか」を表す名前です。
+
+この記事では、このエラーの起き方と、csprojに `RuntimeIdentifiers` を1行足して直す手順をまとめます。
+
+**この記事の前提**
+
+- 対象：.NET Framework 4.8 の<Term>VSTO</Term>アドインを、Visual Studioから<Term>ClickOnce</Term>で発行している人
+- 必要なもの：Visual Studio（2022以降）と、アドインのプロジェクトのcsprojを書き換える権限
+- 直す場所：VSTOアドイン側の `.csproj`（参照先のプロジェクトではありません）
+- 確認した時期：2026年5月に起きた事例をもとにしています（2026年12月に記述を見直し）。同じエラー文はNuGetの不具合報告でも挙がっており、出る条件は版によって変わることがあります
 
 ## 原因
 
@@ -28,28 +38,39 @@ and then re-run NuGet restore.
 - 親プロジェクトは旧形式csproj
 - 参照先にSDK形式csprojがある
 - 参照先がAvalonDockやAvalonEditなどのNuGetパッケージを使っている
-- Visual StudioやNuGetターゲットの更新でRID検証が厳しくなる
+- Visual StudioやNuGetの更新のあとで出始める（筆者の環境では、更新後に急に出るようになりました）
 
-この場合、VSTO側のcsprojは古い形式のままでも、NuGet復元時には`win`、`win-x86`、`win-x64`、`win-arm64`などのランタイムIDを見に行くことがあります。
+この場合、VSTO側のcsprojは古い形式のままでも、NuGet復元時には`win`、`win-x86`、`win-x64`、`win-arm64`などのランタイムIDを見に行くことがあります。どれを求められるかは、プロジェクトのプラットフォーム設定によって変わります（Any CPU なら `win`、x86 なら `win-x86` が目安）。
+
+流れを図にすると、次のようになります。
+
+<figure>
+  <img src="/articles/vsto/clickonce-runtimeidentifiers-win-error/rid-check-flow.png" alt="旧形式のVSTOアドインがSDK形式の参照先を通してNuGetパッケージを使い、復元結果にwin向けの情報がないためビルド時の確認でエラーになる流れと、RuntimeIdentifiersを書く対策を示した図" />
+  <figcaption>参照先のNuGetパッケージの情報がVSTO側に引き継がれ、ビルド時に「win向けの情報があるか」を確かめる所で止まります（筆者の理解による目安の図です）。</figcaption>
+</figure>
 
 ## 解決策
 
 VSTOプロジェクトの`.csproj`に、`RuntimeIdentifiers`を追加します。
 まずは最初の`PropertyGroup`に入れるのが分かりやすいです。
 
+旧形式のcsprojは、ソリューション エクスプローラーでプロジェクトを右クリック →「プロジェクトのアンロード」→ もう一度右クリック →「プロジェクト ファイルの編集」で開けます。書き換えたら保存し、「プロジェクトの再読み込み」で戻します。
+
 <CopyCode language="xml" filename="csproj-runtimeidentifiers.xml" src="/articles/vsto/clickonce-runtimeidentifiers-snippet.xml" />
 
-ポイントは、`RuntimeIdentifier`単数形ではなく、`RuntimeIdentifiers`複数形を使うことです。
-また、`win`だけでなく、`win-x86`、`win-x64`、`win-arm64`まで入れておく方が安全です。
+ポイントは、`RuntimeIdentifier`単数形ではなく、`RuntimeIdentifiers`複数形を使うことです。単数形は「この1つのRID向けにビルドする」という意味の別の設定です。複数形は「復元のときに、これらのRID向けの情報も用意しておく」という指定です。
+また、`win`だけでなく、`win-x86`、`win-x64`、`win-arm64`まで入れておくと、プラットフォーム設定を変えたときにも同じエラーで止まりにくくなります。
 
 ## 追加後にやること
 
 設定を追加したら、古い復元結果が残っている可能性があるため、次を行います。
 
-1. 対象プロジェクトの`obj`フォルダを削除する
-2. NuGet復元をやり直す
-3. Visual Studioでビルドする
+1. Visual Studioを閉じ、VSTOプロジェクトのフォルダにある`obj`フォルダを削除する
+2. Visual Studioでソリューションを開き直し、ソリューションを右クリック →「NuGet パッケージの復元」を実行する
+3. 「ソリューションのリビルド」を実行する
 4. ClickOnce発行を再実行する
+
+ビルドがエラーなく終わり、発行先に新しい版のフォルダ（`Application Files\アドイン名_1_0_0_1` のような名前）ができれば成功です。
 
 古い`project.assets.json`が残っていると、csprojを直しても同じエラーが出続けることがあります。
 そのため、`obj`フォルダの削除までセットで行うのが確実です。
@@ -57,11 +78,11 @@ VSTOプロジェクトの`.csproj`に、`RuntimeIdentifiers`を追加します�
 ## 注意点
 
 - この指定はClickOnceの配布物を増やすためのものではなく、NuGet復元時のランタイムID検証を通すための指定です。
-- `win`だけで通る場合もありますが、環境によっては4つのRIDを期待されることがあります。
+- `win`だけで通る場合もありますが、プラットフォーム設定によっては別のRIDを求められるため、4つまとめて書いておくと手戻りが減ります。
 - `NuGetAuditMode`などで抑止するより、必要なRuntimeIdentifiersを素直に宣言する方が分かりやすいです。
 - 発行先や`app.publish`がOneDrive配下にある場合は、別途ファイルロックによる削除失敗にも注意が必要です。
 
-## 向いている場面
+## 使う場面／使わない場面
 
 この対策は、次のような状況で使います。
 
@@ -73,6 +94,8 @@ VSTOプロジェクトの`.csproj`に、`RuntimeIdentifiers`を追加します�
 
 VSTOアドインでは、WPF画面やコードビューア部品を別プロジェクト化するほど、このようなビルド設定の境界問題が出やすくなります。
 エラー文に`RuntimeIdentifier`や`win`が出てきたら、まずcsprojの`RuntimeIdentifiers`指定を確認すると切り分けが早くなります。
+
+一方、エラー文が違う場合は、この対策では直りません。たとえば .NET 8 以降のSDK形式のプロジェクトで `win10-x64` のような古い書き方のRIDが通らない場合は、`win-x64` のような書き方に直すのが先です。また、発行時に `app.publish` フォルダが消せずに止まる場合は、ファイルの掴みっぱなし（OneDriveの同期など）を疑います（[OneDrive配下のVSTO ClickOnce発行でapp.publishを削除してから発行する](/articles/vsto/onedrive-app-publish-delete-before-clickonce)）。
 
 ## まとめ
 

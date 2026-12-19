@@ -5,6 +5,7 @@ slug: "drive-image-thumbnail-url"
 tags: ["GAS", "Google Drive", "DriveApp", "画像表示", "Webアプリ"]
 description: "GAS WebアプリやスプレッドシートでGoogle Drive画像を表示するとき、uc?export=viewではなくthumbnail URLを使って安定表示する方法を解説します。"
 date: "2026-06-17"
+updated: "2026-12-19"
 ---
 
 ## はじめに
@@ -17,7 +18,14 @@ date: "2026-06-17"
 https://drive.google.com/uc?export=view&id=FILE_ID
 ```
 
-ただ、近年はこのURLを直接埋め込むと、画像が割れアイコンになって表示されないことがあります。Drive画像をWebアプリやスプレッドシート上で見せる場合は、表示用のURLを分けて考えるのが安全です。
+ただ、2024年の初めごろから、このURLを直接埋め込むと画像が割れアイコン（読み込めなかった印）になって表示されない、という報告が多くあります。Googleが Drive のファイルの読み込み方を変えた影響と見られています。Drive画像をWebアプリやスプレッドシート上で見せる場合は、表示用のURLを分けて考えるのが安全です。
+
+**この記事の前提**
+
+- 対象：GAS（Google Apps Script）のWebアプリやスプレッドシートで、Google Drive に保存した写真を表示したい人
+- 必要なもの：Googleアカウント、写真を入れた Drive のフォルダ、GASエディタ（script.google.com か、スプレッドシートの「拡張機能 → Apps Script」）
+- 動かす場所：コードは GAS エディタに貼ります。Webアプリは「デプロイ → ウェブアプリ」で公開して開きます
+- 確認した時期：2026年12月。`thumbnail` のURLは Google が公式に説明していない仕組みで、将来変わる可能性があります
 
 ## 使う場面
 
@@ -36,13 +44,15 @@ https://drive.google.com/thumbnail?id=FILE_ID&sz=w1000
 
 `sz=w1000`は、横幅1000px相当のサムネイルを要求する指定です。一覧表示なら`w300`、帳票やプレビューなら`w1000`のように、用途に合わせて調整します。
 
+このURLを開くと、Drive が画像を指定した大きさに縮小した版を返します。
+
 対象ファイルは、表示する側から読める共有設定になっている必要があります。GASで作成したファイルなら、保存直後に<Term>DriveApp</Term>で共有設定を付けます。
 
 ```javascript
 file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
 ```
 
-機密写真を扱う場合は、リンクを知っている人が閲覧できる設定にしてよいかを、先に運用側で確認してください。
+機密写真を扱う場合は、リンクを知っている人が閲覧できる設定にしてよいかを、先に運用側で確認してください。会社や学校の Google Workspace では、管理者が「リンクを知っている全員」への共有を禁止していて、この行がエラーになることもあります。
 
 ## 表示用と開く用のURLを分ける
 
@@ -67,6 +77,30 @@ Webアプリ側では、サムネイルを表示しつつ、クリックでDrive
 
 この形にしておくと、一覧では軽く見せ、詳細確認は別タブで行う導線を作れます。
 
+### 使用例：フォルダの写真を一覧表示するWebアプリ
+
+上の `buildPhotoUrls_` を使って、Drive のフォルダにある画像を並べる最小のWebアプリです。GAS エディタの `コード.gs` に、`buildPhotoUrls_` と一緒に貼ります。`FOLDER_ID` は、フォルダを開いたときのURL（`https://drive.google.com/drive/folders/〇〇`）の `〇〇` の部分に置き換えます。
+
+```javascript
+const FOLDER_ID = 'ここにフォルダのID';
+
+function doGet() {
+  const files = DriveApp.getFolderById(FOLDER_ID).getFiles();
+  let html = '<h1>写真一覧</h1>';
+  while (files.hasNext()) {
+    const file = files.next();
+    if (!file.getMimeType().startsWith('image/')) continue; // 画像以外は飛ばす
+    const urls = buildPhotoUrls_(file.getId());
+    html += '<a href="' + urls.open + '" target="_blank" rel="noopener">'
+      + '<img src="' + urls.thumb + '" alt="写真" style="width:300px;height:auto;margin:4px;">'
+      + '</a>';
+  }
+  return HtmlService.createHtmlOutput(html).setTitle('写真一覧');
+}
+```
+
+「デプロイ → 新しいデプロイ → ウェブアプリ」で公開し、表示されたURLを開きます。フォルダ内の写真が横幅300pxで並び、クリックすると Drive の表示ページが別タブで開けば成功です。割れアイコンになる写真は、共有設定が「リンクを知っている全員」になっているかを確かめます。
+
 ## Drive URLからfileIdを取り出す
 
 ユーザー入力やシート保存値としてDrive URLを持っている場合は、URLからファイルIDを取り出してthumbnail URLを組み立てます。
@@ -79,14 +113,21 @@ function driveIdFromUrl_(url) {
   const byQuery = text.match(/[?&]id=([^&]+)/);
   if (byQuery) return decodeURIComponent(byQuery[1]);
 
-  const byPath = text.match(/\/d\/([^/]+)/);
+  const byPath = text.match(/\/d\/([^/?#]+)/);
   if (byPath) return decodeURIComponent(byPath[1]);
 
   return '';
 }
 ```
 
-`https://drive.google.com/file/d/FILE_ID/view`形式と、`?id=FILE_ID`形式の両方を扱えるようにしておくと、後から保存形式が混ざっても対応しやすくなります。
+`https://drive.google.com/file/d/FILE_ID/view`形式と、`?id=FILE_ID`形式の両方を扱えるようにしておくと、後から保存形式が混ざっても対応しやすくなります。どちらにも当てはまらないURL（フォルダのURLなど）では空文字を返すので、呼び出し側で空かどうかを確かめます。
+
+| 渡したURL（IDは例） | 戻り値 |
+| --- | --- |
+| `https://drive.google.com/file/d/1AbCdEf/view?usp=sharing` | `1AbCdEf` |
+| `https://drive.google.com/open?id=1AbCdEf` | `1AbCdEf` |
+| `https://drive.google.com/uc?export=view&id=1AbCdEf` | `1AbCdEf` |
+| `https://drive.google.com/drive/folders/1XyZ` | `''`（空文字） |
 
 ## スプレッドシートで表示する場合
 
@@ -110,6 +151,20 @@ function setPhotoLink_(sheet, row, col, fileId) {
 
 一覧性を優先するならリンク、セル内で見た目も確認したいなら<Term>IMAGE関数</Term>というように使い分けます。
 
+3つの関数を組み合わせると、シートに保存した Drive のURLから、画像とリンクを並べて出せます。上の3つの関数と一緒にスプレッドシートの「拡張機能 → Apps Script」に貼り、URLを自分の写真のものに置き換えて `testPhotoCell` を実行します。
+
+```javascript
+function testPhotoCell() {
+  const sheet = SpreadsheetApp.getActiveSheet();
+  const fileId = driveIdFromUrl_('https://drive.google.com/file/d/ここにファイルID/view');
+  if (!fileId) throw new Error('URLからファイルIDを取り出せませんでした');
+  setImageFormula_(sheet, 2, 2, fileId); // B2 に画像
+  setPhotoLink_(sheet, 2, 3, fileId);    // C2 に「写真を見る」リンク
+}
+```
+
+B2 に写真が、C2 に「写真を見る」が出れば成功です。`IMAGE` 関数は、既定ではセルの大きさに合わせて縮小するので、写真が小さいときは行の高さと列の幅を広げます。
+
 ## 注意点
 
 - `uc?export=view`は`<img>`埋め込み用としては使わない
@@ -117,6 +172,12 @@ function setPhotoLink_(sheet, row, col, fileId) {
 - 保存直後はサムネイル生成が間に合わず、数秒後の再読み込みで表示されることがある
 - Driveファイルの共有設定は、機密性と運用範囲を確認してから決める
 - シートの`IMAGE`関数に使うURLもthumbnail URLにする
+
+## 使う場面／使わない場面
+
+- **使う場面**：社内向けの GAS Webアプリや管理表で、Drive の写真を手軽に一覧表示したいとき
+- **使わない場面**：「リンクを知っている全員」に共有できない機密の写真を扱うとき。この場合は、GAS 側で `file.getBlob()` から画像を読み、Base64（文字列に変換した画像データ）にして画面に埋め込むなど、共有設定に頼らない方法を検討します
+- **注意が要る場面**：多くの人が使う公開サービスの中心にするとき。公式に説明されていないURLなので、表示されなくなったときに気づける仕組みを用意します
 
 ## 関連記事
 

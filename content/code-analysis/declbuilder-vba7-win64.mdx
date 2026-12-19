@@ -29,9 +29,16 @@ VBAでは、32bit、64bit、VBA6互換のために、同じAPI宣言を `#If VBA
 
 `FindWindow` はウィンドウのハンドルを返すため、64bit では戻り値を `LongPtr` にします。一方、`Sleep` のように引数がミリ秒の数値（`DWORD`）だけのAPIは、64bitでも `Long` のままで、変わるのは `PtrSafe` の有無だけです。
 
-これを単純にパースすると、同じ `FindWindow` が3つの宣言として抽出されてしまいます。しかし実際には、環境ごとに本体が違うだけで、利用者から見れば1つのAPI宣言です。
+これを単純にパース（ソースを読んで構造に分解）すると、同じ `FindWindow` が3つの宣言として抽出されてしまいます。しかし実際には、環境ごとに本体が違うだけで、利用者から見れば1つのAPI宣言です。
 
-この問題を解くのが、分岐ごとに見つかった宣言断片を、名前単位でまとめる `DeclBuilder` パターンです。
+この問題を解くのが、分岐ごとに見つかった宣言断片を、名前単位でまとめる `DeclBuilder` パターンです。DeclBuilder は「宣言（Declaration）を組み立てる（Build）係」という意味で付けた名前で、決まったライブラリ名ではありません。
+
+**この記事の前提**
+
+- 対象：VBAのソースを読み込んで、宣言の一覧や検索、参照の解決を行うツール（解析ツールやエディタの拡張など）を作っている人
+- 必要な知識：C# の基本と、VBAの `#If VBA7` / `#If Win64` による条件付きコンパイルの考え方
+- 動かす場所：解析ツール側のC#コードです。VBAのコードそのものを書き換える話ではありません
+- 確認した時期：2026年12月。記事のコードは抜粋で、足りない定義を補った最小のコンソールアプリ（.NET）で、下の「動かすとどうなるか」の結果を確かめています
 
 ## こんな場面で使えます
 
@@ -128,6 +135,13 @@ public static IReadOnlyList<VbDeclaration> Build(
 }
 ```
 
+全体の流れを図にすると、次のようになります。
+
+<figure>
+  <img src="/articles/code-analysis/declbuilder-vba7-win64/declbuilder-flow.png" alt="Parserが出したFindWindowの断片3件を、DeclBuilderが名前で1件のVbDeclarationに束ね、検索用のCodeと書き戻し用のMergedCodeに分けて使う流れの図" />
+  <figcaption>分岐ごとの断片3件を名前で1件に束ね、検索や一覧には Code、ファイルへの書き戻しには MergedCode を使います。</figcaption>
+</figure>
+
 ## 設計のポイント
 
 `Code` は検索や一覧表示に使う代表コード、`MergedCode` はファイルへ書き戻せる完全なコード、と役割を分けます。
@@ -185,6 +199,43 @@ private static void AppendVba7Part(StringBuilder sb, DeclBuilderEntry e, string 
 
 検索、参照解決、UI表示では1エントリとして扱い、エクスポートでは `MergedCode` を使って元の分岐構造を復元します。
 
+## 動かすとどうなるか
+
+冒頭の `FindWindow` の宣言（12行）を読み込んだ場合で確かめます。<Term>Parser</Term>からは、次の3つの断片が渡ってきます。行番号は、冒頭のコードの1行目を1と数えたものです。
+
+| 名前 | 分岐（Branch） | 行 | 戻り値の型 |
+| --- | --- | --- | --- |
+| `FindWindow` | `Vba7Win64` | 3〜4 | `LongPtr` |
+| `FindWindow` | `Vba7Win32` | 6〜7 | `Long` |
+| `FindWindow` | `NotVba7` | 10〜11 | `Long`（`PtrSafe` なし） |
+
+これを `Build` に渡すと、結果は1件になります。
+
+```text
+件数: 1
+Name=FindWindow StartLine=3 EndLine=11
+--- Code ---
+Public Declare PtrSafe Function FindWindow Lib "user32" Alias "FindWindowA" _
+    (ByVal lpClassName As String, ByVal lpWindowName As String) As LongPtr
+--- MergedCode ---
+#If VBA7 Then
+    #If Win64 Then
+        Public Declare PtrSafe Function FindWindow Lib "user32" Alias "FindWindowA" _
+            (ByVal lpClassName As String, ByVal lpWindowName As String) As LongPtr
+    #Else
+        Public Declare PtrSafe Function FindWindow Lib "user32" Alias "FindWindowA" _
+            (ByVal lpClassName As String, ByVal lpWindowName As String) As Long
+    #End If
+#Else
+    Public Declare Function FindWindow Lib "user32" Alias "FindWindowA" _
+        (ByVal lpClassName As String, ByVal lpWindowName As String) As Long
+#End If
+```
+
+`Code` には代表として Win64 側の宣言だけが入り、`MergedCode` には冒頭と同じ `#If` の入れ子が戻っています。3つ目の断片の名前を `findwindow` と小文字で渡しても、同じ1件にまとまります。
+
+この出力は、記事で省いた `DeclarationKind` などの定義を最小限に補ったコンソールアプリで確かめたものです。`Indent` は「各行の先頭に字下げを足して改行でつなぐ」だけの実装にしています。
+
 ## 注意点・ハマりポイント
 
 - 同じ名前の宣言を1つにまとめるときは、大文字小文字を区別しない比較にします。VBAは基本的に識別子の大文字小文字を区別しません。
@@ -195,7 +246,13 @@ private static void AppendVba7Part(StringBuilder sb, DeclBuilderEntry e, string 
 
 ## 実際の活用事例
 
-VBA解析ツールでは、`FindWindow` のようなWin32 API宣言が3件に分裂して表示される問題を、DeclBuilderで解消しました。呼び出し元の<Term>Resolver</Term>から見ると `FindWindow` は1つの宣言になり、エクスポート時には元の `#If VBA7` 構造を保てます。
+VBA解析ツールでは、`FindWindow` のようなWin32 API宣言が、一覧に3件に分かれて表示される問題が起きがちです。DeclBuilderでまとめると、呼び出し元を探す<Term>Resolver</Term>（名前がどの宣言を指すかを決める処理）から見て `FindWindow` は1つの宣言になり、エクスポート時には元の `#If VBA7` 構造を保てます。
+
+## 使う場面／使わない場面
+
+- **使う場面**：VBAのソースを解析して、宣言の一覧・検索・ジャンプを作るとき。特に、32bit／64bit両対応のために `#If` で同じ `Declare` を何度も書いたコードを扱うとき
+- **使わない場面**：VBAのコードを動かすだけ、またはExcelの中で宣言を書くだけのとき。この場合は `#If VBA7` の書き分けをそのまま使えばよく、DeclBuilderは要りません
+- **注意が要る場面**：分岐の中で `Sub` と `Function` を書き分けるなど、同じ名前で種類（`Kind`）が違う宣言があるとき。この記事のコードは最初の断片の種類を採用するので、食い違いを警告するなどの処理を足します
 
 ## まとめ
 

@@ -21,7 +21,14 @@ AIに解析を依頼する場合も、`.xlsm` をそのまま渡すだけでは�
 - `article_candidates.md`: 記事化・資産化できそうな候補を整理する
 - `workbook_info.json`: ファイル構成を機械的に扱える形で残す
 
-この記事では、この分離フローの考え方を説明します。
+この記事では、この分離フローの考え方と、最初の「分離」を行うVBAマクロの例を紹介します。
+
+**この記事の前提**
+
+- 対象：手元に溜まったExcel VBAのブックを棚卸しして、AIに読ませたり記事や部品にしたりしたい人
+- 必要なもの：Windows版のExcel（Microsoft 365）。分離のマクロを動かすには、Excelの「トラスト センターの設定」→「マクロの設定」で「VBA プロジェクト オブジェクト モデルへのアクセスを信頼する」をオンにします
+- 動かす場所：分離のマクロは、VBAエディタ（Alt+F11）の標準モジュールに貼って実行します。その後の解析（`summary.md` などを作る部分）は、分離したテキストを読むだけなので、Pythonなど好きな言語で作れます
+- 確認した時期：2026年12月。この環境のExcelで、分離のマクロが動くことを確かめました
 
 ## こんな場面で使えます
 
@@ -72,6 +79,118 @@ Excel VBAブックは、最低限次の単位で分けると扱いやすくな�
 UserFormを書き出すと、コードとフォーム定義の `.frm` と一緒に、配置した部品のデータを持つバイナリの `.frx` ができます。`.frx` はテキストとして読めないため、解析では `.frm` だけを読みます。シートやThisWorkbookのコードは、書き出すと `.cls` になります。`Sheet1.md` はVBAの書き出し機能で出るファイルではなく、シート名や見出しを書き留めるために自分で作るメモです。
 
 この単位に分けると、「どの技術が含まれているか」「どこに公開リスクがあるか」「どの記事にできるか」を分けて判断できます。
+
+## 分離するマクロの例
+
+ブックの中のモジュールを、上の表のフォルダへ書き出すマクロです。VBAの部品を表す `VBComponent` の `Export` を使い、種類ごとにフォルダを分けます。参照設定（`references.txt`）は、参照の名前・説明・版だけを書き、ファイルの実パスは書きません。
+
+```vba
+Option Explicit
+
+' 対象ブックのVBAを、種類ごとのフォルダへテキストで書き出す
+' 事前に「VBA プロジェクト オブジェクト モデルへのアクセスを信頼する」をオンにしておく
+' 参照設定は不要（VBIDE のオブジェクトは Object 型で扱う）
+Public Sub ExportVbaForAI(TargetBook As Workbook, OutRoot As String)
+    Dim SubFolders As Variant
+    Dim FolderName As Variant
+    Dim Component As Object
+    Dim SubFolder As String
+    Dim Extension As String
+    Dim Count As Long
+
+    ' 書き出し先のフォルダを作る（既にあればそのまま使う）
+    MakeFolder OutRoot
+    SubFolders = Array("modules", "classes", "forms", "sheets")
+    For Each FolderName In SubFolders
+        MakeFolder OutRoot & "\" & FolderName
+    Next
+
+    For Each Component In TargetBook.VBProject.VBComponents
+        Select Case Component.Type
+            Case 1   ' 標準モジュール
+                SubFolder = "modules": Extension = ".bas"
+            Case 2   ' クラスモジュール
+                SubFolder = "classes": Extension = ".cls"
+            Case 3   ' UserForm（.frx も同じフォルダにできる）
+                SubFolder = "forms": Extension = ".frm"
+            Case 100 ' シートと ThisWorkbook のコード
+                SubFolder = "sheets": Extension = ".cls"
+            Case Else
+                SubFolder = ""
+        End Select
+
+        ' コードが1行もないシートは書き出さない
+        If SubFolder <> "" And Component.CodeModule.CountOfLines > 0 Then
+            Component.Export OutRoot & "\" & SubFolder & "\" & Component.Name & Extension
+            Count = Count + 1
+        End If
+    Next
+
+    WriteReferences TargetBook, OutRoot & "\references.txt"
+    Debug.Print Count & " 個のモジュールを書き出しました: " & OutRoot
+End Sub
+
+' 参照設定の一覧を references.txt に書く（実パスは書かない）
+Private Sub WriteReferences(TargetBook As Workbook, FilePath As String)
+    Dim FileNo As Integer
+    Dim Ref As Object
+
+    FileNo = FreeFile
+    Open FilePath For Output As #FileNo
+    For Each Ref In TargetBook.VBProject.References
+        If Ref.IsBroken Then
+            Print #FileNo, Ref.Name & vbTab & "(参照切れ)"
+        Else
+            Print #FileNo, Ref.Name & vbTab & Ref.Description & vbTab & Ref.Major & "." & Ref.Minor
+        End If
+    Next
+    Close #FileNo
+End Sub
+
+Private Sub MakeFolder(FolderPath As String)
+    If Dir(FolderPath, vbDirectory) = "" Then MkDir FolderPath
+End Sub
+
+' 使用例：開いている SampleVbaWorkbook.xlsm を、同じフォルダの exported-vba へ書き出す
+Public Sub RunExportVbaForAI()
+    Dim TargetBook As Workbook
+    Set TargetBook = Workbooks("SampleVbaWorkbook.xlsm")   ' 書き出したいブックの名前
+
+    If TargetBook.Path = "" Then
+        MsgBox "対象のブックを一度保存してから実行してください。"
+        Exit Sub
+    End If
+
+    ExportVbaForAI TargetBook, TargetBook.Path & "\exported-vba"
+End Sub
+```
+
+使い方は次のとおりです。
+
+1. 書き出したいブック（ここでは `SampleVbaWorkbook.xlsm`）を開いておく
+2. 別の新しいブックでVBAエディタを開き、標準モジュールを追加して上のコードを貼る
+3. `RunExportVbaForAI` の中のブック名を、書き出したいブックの名前に書き換える
+4. `RunExportVbaForAI` の中にカーソルを置いて F5 で実行する
+
+成功すると、イミディエイト ウィンドウ（Ctrl+G）に「5 個のモジュールを書き出しました: …\exported-vba」のように表示され、対象ブックと同じフォルダに次のファイルができます（標準モジュール・クラス・UserForm・シートのコードを1つずつ持つ架空のブックの例）。
+
+```text
+exported-vba/
+  modules/Mod01_Sample.bas
+  classes/clsSample.cls
+  forms/frmSampleInput.frm
+  forms/frmSampleInput.frx
+  sheets/Sheet1.cls
+  sheets/ThisWorkbook.cls
+  references.txt
+```
+
+`references.txt` には、1行に1つずつ、参照の名前（`Excel`）・説明（`Microsoft Excel 16.0 Object Library`）・版（`1.9`）がタブ区切りで並びます。
+
+注意点が2つあります。
+
+- 書き出したファイルの文字コードは、日本語版Windowsでは Shift_JIS（ANSI）になります。解析するプログラムやAIツールがUTF-8を前提にしている場合は、読み込むときに文字コードを指定するか、UTF-8へ変換してから渡します。
+- 同じ名前のファイルは上書きされます。消したモジュールのファイルは残るので、作り直すときは `exported-vba` フォルダを消してから実行します。
 
 ## `summary.md` に残す内容
 
@@ -141,11 +260,11 @@ Excel VBAのコードには、意図せず次の情報が入ることがあり�
 
 ## 実装イメージ
 
-筆者は、分離済みフォルダを読み取って<Term>Markdown</Term>と<Term>JSON</Term>を出力する解析スクリプトをPythonで自作して使っています（スクリプト自体は配布していません）。呼び出しのイメージは次のとおりです。
+筆者は、上のマクロで分離したフォルダを読み取って<Term>Markdown</Term>と<Term>JSON</Term>を出力する解析スクリプトをPythonで自作して使っています（スクリプト自体は配布していません）。呼び出しのイメージは次のとおりです。
 
 ```powershell
 python .\analyze_vba_export.py `
-  --input ".\exported-vba\SampleVbaWorkbook_分離" `
+  --input ".\exported-vba" `
   --output ".\analysis-output\sample-workbook"
 ```
 
@@ -164,7 +283,7 @@ analysis-output/
 
 ## 記事化までの流れ
 
-この仕組みは、単なる解析ツールではなく、開発資産化の入口として使えます。
+この仕組みは、単なる解析ツールではなく、開発資産化（作った処理を、次の開発でも使える部品や記事として残すこと）の入口として使えます。
 
 ```text
 1. Excel VBAブックを分離する
@@ -191,7 +310,12 @@ analysis-output/
 - コード全文を出す場合は、必ずサンプル化する
 - 参照URLはリスクではなく参考情報として扱う
 - `risk_report.md` が0件でも、最終的な目視確認は省略しない
-- `.xlsm` から直接VBAを抽出する処理は、Excel/VBIDEの設定や権限が絡むため別段階で扱う
+- 分離のマクロはExcelの設定（VBA プロジェクト オブジェクト モデルへのアクセス）が要るため、テキストを読むだけの解析とは別の段階にする。設定は、使い終わったらオフに戻しておくと安全です
+
+## 使う場面／使わない場面
+
+- **使う場面**：モジュールが多く、どこに何があるか分からなくなったブックを棚卸しするとき。AIに読ませる前に、公開してよい情報かを確かめたいとき
+- **使わない場面**：モジュールが数個だけの小さなブックなら、VBAエディタで直接読んだ方が早いです。また、UserFormの見た目（部品の配置）は `.frx` に入っていてテキストでは読めないため、画面の作りを調べたいときは、別の方法でフォームを書き出す必要があります（[UserFormをテキストで再構成する設計](/articles/vba/userform-text-reconstruction)も参考になります）
 
 ## 関連する次の確認
 
@@ -205,4 +329,4 @@ Excel VBAの資産は、ブックの中に閉じたままだと再利用しに�
 
 先に `summary.md`、`risk_report.md`、`article_candidates.md` に分けておくと、AIに読ませる、公開リスクを確認する、記事化候補を出す、という流れを安定させられます。
 
-今回のような分離フローを挟むことで、日々のVBA開発で得たノウハウを、次の開発やテックブログへつなげやすくなります。
+このような分離フローを挟むことで、日々のVBA開発で得たノウハウを、次の開発やテックブログへつなげやすくなります。

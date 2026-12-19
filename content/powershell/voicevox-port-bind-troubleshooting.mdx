@@ -5,11 +5,40 @@ slug: "voicevox-port-bind-troubleshooting"
 tags: ["VOICEVOX", "Windows", "PowerShell", "ポート", "トラブルシュート"]
 description: "VOICEVOX Engineのbindエラーを、使用中ポート・除外範囲・接続先設定から調べます。Errno 13だけで原因を決めず、別ポートで起動した後の疎通確認まで整理します。"
 date: "2026-11-02"
+updated: "2026-12-19"
 ---
 
-<Term>VOICEVOX</Term>の辞書読み込みが進んでも、最後に`error while attempting to bind`で終了する場合があります。まずログの最終部分を確認し、音声モデルの読込失敗と、HTTPサーバーの待受失敗を区別します。
+<Term>VOICEVOX</Term>の音声合成エンジン（VOICEVOX Engine）は、起動すると自分のPCの中で小さなHTTPサーバーとして動き、既定ではポート50021で依頼を待ちます。辞書や音声モデルの読み込みが進んでも、最後に`error while attempting to bind`（ポートを確保できなかった）と出て終了する場合があります。まずログの最終部分を確認し、音声モデルの読込失敗と、HTTPサーバーの待受失敗を区別します。
+
+この記事では、bind エラーが出たときに「どのポートが、なぜ使えないのか」を PowerShell で調べ、別のポートで起動して、呼び出す側の接続先まで揃える手順をまとめます。
+
+**この記事の前提**
+
+- 対象：VOICEVOX Engine を、自作のスクリプト（Node.js など）から呼び出して音声を作っている人
+- 必要なもの：Windows 10／11、VOICEVOX（エンジン本体の `run.exe` が入っているもの）、PowerShell。Node.js のコードは Node.js 18 以降を想定しています
+- 動かす場所：コマンドは PowerShell で実行します。エンジンを起動するターミナルと、確認用のターミナルを2つ使います
+- 確認した時期：2026年12月（VOICEVOX Engine 0.25.2）。ログの文言や起動オプションは版で変わることがあります
+
+## ログの1行で、原因の見当をつける
+
+bind エラーの行には、エラー番号が付いています。番号によって、疑う場所が変わります。
+
+| ログに出る番号（例） | 意味 | まず疑うこと |
+| --- | --- | --- |
+| `[Errno 10048]`（「通常、各ソケット アドレスに対して…1 つのみを使用できます」） | そのポートはすでに使われている | 別のエンジンがすでに起動している、ほかのアプリが同じ番号を使っている |
+| `[Errno 13]` や `10013`（「アクセス許可で禁じられた方法で…」） | そのポートを使う許可がない | Windows がその番号を予約（除外）している、セキュリティソフトなどの制限 |
+
+この環境（2026年12月）でエンジンを2つ同じポートで起動したところ、2つ目は次のように終了しました。
+
+~~~text
+ERROR:    [Errno 10048] error while attempting to bind on address ('127.0.0.1', 50121): 通常、各ソケット アドレスに対してプロトコル、ネットワーク アドレス、またはポートのどれか 1 つのみを使用できます。
+~~~
+
+Errno 13 や Windows の 10013 は、単に「別アプリが使っている」とだけ断定できません。[MicrosoftのWinsockエラー説明](https://learn.microsoft.com/en-us/windows/win32/winsock/windows-sockets-error-codes-2)が参考になります。
 
 ## 使用中か、利用できない範囲かを調べる
+
+PowerShell で次の3つを実行します。
 
 ~~~powershell
 Get-NetTCPConnection -LocalPort 50021 -ErrorAction SilentlyContinue
@@ -17,42 +46,110 @@ netsh interface ipv4 show dynamicport tcp
 netsh interface ipv4 show excludedportrange protocol=tcp
 ~~~
 
-使用中の接続が見つかれば、所有プロセスと用途を確認します。見つからなくても、除外された範囲やアクセス制御の影響は残ります。Errno 13やWindowsの10013は、単に「別アプリが使っている」とだけ断定できません。[MicrosoftのWinsockエラー説明](https://learn.microsoft.com/en-us/windows/win32/winsock/windows-sockets-error-codes-2)が参考になります。
+それぞれ、次のことが分かります。
+
+- 1行目：ポート50021を使っている接続。何も出なければ、今は誰も使っていません
+- 2行目：Windows が一時的な通信に割り当てる番号の範囲（動的ポート範囲）
+- 3行目：Windows が予約していて、アプリが使えない番号の範囲（除外範囲）
+
+使用中の接続が見つかれば、所有プロセスと用途を確認します。待ち受けている（`Listen`）プロセスの名前と場所は、次で分かります。
+
+~~~powershell
+$conn = Get-NetTCPConnection -LocalPort 50021 -State Listen -ErrorAction SilentlyContinue
+if ($conn) { Get-Process -Id $conn.OwningProcess | Select-Object Id, ProcessName, Path }
+~~~
+
+`ProcessName` が `run` で、`Path` が VOICEVOX のフォルダなら、エンジンがすでに起動しています。VOICEVOX のアプリ本体を開いていると、アプリが自分でエンジンを起動していることがあります。その場合は、新しく起動せず、動いているエンジンをそのまま使うのが簡単です。
+
+使用中の接続が見つからなくても、除外された範囲やアクセス制御の影響は残ります。3行目の結果が、たとえば次のようになっていたとします（値は例です）。
+
+~~~text
+開始ポート    終了ポート
+----------    --------
+     50000       50099
+~~~
+
+この場合、50021 は除外範囲の中にあるので、ほかに誰も使っていなくてもエンジンは待ち受けできません。除外範囲は Hyper-V や WSL などの機能が自動で予約していることがあり、PCを再起動すると範囲が変わることもあります。
 
 Windowsの動的ポート範囲は通常49152から65535ですが、設定によって変わります。50021がこの範囲内だから必ず起動できないわけではありません。別番号の50121も同じ範囲内なので、それ自体が恒久対策になるとは限りません。
 
 ## 空いている別ポートで起動して接続先を揃える
 
-利用できる番号を確認したら、例として50121で起動します。次のパスは自分のインストール先へ合わせます。外部からの利用が不要ならloopbackで待ち受けます。
+使用中でもなく、除外範囲にも入っていない番号を確かめたら、例として50121で起動します。`run.exe` は、VOICEVOX のインストール先の `vv-engine` フォルダにあります。次のパスは例なので、自分のインストール先へ合わせます。外部からの利用が不要なら、自分のPCの中からだけ接続できる `127.0.0.1`（loopback）で待ち受けます。
 
 ~~~powershell
 & 'C:\tools\VOICEVOX\vv-engine\run.exe' --host 127.0.0.1 --port 50121
 ~~~
 
-起動したターミナルのログを確認し、別のターミナルからversionへ接続します。
+起動したターミナルのログを確認し、別のターミナルからversionへ接続します。エンジンの版（例：`0.25.2`）が返れば、待ち受けはできています。
 
 ~~~powershell
 Invoke-RestMethod -Uri 'http://127.0.0.1:50121/version'
 $env:VOICEVOX_URL = 'http://127.0.0.1:50121'
-node tools/build-voice.mjs
+node check-voicevox.mjs
 ~~~
 
-呼び出す側も固定URLを避けて環境変数から読むようにします。
+`$env:VOICEVOX_URL` は、このターミナルの中だけで有効な環境変数です。続けて実行する呼び出し側のスクリプトは、ここから接続先を読みます。
+
+## 呼び出す側も、接続先を環境変数から読む
+
+呼び出す側も固定URLを避けて環境変数から読むようにします。次の `check-voicevox.mjs` は、エンジンの版を確かめたあと、短い原稿「テストです」を実際に合成して `test.wav` に保存する確認用のスクリプトです。
 
 ~~~js
+import { writeFile } from "node:fs/promises";
+
+// 接続先は環境変数から読む。無ければ既定の 50021
 const engineUrl = new URL(process.env.VOICEVOX_URL ?? "http://127.0.0.1:50021");
+const speaker = 1; // 話者のID（/speakers で一覧を確認できる）
+
+// 1. エンジンが応答するか
 const response = await fetch(new URL("version", engineUrl), {
   signal: AbortSignal.timeout(5000),
 });
 if (!response.ok) throw new Error(`Engine returned ${response.status}`);
 const version = await response.json();
+console.log("version:", version);
+
+// 2. 短い原稿で、実際に合成できるか
+const queryUrl = new URL("audio_query", engineUrl);
+queryUrl.searchParams.set("text", "テストです");
+queryUrl.searchParams.set("speaker", String(speaker));
+const queryRes = await fetch(queryUrl, { method: "POST", signal: AbortSignal.timeout(30000) });
+if (!queryRes.ok) throw new Error(`audio_query returned ${queryRes.status}`);
+const query = await queryRes.json();
+
+const synthUrl = new URL("synthesis", engineUrl);
+synthUrl.searchParams.set("speaker", String(speaker));
+const synthRes = await fetch(synthUrl, {
+  method: "POST",
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify(query),
+  signal: AbortSignal.timeout(60000),
+});
+if (!synthRes.ok) throw new Error(`synthesis returned ${synthRes.status}`);
+const wav = Buffer.from(await synthRes.arrayBuffer());
+await writeFile("test.wav", wav);
+console.log(`test.wav を保存しました（${wav.length} バイト）`);
 ~~~
 
-versionが返っただけで音声合成まで確認できたとは扱わず、その後に短い原稿で合成を試します。接続先のポートが古いままだと、エンジンが起動していても呼び出し側は失敗します。
+上の PowerShell の続きで実行し、次のように出て `test.wav` が再生できれば成功です（バイト数は話者や版で変わります）。
+
+~~~text
+version: 0.25.2
+test.wav を保存しました（53292 バイト）
+~~~
+
+versionが返っただけで音声合成まで確認できたとは扱わず、その後に短い原稿で合成を試します。エンジンは起動していても、音声モデルの読み込みに失敗していると合成の段階でエラーになるためです。また、接続先のポートが古いままだと、エンジンが起動していても呼び出し側は失敗します。
 
 ## 設定変更を最小限にして記録する
 
 別プロセスをまとめて終了したり、除外範囲を根拠なく削除したりせず、エラー、接続状態、採用したポート、エンジン版を記録します。インストール場所は配布方法や版で変わるため、特定PCのwingetパスをそのまま手順へ固定しないようにします。
+
+## 使う場面／使わない場面
+
+- **使う場面**：エンジンを自分で起動してスクリプトから呼び出していて、bind エラーで起動しないとき。ポートを変えたあと、呼び出し側が古い番号のまま失敗しているとき
+- **使わない場面**：VOICEVOX のアプリ画面で読み上げるだけなら、ポートを変える必要はほとんどありません。まずアプリを再起動し、ほかに VOICEVOX が動いていないかを確かめます
+- **注意**：除外範囲は管理者権限で変更できますが、Hyper-V や WSL などほかの機能に影響することがあります。仕組みが分からないまま削除せず、空いている別の番号を使う方が安全です
 
 ## 関連記事
 

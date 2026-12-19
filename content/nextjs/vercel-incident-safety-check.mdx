@@ -5,6 +5,7 @@ slug: "vercel-incident-safety-check"
 tags: ["Next.js", "Supabase", "Vercel", "セキュリティ", "OAuth", "環境変数"]
 description: "2026年4月のVercelセキュリティインシデントを受けて、Next.js + Supabaseで運用中の個人アプリ「らくログタスク」のセキュリティを5項目でチェック。結果は全項目安全。チェック方法をそのまま共有します。"
 date: "2026-04-23"
+updated: "2026-12-19"
 ---
 
 ## はじめに
@@ -14,6 +15,13 @@ date: "2026-04-23"
 <Term>Vercel</Term>は世界中のスタートアップ・大企業が使うWebデプロイの主要プラットフォーム。当然、私が運用している作業記録アプリ「[らくログタスク](https://rakulog-app.vercel.app/)」も<Term>Vercel</Term>上で稼働しており、「自分のアプリは大丈夫か？」と不安になった方も多いはずです。
 
 本記事では、**<Term>Next.js</Term> + <Term>Supabase</Term> + <Term>Vercel</Term>構成のアプリを運用している方向けに、同じチェックを実施するための具体的な手順**を共有します。結論から言うと、[らくログタスク](https://rakulog-app.vercel.app/)は全項目で問題がないことを確認しました。利用者の皆様、ご安心ください。
+
+**この記事の前提**
+
+- 対象：<Term>Next.js</Term> + <Term>Supabase</Term>のアプリを<Term>Vercel</Term>で公開・運用している人
+- 必要なもの：Vercelのプロジェクト設定を見られる権限、Supabaseのダッシュボード、アプリのGitHubリポジトリ
+- やること：コードは書きません。ダッシュボードの設定と`.gitignore`を、5項目に沿って目で確かめます
+- 確認した時期：2026年4月（インシデント公表の直後）。画面の名前や場所は、その後変わっている可能性があります
 
 ## インシデントの概要（何が起きたか）
 
@@ -28,6 +36,7 @@ date: "2026-04-23"
 
 **参考リンク:**
 - [Vercel公式発表](https://x.com/vercel/status/2045865072074035664)
+- [Vercelの公式告知ページ（英語）](https://vercel.com/kb/bulletin/vercel-april-2026-security-incident)（公表後も更新が続いたので、最新の状況はこちらで確認してください）
 - [テツメモ氏による事件解説](https://x.com/tetumemo/status/2046190439607492692)
 
 ## Next.js + Supabaseアプリの安全性チェック5項目
@@ -52,11 +61,13 @@ NEXT_PUBLIC_SUPABASE_URL        → 公開OK（sensitive不要）
 NEXT_PUBLIC_SUPABASE_ANON_KEY   → 公開OK（sensitive不要、セキュリティはRLSで担保）
 ```
 
-<Term>Supabase</Term>の`anon key`は、名前の通り「匿名ユーザー用のキー」で公開前提です。セキュリティは<Term>Supabase</Term>側のRow Level Security（RLS）で担保する設計のため、今回のインシデントで秘密情報が漏洩するリスクはありませんでした。
+<Term>Supabase</Term>の`anon key`は、名前の通り「匿名ユーザー用のキー」で公開前提です。セキュリティは<Term>Supabase</Term>側のRow Level Security（RLS）で担保する設計のため、今回のインシデントで秘密情報が漏洩するリスクはありませんでした。なお、新しく作るSupabaseのプロジェクトでは、同じ役割のキーが「publishable key」という名前で表示されることがあります。
+
+逆に、`SUPABASE_SERVICE_ROLE_KEY`やAPIキーを**sensitiveにしないまま**置いていた場合は、今からフラグを付けるだけでは足りません。すでに読まれた可能性がある値は、フラグを付けても取り消せないからです。Vercelの告知でも、sensitiveでない変数は漏れた可能性があるものとして扱い、キーやトークンを作り直す（ローテーションする）よう案内しています。作り直した新しい値を、sensitiveにして登録し直します。
 
 ### ② Vercelアクティビティログ確認
 
-**確認URL:** `vercel.com/activity-log`
+**確認URL:** `vercel.com/activity-log`（チームのダッシュボードから開けるアクティビティログです。画面の場所は変わることがあります）
 
 チェックポイント：
 
@@ -109,7 +120,7 @@ NEXT_PUBLIC_SUPABASE_ANON_KEY   → 公開OK（sensitive不要、セキュリテ
 外部ツール（特にAI系）と<Term>OAuth</Term>連携する前に、以下を必ず確認しましょう。
 
 1. **どんなアクセス権を要求しているか**（最小権限になっているか）
-2. **ベンダーのセキュリティポスチャ**（信頼できる運用体制か）
+2. **ベンダーのセキュリティポスチャ**（セキュリティへの備えの状態。信頼できる運用体制か）
 3. **連携しなくても運用できないか**（代替手段の検討）
 
 ### 定期的なOAuth棚卸し
@@ -129,6 +140,12 @@ Googleアカウント設定（<a href="https://myaccount.google.com/permissions"
 - 問題のContext.aiとの<Term>OAuth</Term>連携は存在しなかった
 
 引き続き安心してご利用ください。
+
+## 使う場面／使わない場面
+
+- **使う場面**：Next.js + Supabase + Vercel の構成で、プラットフォーム側のセキュリティ事故が公表されたときの初動の確認。事故がなくても、半年に1回などの定期点検にも使えます
+- **使わない場面**：秘密の値が漏れた可能性がすでに高いとき。点検より先に、キーやパスワードを作り直す対応を優先します
+- **構成が違う場合**：Supabase 以外のデータベースや認証を使っている場合、⑤の RLS の代わりに、そのサービスでの権限設定（だれがどの行を読めるか）を確かめます
 
 ## まとめ
 

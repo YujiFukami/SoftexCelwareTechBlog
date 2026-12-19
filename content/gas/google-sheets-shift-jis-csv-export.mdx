@@ -5,6 +5,7 @@ slug: "google-sheets-shift-jis-csv-export"
 tags: ["GAS", "Googleスプレッドシート", "CSV", "Shift_JIS", "文字コード", "Google Drive"]
 description: "GoogleスプレッドシートからShift_JIS形式のCSVを出力する方法を、Google Apps Scriptのサンプルコード付きで解説します。業務システム向けCSVで注意したい文字コード、改行コード、出力先フォルダ、空ファイル確認も整理します。"
 date: "2026-06-29"
+updated: "2026-12-19"
 image: "/articles/gas/google-sheets-shift-jis-csv-export/cover.png"
 ---
 
@@ -14,7 +15,14 @@ image: "/articles/gas/google-sheets-shift-jis-csv-export/cover.png"
 
 たとえば、送り状発行システム、会計ソフト、販売管理ソフト、古い社内基幹システムなどでは、<Term>UTF-8</Term>のCSVをそのまま取り込むと文字化けしたり、形式エラーになったりする場合があります。
 
-この記事では、<Term>Google Apps Script</Term>でGoogleスプレッドシートの内容をShift_JIS形式のCSVとして出力する実装メモをまとめます。
+この記事では、<Term>Google Apps Script</Term>（GAS）でGoogleスプレッドシートの内容をShift_JIS形式のCSVとして出力する方法を、そのまま動かせるコードでまとめます。
+
+**この記事の前提**
+
+- 対象：スプレッドシートの表を、Shift_JISのCSVを求める業務システムやソフトに取り込ませたい人
+- 必要なもの：Googleアカウント、対象のスプレッドシートの編集権限、CSVを保存するGoogleドライブのフォルダへの書き込み権限
+- 動かす場所：スプレッドシートの「拡張機能 → Apps Script」で開くエディタにコードを貼り、関数を選んで実行します。初回はGoogleドライブへのアクセス許可を求められます
+- 確認した時期：2026年12月。Excelでの見え方は、Windows版Excel（Microsoft 365）で確かめました
 
 <figure>
   <a href="/articles/gas/google-sheets-shift-jis-csv-export/cover.png" target="_blank" rel="noreferrer">
@@ -52,9 +60,18 @@ GoogleスプレッドシートからCSVを出力できることと、取り込�
 
 UTF-8は、現在のWebサービスで広く使われている文字コードです。GoogleスプレッドシートやWebアプリでは、UTF-8を前提にすることが多くなっています。
 
-一方、Shift_JISやWindows-31J、<Term>CP932</Term>は、日本語Windows環境や古い業務システムで使われてきた文字コードです。<Term>Excel</Term>で直接CSVを開いたときに、日本語が文字化けしにくいケースもあります。
+一方、Shift_JISやWindows-31J、<Term>CP932</Term>は、日本語Windows環境や古い業務システムで使われてきた文字コードです。
 
-ただし、Shift_JISでは絵文字や一部の特殊文字を表現できない場合があります。業務CSVでは、できるだけ標準的な日本語、英数字、記号に絞る方が安全です。
+違いが目に見えるのは、日本語のWindowsで<Term>Excel</Term>からCSVを開いたときです。BOM（ファイルの先頭に付ける「UTF-8です」という印）が無いUTF-8のCSVは、ExcelがShift_JIS系の文字として読んでしまうため、次の図のように化けます。
+
+<figure>
+  <img src="/articles/gas/google-sheets-shift-jis-csv-export/excel-open-compare.png" alt="同じ架空の表をUTF-8（BOMなし）とShift_JISのCSVにしてExcelで開いた比較。UTF-8では見出しも住所も文字化けして列もずれ、Shift_JISでは管理番号、お届け先名、住所、品名がそのまま表示されている" />
+  <figcaption>BOMなしのUTF-8は文字化けし、引用符も崩れて列がずれます。Shift_JISならそのまま読めます（2026年12月、Windows版Excelで確認）。</figcaption>
+</figure>
+
+なお、取り込み先がExcelだけなら、BOM付きのUTF-8でも化けずに開けます。Shift_JISが必要になるのは、主に「取り込み先のシステムがShift_JISしか受け付けない」場合です。
+
+ただし、Shift_JISでは絵文字や一部の特殊文字を表現できません。GASの`'Shift_JIS'`指定では、Windowsで使える「①」「㈱」「髙」のような機種依存文字や、全角の「～」も表せないことがあり、その場合は別の文字（`?`など）に置き換わって出力されます。業務CSVでは、できるだけ標準的な日本語、英数字、記号に絞り、こうした文字を含むテスト行で出力結果を一度確かめておくと安全です。
 
 ## GASでShift_JIS CSVを出力する流れ
 
@@ -86,7 +103,7 @@ function testExportCsvShiftJis() {
 
   const values = [
     ['お客様管理番号', 'お届け先名', 'お届け先住所', '品名'],
-    ['TEST001', '山田 太郎', '愛媛県今治市テスト町1-2-3', 'りんご 2kg']
+    ['TEST001', '見本 花子', '東京都架空区サンプル町1-2-3', 'りんご 2kg']
   ];
 
   const csvText = valuesToCsv_(values);
@@ -108,7 +125,7 @@ function valuesToCsv_(values) {
 }
 ```
 
-このコードで、固定データのShift_JIS CSVを作成できます。
+Apps Scriptのエディタに貼って保存し、上の関数選択で`testExportCsvShiftJis`を選んで「実行」を押します。初回は許可を求める画面が出るので、自分のアカウントで許可します。実行が終わると、マイドライブの直下に`test_shiftjis.csv`ができます。ダウンロードしてExcelで開き、見出しと2行目が化けずに表示されれば成功です。
 
 ただし、このままだと`DriveApp.createFile(blob)`によりマイドライブ直下へ作成されます。実務では、CSVがどこに出力されたか分からなくなると困るため、出力先フォルダを指定する方が扱いやすいです。
 
@@ -140,6 +157,8 @@ function createFileInSameFolder_(blob) {
 次は、現在開いているシートの表示内容を取得し、Shift_JIS CSVとしてスプレッドシートと同じフォルダへ出力する完成版です。
 
 <CopyCode language="javascript" filename="Code.gs" src="/articles/gas/google-sheets-shift-jis-csv-export/Code.gs" />
+
+使い方は、出力したいシートを開いた状態でエディタから`exportActiveSheetToShiftJisCsv`を実行するだけです。成功すると、スプレッドシートと同じフォルダに「シート名_shiftjis.csv」ができ、実行ログの最後にファイル名とURLが出ます。
 
 このコードでは、`getDisplayValues()`を使っているため、日付、郵便番号、電話番号などをシート上の表示に近い形で出力できます。
 
@@ -199,6 +218,14 @@ return '"' + text + '"';
 text = text.replace(/"/g, '""');
 ```
 
+### 最終行の後ろに改行を付けるか確かめる
+
+`join('\r\n')`は行と行の間にだけ改行を入れるので、最後の行の後ろには改行が付きません。取り込み先によっては「最終行も改行で終わること」を求めるものがあります。その場合は、`valuesToCsv_`の結果の後ろに`'\r\n'`を足してから変換します。
+
+```javascript
+const csvText = valuesToCsv_(values) + '\r\n';
+```
+
 ### getValuesではなくgetDisplayValuesを使う
 
 業務CSVでは、内部値よりも画面表示のまま出したいことがあります。
@@ -247,6 +274,11 @@ Google Driveのプレビューでは正しく見えないこともあります�
 - Excelで開いて文字化けしないか確認した
 - テキストエディタでも確認した
 - 取り込み先システムでテストインポートした
+
+## 使う場面／使わない場面
+
+- **使う場面**：取り込み先のシステムがShift_JISのCSVしか受け付けない、決まった形式のCSVをボタン1つで何度も出したい、出力先をスプレッドシートと同じフォルダにそろえたい、というとき
+- **使わない場面**：開くのがExcelだけなら、BOM付きUTF-8でも足ります。取り込み先がUTF-8に対応しているなら、標準の「ダウンロード → CSV」で十分です。絵文字や機種依存文字が多いデータは、Shift_JISに変換すると文字が失われるので、取り込み先がUTF-8を受け付けないか先に確かめます
 
 ## 関連記事
 

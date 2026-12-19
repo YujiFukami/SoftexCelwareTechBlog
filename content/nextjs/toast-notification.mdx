@@ -5,13 +5,21 @@ slug: "toast-notification"
 tags: ["React", "UI", "トースト", "通知"]
 description: "ライブラリ不要でsetTimeoutによる自動消去トースト通知を実装。成功/エラーの色分けも。"
 date: "2026-04-16"
+updated: "2026-12-19"
 ---
 
 ## はじめに
 
 ボタンを押した後に「保存しました」「送信しました」のような一時的なフィードバックを表示したい場面は多いですよね。
 
-react-hot-toastなどのライブラリを入れる方法もありますが、シンプルな通知だけなら自前で十分です。`useState` + `setTimeout` だけで、3秒後に自動消去するトースト通知が作れます。
+react-hot-toastなどのライブラリを入れる方法もありますが、シンプルな通知だけなら自前で十分です。`useState` + `setTimeout` だけで、3秒後に自動消去するトースト通知（画面の端に少しの間だけ出て、自動で消えるお知らせ）が作れます。ただし、続けて通知したときに前のタイマーが残る落とし穴があるので、その直し方も合わせて説明します。
+
+**この記事の前提**
+
+- 対象：ReactやNext.jsの画面で、保存や送信のあとに短いお知らせを出したい人
+- 必要なもの：React 18以降（Next.jsならApp Router）と、見た目に使うTailwind CSS
+- 動かす場所：ボタンなどがあるクライアントコンポーネント（Next.jsのApp Routerでは、ファイルの先頭に`'use client'`を書いたコンポーネント）
+- 確認した時期：2026年12月。React 19で、続けて通知したときの表示時間を確かめました
 
 ## こんな場面で使えます
 
@@ -22,7 +30,9 @@ react-hot-toastなどのライブラリを入れる方法もありますが、�
 
 ## 実装コード
 
-### 基本パターン
+### 基本パターン（抜粋）
+
+まずは考え方だけを示した最小の形です。コンポーネントの中に書きます。
 
 ```tsx
 const [message, setMessage] = useState('')
@@ -32,10 +42,11 @@ const showMsg = (msg: string) => {
   setTimeout(() => setMessage(''), 3000)
 }
 
-// 使用例
+// 使用例（ボタンの onClick などから呼ぶ）
 showMsg('保存しました')
-showMsg('削除しました')
 ```
+
+この形は、通知が1回ずつなら問題なく動きます。ただし、3秒以内に続けて呼ぶと、2つ目の通知がすぐ消えます。理由と直し方は、このあとの「続けて通知すると早く消える問題」で説明します。
 
 ### UI部分
 
@@ -47,40 +58,100 @@ showMsg('削除しました')
 )}
 ```
 
-`fixed` + `z-50` で画面上部に固定表示し、`-translate-x-1/2` で中央揃え。`rounded-full` でpill型のネイティブアプリ風の見た目になります。
+`fixed` + `z-50` で画面上部に固定表示し、`-translate-x-1/2` で中央揃え。`rounded-full` でpill型（両端が丸い横長の形）の、スマホアプリ風の見た目になります。
 
-## 使い方・カスタマイズ
+## 続けて通知すると早く消える問題
 
-### 成功/エラーの色分けバリエーション
+上の基本パターンでは、`showMsg`を呼ぶたびに新しいタイマーを作りますが、前のタイマーは止めていません。たとえば「保存しました」を出して2秒後に「削除しました」を出すと、1つ目のタイマーが3秒の時点で表示を空にしてしまい、「削除しました」は1秒しか見えません。
+
+<figure>
+  <img src="/articles/nextjs/toast-notification/timer-overlap.png" alt="0秒に保存しました、2秒に削除しましたを出したときの時間軸。直す前は1つ目のタイマーが3秒で表示を消すため削除しましたが1秒で消え、直した後は1つ目のタイマーを2秒で取り消すので削除しましたが5秒まで3秒間見える" />
+  <figcaption>直す前は、残っていた1つ目のタイマーが2つ目の通知を消してしまいます。新しい通知を出すときに前のタイマーを取り消せば、どの通知も3秒見えます。</figcaption>
+</figure>
+
+直し方は、タイマーの番号を`useRef`に覚えておき、新しい通知を出す前に`clearTimeout`で取り消すことです。`useRef`は、値が変わっても画面を描き直さない「メモ用の箱」で、タイマーの番号のように画面に出さない値を持つのに向いています。
+
+## 完全な例（成功／エラーの色分けつき）
+
+タイマーの取り消しと、成功／エラーの色分けを入れた、そのまま動くコンポーネントです。Next.jsのApp Routerなら、たとえば`app/toast-demo/page.tsx`として保存し、開発サーバーで`/toast-demo`を開きます。
 
 ```tsx
-const [toast, setToast] = useState<{ msg: string; type: 'success' | 'error' } | null>(null)
+'use client'
 
-const showToast = (msg: string, type: 'success' | 'error' = 'success') => {
-  setToast({ msg, type })
-  setTimeout(() => setToast(null), 3000)
+import { useEffect, useRef, useState } from 'react'
+
+type Toast = { msg: string; type: 'success' | 'error' }
+
+export default function ToastDemo() {
+  const [toast, setToast] = useState<Toast | null>(null)
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null)
+
+  const showToast = (msg: string, type: Toast['type'] = 'success') => {
+    setToast({ msg, type })
+    // 前のトーストのタイマーが残っていたら取り消す
+    if (timerRef.current) clearTimeout(timerRef.current)
+    timerRef.current = setTimeout(() => setToast(null), 3000)
+  }
+
+  // 画面を離れるときにタイマーを片付ける
+  useEffect(() => {
+    return () => {
+      if (timerRef.current) clearTimeout(timerRef.current)
+    }
+  }, [])
+
+  return (
+    <main className="p-8 space-x-2">
+      <button
+        className="rounded bg-blue-600 px-4 py-2 text-white"
+        onClick={() => showToast('保存しました')}
+      >
+        保存
+      </button>
+      <button
+        className="rounded bg-gray-200 px-4 py-2"
+        onClick={() => showToast('通信に失敗しました', 'error')}
+      >
+        失敗の例
+      </button>
+
+      {toast && (
+        <div
+          role="status"
+          className={`fixed top-16 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-full text-sm shadow-lg text-white
+            ${toast.type === 'success' ? 'bg-gray-900' : 'bg-red-600'}`}
+        >
+          {toast.msg}
+        </div>
+      )}
+    </main>
+  )
 }
-
-{toast && (
-  <div className={`fixed top-16 left-1/2 -translate-x-1/2 z-50 px-4 py-2 rounded-full text-sm shadow-lg
-    ${toast.type === 'success' ? 'bg-gray-900 text-white' : 'bg-red-600 text-white'}`}>
-    {toast.msg}
-  </div>
-)}
 ```
+
+「保存」を押すと画面上部に黒い「保存しました」が出て、3秒で消えます。「失敗の例」を押すと赤い表示になります。「保存」を押して2秒後に「失敗の例」を押したとき、赤い表示がそこから3秒見えていれば、タイマーの取り消しが効いています。
+
+`role="status"`は、画面読み上げソフトに「お知らせが出た」と伝えるための指定です。表示した瞬間に要素を作る書き方だと、読み上げソフトによっては読まれないことがあります。確実に読ませたい場合は、外側の枠を常に置いておき、中の文字だけを入れ替える形にします。
 
 ## 注意点・ハマりポイント
 
 - **`top-16`**: ヘッダー（`sticky top-0`）と重ならない位置に配置しましょう
-- **複数トーストの同時表示**: このパターンは1つずつの表示です。複数同時表示が必要なら配列管理またはライブラリの導入を検討してください
+- **複数トーストの同時表示**: このパターンは1つずつの表示です。新しい通知は前の通知を上書きします。複数同時表示が必要なら配列管理またはライブラリの導入を検討してください
+- **タイマーの片付け**: 通知が出ている間にページを移動するとタイマーだけが残ります。完全な例のように、`useEffect`の後片付けで`clearTimeout`しておきます
 - **アニメーション**: フェードイン/アウトを追加したい場合はCSS transitionを組み合わせてください
 
 ## 実際の活用事例
 
 このテクニックは、作業時間管理Webアプリ「[らくログタスク](https://rakulog-app.vercel.app)」で実際に使用しています。入力画面での出勤・退勤・作業開始/終了の操作時に、「出勤しました。『開発』を開始します。」のようなフィードバックをトースト通知で表示しています。
 
+## 使う場面／使わない場面
+
+- **使う場面**：「保存しました」のような短い成功・失敗のお知らせを、1つの画面の中で1つずつ出せば足りるとき
+- **使わない場面**：複数の通知を積み重ねて出したい、どの画面からでも同じ通知を出したい（全体で共有する仕組みが要る）、「元に戻す」ボタン付きにしたい、といった場合は、react-hot-toastやsonnerなどのライブラリの方が早く確実です。読み飛ばされると困るエラー（入力ミスの内容など）は、消えるトーストではなく入力欄の近くに残る表示にします
+
 ## まとめ
 
 - `useState` + `setTimeout` だけで **ライブラリ不要のトースト通知** が作れる
+- 続けて通知しても早く消えないよう、前のタイマーは `clearTimeout` で取り消す
 - 成功/エラーの色分けも `type` プロパティで簡単に対応可能
 - シンプルな操作フィードバックには自前実装で十分
