@@ -5,6 +5,7 @@ slug: "tkinter-launcher-signal"
 tags: ["Python", "Windows", "tkinter", "ctypes", "単一起動"]
 description: "名前付きミューテックスと名前付きイベントを使い、ランチャーEXEから起動済みのtkinter本体へ画面表示を依頼する方法です。"
 date: "2026-05-09"
+updated: "2026-12-19"
 ---
 
 ## はじめに
@@ -13,7 +14,20 @@ date: "2026-05-09"
 
 一方で、すでに起動しているから何もしない、という動きも不親切です。ユーザーとしては「今ある画面を前面に出してほしい」だけだからです。
 
-Windowsの名前付きミューテックスと名前付きイベントを使うと、単一起動を守りながら、ランチャーEXEから既存プロセスへ「画面を表示して」と通知できます。
+Windowsの名前付きミューテックスと名前付きイベントを使うと、二重起動を防ぎながら、ランチャーEXEから既存プロセスへ「画面を表示して」と通知できます。
+
+**この記事の前提**
+
+- 対象：<Term>tkinter</Term>で常駐型のツールを作り、何度起動されても本体を1つに保ちたい人
+- 必要なもの：Windows 10／11、Python 3（標準ライブラリの `tkinter` と `ctypes` だけを使います）
+- 動かす場所：同じフォルダに置いた3つの `.py` ファイル。開発中は `python launcher.py` で動かし、配布時はそれぞれをEXEにします
+- 確認した時期：2026年12月（Windows 11、Python 3.12）
+
+用語を先に説明しておきます。
+
+- **ランチャーEXE**：本体を直接の入口にせず、「本体を呼び出すだけ」の小さなEXEです。起動するとすぐ終わり、常駐はしません
+- **名前付きミューテックス**：名前の付いた「使用中」の札です。本体が起動時に作り、同じ名前の札がすでにあれば「本体はもう動いている」と分かります
+- **名前付きイベント**：名前の付いた合図の旗です。ランチャーが旗を上げ（`SetEvent`）、本体がそれに気づいて画面を出します
 
 ## こんな場面で使えます
 
@@ -21,19 +35,63 @@ Windowsの名前付きミューテックスと名前付きイベントを使う�
 - 本体EXEとランチャーEXEを分ける
 - 二重起動防止と画面呼び出しを両立したい
 - タスクバーにランチャーをピン留めして使わせたい
-- 同一ユーザーセッション内で動く小型Windowsツールを作る
+- 同一ユーザーのログオン中だけ動く小型Windowsツールを作る
+
+## 全体の流れ
+
+ランチャーは、まず本体のイベントに合図を送ってみます。送れたら本体が動いているということなので、そのまま終わります。送れなかった（イベントが無い）ときだけ、本体を起動します。
+
+本体は `root.after` で200ミリ秒ごとにイベントを見に行き、合図が来ていれば画面を出します。
+
+<figure>
+  <img src="/articles/python-windows/tkinter-launcher-signal/signal-timeline.png" alt="ランチャーと本体の動きを時間の順に並べた図。本体が動いているときは、ランチャーが合図を送ってすぐ終わり、本体は次の見回りで合図に気づいて画面を出す。本体が動いていないときは、ランチャーが合図を送れず、本体を起動して終わる" />
+  <figcaption>上は本体が動いているとき、下は動いていないときです。合図から画面が出るまでは、見回りの間隔（200ミリ秒）の分だけ遅れることがあります。</figcaption>
+</figure>
 
 ## 実装コード
 
-### 名前付きイベントを扱うクラス
+次の3つのファイルを同じフォルダに置きます。`signal_win.py` は本体とランチャーの両方から使う共通部分です。
 
-本体側とランチャー側で同じイベント名を使います。名前はアプリごとに衝突しないものにします。
+### signal_win.py：ミューテックスとイベントを扱う
+
+本体側とランチャー側で同じ名前を使います。名前はアプリごとに衝突しないもの（アプリ名や会社名を入れたもの）にします。
 
 ```python
 import ctypes
+from ctypes import wintypes
 
 SINGLE_INSTANCE_MUTEX_NAME = 'Local\\MyApp_SingleInstance'
 SHOW_MAIN_EVENT_NAME = 'Local\\MyApp_ShowMain'
+
+kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+
+# 64bit版のPythonでハンドルが切り詰められないよう、引数と戻り値の型を指定する
+kernel32.CreateMutexW.argtypes = [wintypes.LPVOID, wintypes.BOOL, wintypes.LPCWSTR]
+kernel32.CreateMutexW.restype = wintypes.HANDLE
+kernel32.CreateEventW.argtypes = [wintypes.LPVOID, wintypes.BOOL, wintypes.BOOL, wintypes.LPCWSTR]
+kernel32.CreateEventW.restype = wintypes.HANDLE
+kernel32.OpenEventW.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.LPCWSTR]
+kernel32.OpenEventW.restype = wintypes.HANDLE
+kernel32.SetEvent.argtypes = [wintypes.HANDLE]
+kernel32.SetEvent.restype = wintypes.BOOL
+kernel32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+kernel32.WaitForSingleObject.restype = wintypes.DWORD
+kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+kernel32.CloseHandle.restype = wintypes.BOOL
+
+ERROR_ALREADY_EXISTS = 183
+
+
+def acquire_single_instance():
+    """本体の二重起動を防ぐ。取れたらハンドル、すでに本体がいれば None を返す"""
+    handle = kernel32.CreateMutexW(None, False, SINGLE_INSTANCE_MUTEX_NAME)
+    if not handle:
+        raise ctypes.WinError(ctypes.get_last_error())
+    if ctypes.get_last_error() == ERROR_ALREADY_EXISTS:
+        kernel32.CloseHandle(handle)
+        return None
+    return handle  # 本体が終わるまで閉じずに持っておく
+
 
 class MainWindowSignal:
     EVENT_MODIFY_STATE = 0x0002
@@ -44,15 +102,18 @@ class MainWindowSignal:
         self.handle = None
 
     def create(self):
-        kernel32 = ctypes.windll.kernel32
+        """本体側：合図を受け取るイベントを作る（自動リセット、最初は合図なし）"""
         self.handle = kernel32.CreateEventW(None, False, False, SHOW_MAIN_EVENT_NAME)
+        if not self.handle:
+            raise ctypes.WinError(ctypes.get_last_error())
 
     def is_signaled(self):
-        result = ctypes.windll.kernel32.WaitForSingleObject(self.handle, 0)
+        """本体側：合図が来ていれば True。待たずにすぐ返る"""
+        result = kernel32.WaitForSingleObject(self.handle, 0)
         return result == self.WAIT_OBJECT_0
 
     def signal_existing_instance(self):
-        kernel32 = ctypes.windll.kernel32
+        """ランチャー側：本体のイベントに合図を送る。本体がいなければ False"""
         handle = kernel32.OpenEventW(
             self.EVENT_MODIFY_STATE | self.SYNCHRONIZE,
             False,
@@ -66,35 +127,85 @@ class MainWindowSignal:
             kernel32.CloseHandle(handle)
 ```
 
-### 本体側でイベントを監視する
+`CreateEventW` の2つ目の引数 `False` は「自動リセット」の指定です。本体が `WaitForSingleObject` で合図を1回受け取ると、旗は自動で下がります。そのため、ランチャーを何度起動しても、そのたびに1回ずつ画面を出す動きになります。
 
-<Term>tkinter</Term>のUI操作はメインスレッドで行う必要があります。`root.after` を使って定期的にイベントを確認し、通知があれば画面を表示します。
+### main.py：本体側でイベントを監視する
+
+<Term>tkinter</Term>のUI操作はメインスレッドで行う必要があります。`root.after` を使って定期的にイベントを確認し、通知があれば画面を表示します。×ボタンでは終了せず、画面を隠すだけにして常駐を続けます。
 
 ```python
+import tkinter as tk
+from signal_win import MainWindowSignal, acquire_single_instance
+
+mutex = acquire_single_instance()
+if mutex is None:
+    raise SystemExit(0)  # 本体はもう動いている
+
 signal = MainWindowSignal()
 signal.create()
+
+root = tk.Tk()
+root.title('MyApp')
+root.geometry('320x120')
+tk.Label(root, text='本体の画面です（×で隠れます）').pack(expand=True)
+
+def hide_main_window():
+    root.withdraw()  # 終了せず隠すだけ（常駐を続ける）
+
+def show_main_window():
+    root.deiconify()
+    root.lift()
+    root.focus_force()
 
 def poll_signal():
     if signal.is_signaled():
         show_main_window()
     root.after(200, poll_signal)
 
+root.protocol('WM_DELETE_WINDOW', hide_main_window)
 root.after(200, poll_signal)
 root.mainloop()
 ```
 
-### ランチャー側の動き
+この例では本体を終える方法を用意していないので、試し終わったらタスクマネージャーで `pythonw.exe` を終了してください。実際のツールでは、トレイアイコンのメニューなどに「終了」を付けます。
 
-ランチャーは既存イベントへ `SetEvent` します。通知できた場合はすぐ終了します。通知できない場合だけ、本体EXEを起動します。
+### launcher.py：ランチャー側の動き
+
+ランチャーは既存イベントへ `SetEvent` します。通知できた場合はすぐ終了します。通知できない場合だけ、本体を起動します。
 
 ```python
+import subprocess
+import sys
+from pathlib import Path
+from signal_win import MainWindowSignal
+
+def start_main_app():
+    if getattr(sys, 'frozen', False):
+        # EXEのとき：同じフォルダの本体EXEを起動する
+        exe = Path(sys.executable).with_name('MyTool.exe')
+        subprocess.Popen([str(exe)])
+    else:
+        # 開発中：同じフォルダの main.py を、コンソールなしの pythonw で起動する
+        pythonw = Path(sys.executable).with_name('pythonw.exe')
+        subprocess.Popen([str(pythonw), str(Path(__file__).with_name('main.py'))])
+
 signal = MainWindowSignal()
 
 if signal.signal_existing_instance():
-    raise SystemExit(0)
+    raise SystemExit(0)  # 本体に合図を送れたので終わる
 
 start_main_app()
 ```
+
+`sys.frozen` は、<Term>PyInstaller</Term>などでEXEにしたときだけ `True` になる目印です。これで、開発中とEXEのときで起動するものを切り替えています。
+
+### 動かして確かめる
+
+1. 3つのファイルを置いたフォルダで `python launcher.py` を実行します。本体の画面「MyApp」が出ます
+2. 画面の×を押します。画面は消えますが、本体は動き続けています
+3. もう一度 `python launcher.py` を実行します。新しい本体は起動せず、隠れていた同じ画面が前に出れば成功です
+
+この環境（2026年12月、Windows 11）では、2回目以降のランチャーを実行してから画面が出るまで、スクリプトのままで約0.25秒でした。EXEにする方法は[PyInstallerで本体EXEとランチャーEXEを同時ビルドする構成](/articles/python-windows/pyinstaller-dual-exe-build)で説明しています。
 
 ## 設計のポイント
 
@@ -108,13 +219,20 @@ start_main_app()
 ## 注意点・ハマりポイント
 
 - **<Term>tkinter</Term>のUI操作はメインスレッドで行う**: 別スレッドから直接ウィンドウを操作すると不安定になります。
+- **`ctypes` の戻り値の型を指定する**: 型を指定しないと、戻り値は32bitの整数として扱われます。64bit版のPythonではハンドルの値が切り詰められるおそれがあるため、`restype = wintypes.HANDLE` を指定しておきます。
 - **ランチャーに本体ロジックを持たせない**: 設定読み込みや画面生成は本体側に寄せます。
-- **EXE実行時と開発時で起動コマンドを分ける**: 開発中はPythonスクリプト、本番はEXEを起動するなど、パス解決を分けて考えます。
-- **同一ユーザーセッション内の運用を前提にする**: `Local\\` 名前空間は通常、同一ログオンセッションでの利用に向いています。
+- **EXE実行時と開発時で起動コマンドを分ける**: 上の `start_main_app` のように、開発中はPythonスクリプト、本番はEXEを起動するよう、パス解決を分けて考えます。
+- **同一ユーザーのログオン中の運用を前提にする**: 名前の頭の `Local\` は、同じログオンセッションの中だけで名前が通じる指定です。別のユーザーや別のセッションから呼び出したい場合は、この方法のままでは届きません。
+- **画面が前に出ないことがある**: Windowsは、ほかのアプリが勝手に前面へ出ることを制限しています。ランチャーから呼んだ直後は前に出るのがふつうですが、操作の状況によってはタスクバーのボタンが点滅するだけになることがあります。
 
 ## 実際の活用事例
 
-常駐型ショートカット支援ツールで、本体EXEは常駐し、ランチャーEXEは既存プロセスに画面表示を通知する構成にしました。タスクバーにランチャーを固定することで、ユーザーは通常のアプリ起動と同じ感覚で画面を呼び出せます。
+常駐型のショートカット支援ツールで、本体EXEは常駐し、ランチャーEXEは既存プロセスに画面表示を通知する構成にしました。タスクバーにランチャーを固定することで、ユーザーは通常のアプリ起動と同じ感覚で画面を呼び出せます。固定の運用は[Windowsタスクバー運用では常駐本体ではなくランチャーEXEをピン留めする](/articles/python-windows/windows-taskbar-launcher)にまとめています。
+
+## 使う場面／使わない場面
+
+- **使う場面**：同じユーザーがタスクバーやショートカットから何度も呼び出す、常駐型の小さなWindowsツール。合図が「画面を出して」の1種類で足りるとき
+- **使わない場面**：ファイル名などのデータも一緒に渡したいとき（合図の旗には中身を載せられないので、名前付きパイプやローカルのソケットを使います）。Windows以外でも動かすツールや、サービスとして別のユーザーで動く本体を呼び出すときも、この方法は向きません
 
 ## まとめ
 

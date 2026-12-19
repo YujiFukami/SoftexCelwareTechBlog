@@ -5,15 +5,23 @@ slug: "client-report-excel-sheets-a4-pdf"
 tags: ["JavaScript", "Excel", "PDF", "CSS印刷", "SpreadsheetML", "ビルド不要"]
 description: "ビルドなしの1ファイルのWebアプリから、データをコピーして使う人向けのExcelと、読むだけの人向けのPDFを出す方法です。SpreadsheetMLで複数シートのブックを書き出し、名前付きページでレポートだけをA4縦で印刷します。"
 date: "2026-11-27"
+updated: "2026-12-19"
 ---
 
-ビルドなしの1ファイルのWebアプリ（打ち合わせ用のモックアップ）で、「区画と期間を選ぶとレポートが出る」機能を作りました。レポートは、**データをコピーして使う人向けのExcel**と、**読むだけの人向けのPDF**の両方で渡します。
+ビルドなしの1ファイルのWebアプリ（打ち合わせ用のモックアップ）で、「対象と期間を選ぶとレポートが出る」機能を作る場面を考えます。レポートは、**データをコピーして使う人向けのExcel**と、**読むだけの人向けのPDF**の両方で渡します。
 
-条件は2つありました。SheetJSなどのライブラリを使わずに、シートが分かれたExcelを出すこと。アプリ本体の印刷（日報）はA4横のまま、レポートだけをA4縦にすることです。
+条件は2つです。SheetJSなどのライブラリを使わずに、シートが分かれたExcelを出すこと。アプリ本体の印刷（日報）はA4横のまま、レポートだけをA4縦にすることです。
+
+**この記事の前提**
+
+- 対象：ビルドの仕組みを持たない、HTML1枚のWebアプリやモックアップを作っている人
+- 必要なもの：ブラウザ（Chrome または Edge）と、出したファイルを開くための<Term>Excel</Term>。ライブラリは使いません
+- 動かす場所：ブラウザで開くHTMLファイルの中の JavaScript と CSS。記事の最後に、そのまま保存して開ける例を載せています
+- 確認した時期：2026年12月（Windows 11、Chrome、Microsoft 365 の Excel）
 
 ## Excel：SpreadsheetMLで書き出す
 
-Excel 2003のXML形式（SpreadsheetML）なら、1つのXMLに`<Worksheet>`を並べるだけで、シートが分かれたブックになります。
+Excel 2003のXML形式（SpreadsheetML）なら、1つのXMLに`<Worksheet>`を並べるだけで、シートが分かれたブックになります。SpreadsheetMLは、Excelのブックを1つのXMLの文字で書く古い形式です。xlsxのように複数のファイルをZIPにまとめる必要がないので、ライブラリなしでも文字列を組み立てるだけで作れます。
 
 ~~~js
 function exportXls(name, sheets) {  // sheets: [[シート名, 2次元配列], ...]
@@ -21,8 +29,10 @@ function exportXls(name, sheets) {  // sheets: [[シート名, 2次元配列], .
     (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
   const cell = (v) => {
     const s = String(v ?? "");
-    const isNum = s !== "" && !/\//.test(s) && !isNaN(+s.replace(/,/g, ""));
-    return `<Cell><Data ss:Type="${isNum ? "Number" : "String"}">${x(isNum ? s.replace(/,/g, "") : s)}</Data></Cell>`;
+    const t = s.replace(/,/g, "");
+    // 「123」「-4.5」「1,234」の形だけを数値にする。「007」のような0始まりや、日付・空白は文字列のまま
+    const isNum = /^-?(0|[1-9]\d*)(\.\d+)?$/.test(t);
+    return `<Cell><Data ss:Type="${isNum ? "Number" : "String"}">${x(isNum ? t : s)}</Data></Cell>`;
   };
   const body = sheets.map(([nm, rows]) =>
     `<Worksheet ss:Name="${x(nm)}"><Table>${rows.map((r) => `<Row>${r.map(cell).join("")}</Row>`).join("")}</Table></Worksheet>`
@@ -33,15 +43,26 @@ function exportXls(name, sheets) {  // sheets: [[シート名, 2次元配列], .
   a.href = URL.createObjectURL(new Blob([xml], { type: "application/vnd.ms-excel" }));
   a.download = name;
   a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
+
+// 使い方：シートごとに [シート名, 2次元配列] を渡す
+exportXls("report.xls", [
+  ["概要", [["項目", "値"], ["件数の合計", "96"]]],
+  ["日ごとのデータ", [["日付", "件数"], ["2026/12/01", "12"], ["2026/12/02", "18"]]],
+]);
 ~~~
 
-- 数値は`ss:Type="Number"`、それ以外は`String`にする。カンマ区切りの数値はカンマを外してから数値にし、`/`を含む日付は文字列のままにする
-- 拡張子を`.xls`にするとExcelで開ける。ただし、開くときに「ファイル形式と拡張子が一致しない」という確認が出ることがある。本番では`.xlsx`にする予定であることを画面に書いておく
+- 数値は`ss:Type="Number"`、それ以外は`String`にする。カンマ区切りの数値はカンマを外してから数値にし、`/`を含む日付や、`0012`のような0始まりの番号は文字列のままにする
+- 数値と判定する形はしぼっておく。`isNaN()` だけで判定すると、空白だけの値や `0x10` のような値も数値扱いになる。この環境のExcelでは、そうした値が `Number` で1つでも入っていると、ファイル全体が開けなかった
+- シート名には、Excelの決まり（31文字まで、`[ ] : * ? / \` は使えない）がある。守らないとファイルを開けないことがあるので、利用者が入力した名前をそのまま使わない
+- 拡張子を`.xls`にするとExcelで開ける。ただし、開くときに「ファイル形式と拡張子が一致しない」という確認が出ることがある。モックアップでは、本番では`.xlsx`にする予定であることを画面に書いておく
 
 ## PDF：画面のプレビューを印刷してPDFに保存する
 
-レポートは画面上に「紙」の形（幅794px、A4を96dpiで表した幅）でプレビューし、印刷ボタンは`window.print()`を呼ぶだけにします。**名前付きページ**を使うと、レポートだけを縦向きにできます（Chrome、Edgeの85以降）。
+レポートは画面上に「紙」の形（幅794px、A4を96dpiで表した幅）でプレビューし、印刷ボタンは`window.print()`を呼ぶだけにします。利用者は印刷の画面で「PDFに保存」を選びます。
+
+**名前付きページ**を使うと、レポートだけを縦向きにできます。名前付きページは、CSSの`@page`に名前を付け（下の`rp`）、要素の`page`プロパティでその名前を指定するしくみです。指定した要素は、その名前の用紙設定のページに印刷されます。Chrome・Edgeは85以降で使えます。ほかのブラウザは版によって対応が違うので、使う前に確かめてください。
 
 ~~~css
 .rpaper { width: 794px; page: rp; }
@@ -58,15 +79,145 @@ function exportXls(name, sheets) {  // sheets: [[シート名, 2次元配列], .
 
 グラフを`<svg viewBox="0 0 330 190" width="100%">`のように作っておくと、画面でも紙でも幅に合わせて縮みます。
 
+`page`の値が変わる所では、自動で改ページが入ります。下の図は、記事の最後の例を、日報とレポートを両方表示したまま印刷したものです。画面を切り替えて表示する作りのアプリなら、`display: none` で隠れている方は印刷されないので、表示中の画面だけが、その向きで印刷されます。
+
+<figure>
+  <img src="/articles/vanillajs/client-report-excel-sheets-a4-pdf/print-pages.png" alt="1回の印刷で作ったPDFの2ページを並べた画像。1ページ目は日報の表でA4横、2ページ目は月次レポートの表と棒グラフでA4縦になっている" />
+  <figcaption>既定の@pageで日報はA4横、page: rp を付けたレポートはA4縦のページになります（ヘッドレスのChromeで印刷、架空のデータ）。</figcaption>
+</figure>
+
 ## 使い分けのポイント
 
 - 依頼者の使い方で形が決まるので、両方を用意して打ち合わせで選んでもらう
 - 日ごとの全列のデータはExcelだけに入れ、PDFには「Excel版の別シートに入っています」と書く。PDFが何十ページにもならない
-- 期間の途中で条件（使っている資材など）が変わる場合は、開始日付きの変更履歴を持ち、レポートに「Aから、12月1日からB」のように出す
+- 期間の途中で条件（使っている道具や設定など）が変わる場合は、開始日付きの変更履歴を持ち、レポートに「Aから、12月1日からB」のように出す
 
 ## 確認の方法
 
-<Term>Playwright</Term>でEdgeを使い、`page.pdf({ preferCSSPageSize: true })`でPDFを出して、ページ数を数えます。見た目は`emulateMedia({ media: "print" })`にしてスクリーンショットで確かめます。
+<Term>Playwright</Term>でEdgeを使い、`page.pdf({ preferCSSPageSize: true })`でPDFを出して、ページ数を数えます。`preferCSSPageSize: true` を付けると、CSSの`@page`で指定した用紙の大きさと向きが使われます。見た目は`emulateMedia({ media: "print" })`にしてスクリーンショットで確かめます。
+
+Playwrightを入れていない場合は、Chromeのコマンドだけでも確かめられます。
+
+~~~bash
+"C:/Program Files/Google/Chrome/Application/chrome.exe" --headless=new --no-pdf-header-footer --print-to-pdf=C:/work/demo.pdf file:///C:/work/report-demo.html
+~~~
+
+## そのまま動く例
+
+次の内容を `report-demo.html` として保存し、Chrome または Edge で開きます。
+
+- 「Excelで保存」を押すと `report.xls` が保存されます。Excelで開いて、「概要」と「日ごとのデータ」の2つのシートがあり、件数が数値、日付と管理番号「0012」が文字列で入っていれば成功です
+- 「印刷・PDFで保存」を押し、印刷の画面で「PDFに保存」を選びます。1ページ目が横向きの日報、2ページ目が縦向きのレポートになれば成功です
+
+~~~html
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>レポート出力の例</title>
+<style>
+  body { font-family: "Yu Gothic", "Meiryo", sans-serif; margin: 16px; }
+  table { border-collapse: collapse; }
+  th, td { border: 1px solid #999; padding: 3px 8px; font-size: 13px; }
+  .daily { margin-bottom: 24px; }
+  .rpaper { width: 794px; page: rp; box-sizing: border-box; padding: 40px; border: 1px solid #ccc; }
+  .rpaper table { width: 100%; }
+
+  @media print {
+    .noprint { display: none !important; }
+    @page { size: A4 landscape; margin: 10mm; }     /* アプリ全体（日報）は横 */
+    @page rp { size: A4 portrait; margin: 12mm; }   /* レポートだけ縦 */
+    .rpaper { border: 0; width: auto; padding: 0; margin: 0; }
+    .rpaper h4 { break-after: avoid; }
+    .rpchart { break-inside: avoid; }
+  }
+</style>
+</head>
+<body>
+  <div class="noprint">
+    <button id="xlsBtn">Excelで保存</button>
+    <button onclick="window.print()">印刷・PDFで保存</button>
+  </div>
+
+  <!-- アプリ本体の画面（日報）。印刷するとA4横になる -->
+  <section class="daily">
+    <h3>日報（架空のデータ）</h3>
+    <table id="dailyTable"></table>
+  </section>
+
+  <!-- レポート。印刷するとA4縦の別ページになる -->
+  <section class="rpaper">
+    <h4>月次レポート　対象A（2026年12月1日〜7日）</h4>
+    <table id="summaryTable"></table>
+    <div class="rpchart">
+      <svg id="chart" viewBox="0 0 330 190" width="100%"></svg>
+    </div>
+    <p>日ごとの全項目は、Excel版の「日ごとのデータ」シートに入っています。</p>
+  </section>
+
+<script>
+// 架空のデータ：[日付, 件数, 金額]
+const days = [
+  ["2026/12/01", 12, "1,200"], ["2026/12/02", 18, "1,850"], ["2026/12/03", 9, "940"],
+  ["2026/12/04", 15, "1,500"], ["2026/12/05", 21, "2,230"], ["2026/12/06", 7, "700"],
+  ["2026/12/07", 14, "1,390"],
+];
+const header = ["日付", "件数", "金額"];
+const total = days.reduce((s, d) => s + d[1], 0);
+const summary = [["項目", "値"], ["対象", "対象A"], ["期間", "2026/12/01〜2026/12/07"],
+                 ["件数の合計", String(total)], ["1日の平均", (total / days.length).toFixed(1)],
+                 ["管理番号", "0012"]];
+
+const fill = (id, rows) => {
+  document.getElementById(id).innerHTML = rows.map((r, i) =>
+    "<tr>" + r.map((v) => (i === 0 ? "<th>" : "<td>") + v).join("") + "</tr>").join("");
+};
+fill("dailyTable", [header, ...days]);
+fill("summaryTable", summary);
+
+// 棒グラフ（viewBox で作るので、画面でも紙でも幅に合わせて縮む）
+const max = Math.max(...days.map((d) => d[1]));
+document.getElementById("chart").innerHTML = days.map((d, i) => {
+  const h = (d[1] / max) * 140, x = 20 + i * 44;
+  return `<rect x="${x}" y="${160 - h}" width="30" height="${h}" fill="#4a7bd0"/>` +
+         `<text x="${x + 15}" y="178" font-size="10" text-anchor="middle">${d[0].slice(8)}日</text>`;
+}).join("");
+
+function exportXls(name, sheets) {  // sheets: [[シート名, 2次元配列], ...]
+  const x = (v) => String(v ?? "").replace(/[&<>"]/g,
+    (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+  const cell = (v) => {
+    const s = String(v ?? "");
+    const t = s.replace(/,/g, "");
+    // 「123」「-4.5」「1,234」の形だけを数値にする。「007」のような0始まりや、日付・空白は文字列のまま
+    const isNum = /^-?(0|[1-9]\d*)(\.\d+)?$/.test(t);
+    return `<Cell><Data ss:Type="${isNum ? "Number" : "String"}">${x(isNum ? t : s)}</Data></Cell>`;
+  };
+  const body = sheets.map(([nm, rows]) =>
+    `<Worksheet ss:Name="${x(nm)}"><Table>${rows.map((r) => `<Row>${r.map(cell).join("")}</Row>`).join("")}</Table></Worksheet>`
+  ).join("");
+  const xml = `<?xml version="1.0" encoding="UTF-8"?><?mso-application progid="Excel.Sheet"?>` +
+    `<Workbook xmlns="urn:schemas-microsoft-com:office:spreadsheet" xmlns:ss="urn:schemas-microsoft-com:office:spreadsheet">${body}</Workbook>`;
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([xml], { type: "application/vnd.ms-excel" }));
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+  return xml;
+}
+
+document.getElementById("xlsBtn").addEventListener("click", () => {
+  exportXls("report.xls", [["概要", summary], ["日ごとのデータ", [header, ...days]]]);
+});
+</script>
+</body>
+</html>
+~~~
+
+## 使う場面／使わない場面
+
+- **使う場面**：打ち合わせ用のモックアップや社内の小さなツールで、ライブラリを入れずに「シートが分かれたExcel」と「向きの違うPDF」を出したいとき
+- **使わない場面**：本番の配布物として毎日使う場合は、拡張子の確認が出ない`.xlsx`を作れるライブラリ（SheetJSなど）を検討します。セルの書式や列幅、数式まで作り込みたいときも同じです。PDFのページ割りを細かく決めたい帳票は、印刷用のCSSだけでは調整しきれないことがあります
 
 ## 関連記事
 

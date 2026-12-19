@@ -5,13 +5,21 @@ slug: "gas-watermark-differential-import-audit-log"
 tags: ["GAS", "Google Apps Script", "Googleスプレッドシート", "差分取込", "重複排除", "監査ログ", "APIトークン"]
 description: "GAS Webアプリで外部クライアントから定期データを受けるとき、前回取得日時、相対時刻の推定範囲、1対1重複照合、0件記録、監査ログ、APIトークン管理を組み合わせて安全に差分取込する設計をまとめます。"
 date: "2026-08-26"
+updated: "2026-12-19"
 ---
 
 <Term>Google Apps Script</Term>のWebアプリを受信APIとして使い、外部クライアントから履歴データや価格データを繰り返し保存する場合、単純な全件追記ではすぐに限界が来ます。
 
 毎回同じ範囲のデータが届く、画面上の日時が`44分前`や`1時間前`のような相対表記しかない、同じ値のレコードが複数存在する、正常に確認した0件と取得失敗を区別したい。こうした条件が重なると、単純な`Set`による完全一致判定では、取りこぼしや二重登録を避けきれません。
 
-この記事では、GAS Webアプリで定期データを受けるときの差分取込設計をまとめます。対象サイトや取得方法の固有事情ではなく、受信側の<Term>Googleスプレッドシート</Term>設計、判定ロジック、監査ログ、APIトークン管理に絞ります。
+この記事では、GAS Webアプリで定期データを受けるときの差分取込（前回からの増えた分だけを取り込むこと）の設計をまとめます。対象サイトや取得方法の固有事情ではなく、受信側の<Term>Googleスプレッドシート</Term>設計、判定ロジック、監査ログ、APIトークン管理に絞ります。
+
+**この記事の前提**
+
+- 対象：Chrome拡張機能などの外部クライアントが定期的に送るデータを、GASのWebアプリ（`doPost`）で受けてスプレッドシートに貯めている人
+- 必要なもの：Googleアカウントと、スプレッドシートに付いた Apps Script プロジェクト（トークン管理のダイアログはスプレッドシートのメニューから開く前提です）
+- 動かす場所：コードはすべて Apps Script のエディタに貼ります。判定部分は外部のサービスを呼ばないので、エディタで関数を選んで実行すれば試せます
+- 確認した時期：2026年12月。判定部分（相対時刻の範囲・3分類・1対1照合）は、記事の使用例で動きを確かめています
 
 ## 基本方針
 
@@ -25,11 +33,13 @@ date: "2026-08-26"
 | 監査ログ | 追加・除外の判定過程を人間が追える形で残す |
 | APIトークン | 外部クライアントからのPOSTを最小限保護する |
 
-重要なのは、ウォーターマークを先に進めないことです。DB保存や0件記録が成功した後でだけ、前回取得日時を更新します。先に更新してから保存に失敗すると、その範囲のデータを永久に取りこぼす可能性があります。
+ウォーターマークとは、「ここまでは取り込み済み」という印のことです。この記事では、対象と条件の組ごとに「前回データを取得した日時」を持ち、それより前の出来事は取り込み済みとみなします。
+
+重要なのは、ウォーターマークを先に進めないことです。DB保存や0件記録が成功した後でだけ、前回取得日時を更新します。先に更新してから保存に失敗すると、次回はその範囲が「取り込み済み」とみなされ、データを永久に取りこぼす可能性があります。
 
 ## 相対時刻は一点ではなく範囲にする
 
-外部画面では、絶対日時ではなく`44分前`や`1時間前`のような相対表記しか取れないことがあります。これを「取得日時からちょうど1時間前」の一点に変換すると、次回取得時に同じ出来事の推定日時がずれます。
+外部画面では、絶対日時ではなく`44分前`や`1時間前`のような相対表記しか取れないことがあります。これを「取得日時からちょうど1時間前」の一点に変換すると、次回取得時に同じ出来事の推定日時がずれます。たとえば同じ出来事でも、10:00の取得では「44分前」、10:30の取得では「1時間前」と表示が変わります。それぞれを一点に直すと9:16と9:30という別の時刻になり、同じ出来事だと判断しにくくなります。
 
 相対表記は、切り捨てられた区間として扱います。
 
@@ -73,6 +83,11 @@ function classifyRangeByWatermark_(range, previousFetchedAt) {
 
 `old`は除外、`new`は追加候補、`boundary`だけ第二判定へ進めます。境界を即重複扱いしないことで、新規データの取りこぼしを減らせます。
 
+<figure>
+  <img src="/articles/gas/gas-watermark-differential-import-audit-log/watermark-range-classify.png" alt="今回の取得が11時30分、前回の取得が10時の例で、「2時間前」は範囲がすべて10時より前なのでold、「1時間前」は10時をまたぐのでboundary、「44分前」はすべて10時より後なのでnewになることを示した時間軸の図" />
+  <figcaption>「1時間前」は9:30〜10:30のどこかなので、前回取得日時の10:00より前とも後とも言えません。この範囲だけを、既存データとの照合に回します。</figcaption>
+</figure>
+
 ## 前回取得日時は条件込みのキーで持つ
 
 前回取得日時は、対象IDだけで持つと危険です。検索条件や分類によって結果が変わる場合、対象IDが同じでも別のウォーターマークが必要になります。
@@ -80,6 +95,8 @@ function classifyRangeByWatermark_(range, previousFetchedAt) {
 ```text
 対象ID | 条件1 | 条件2 | 条件3
 ```
+
+前回取得日時シートは、1行目を見出しにして、A列から順に「対象ID・対象名・条件1・条件2・条件3・前回取得日時」の6列を持つ前提です。対象名（B列）は人が見るための列なので、キーには使いません。
 
 ```js
 function buildWatermarkKey_(record) {
@@ -99,9 +116,9 @@ function loadWatermarkIndex_(sheet) {
 
   const index = {};
   rows.forEach(function(row, offset) {
+    if (!normalizeKeyPart_(row[0])) return;   // 対象IDが空の行は読み飛ばす
     const key = [row[0], row[2], row[3], row[4]]
       .map(normalizeKeyPart_).join('|');
-    if (!key) return;
     index[key] = {
       rowNumber: offset + 2,
       fetchedAt: row[5]
@@ -114,6 +131,8 @@ function normalizeKeyPart_(value) {
   return String(value == null ? '' : value).trim().toLowerCase();
 }
 ```
+
+キーは、前後の空白を取り、小文字にそろえてから `|` でつなぎます。シートに手で入力した値と、クライアントから届いた値の表記の揺れで、別のキーになるのを防ぐためです。
 
 更新ルールは固定しておきます。
 
@@ -129,7 +148,7 @@ function normalizeKeyPart_(value) {
 
 たとえば、既存DBに同条件・同価格が3件あり、今回の受信に同条件・同価格が5件あるなら、3件は重複、残り2件は新規として扱う必要があります。
 
-この場合は、集合比較ではなく多重集合の1対1照合として考えます。
+この場合は、集合比較ではなく多重集合（同じ値が何個あるかまで数える集まり）の1対1照合として考えます。既存の1件は、受信した1件とだけ組にできる、という考え方です。
 
 ```js
 function findOneToOneMatch_(group, incoming, thresholdMs) {
@@ -164,7 +183,56 @@ function hasRangeOverlap_(a, b) {
 }
 ```
 
-候補を使用済みにしないと、既存1件が受信複数件へ何度も一致してしまいます。同一POST内で新規追加した行も比較候補へ入れ、payload内重複を防ぎます。
+`group` は、既存DBのうち「対象・条件・値」が同じレコードの配列です。それぞれ推定時刻 `estimatedAt`（Date）と推定範囲 `range` を持たせます。推定範囲が重なるか、推定時刻の差が `thresholdMs` 以内なら同じ出来事の候補とみなし、その中で一番近いものと組にします。
+
+候補を使用済みにしないと、既存1件が受信複数件へ何度も一致してしまいます。同一POST内で新規追加した行も比較候補へ入れ、payload（1回のPOSTで届いたデータ全体）の中の重複も防ぎます。
+
+### 使用例：判定の流れを試す
+
+ここまでの関数（`buildRelativeTimeRange_`、`buildRange_`、`classifyRangeByWatermark_`、`findOneToOneMatch_`、`hasRangeOverlap_`）と次のコードを同じプロジェクトに貼り、エディタで `demoDifferentialImport` を選んで実行します。時刻と件数は架空です。
+
+```js
+function demoDifferentialImport() {
+  const previousFetchedAt = '2026-12-01T10:00:00+09:00';  // 前回取得日時
+  const retrievedAt = '2026-12-01T11:30:00+09:00';        // 今回の取得日時
+  const thresholdMs = 5 * 60 * 1000;  // 範囲が重ならないときに許す推定時刻のずれ（5分）
+
+  // 既存DBの同条件・同価格の3件（前回10:00の取得で「20分前」「15分前」「2分前」と表示されたもの）
+  const existing = ['20分前', '15分前', '2分前'].map(function(text) {
+    return toRecord_(previousFetchedAt, text);
+  });
+
+  // 今回届いた同条件・同価格の6件
+  ['1時間前', '1時間前', '1時間前', '1時間前', '44分前', '2時間前'].forEach(function(text, i) {
+    const incoming = toRecord_(retrievedAt, text);
+    const first = classifyRangeByWatermark_(incoming.range, previousFetchedAt);
+    let result = first === 'new' ? '追加' : first === 'old' ? '除外（古い）' : '';
+    if (first === 'boundary') {
+      result = findOneToOneMatch_(existing, incoming, thresholdMs) ? '除外（既存と一致）' : '追加';
+    }
+    console.log((i + 1) + '件目 ' + text + ' → ' + first + ' → ' + result);
+  });
+}
+
+// 表示文字列から、推定範囲と推定時刻（範囲の真ん中）を持つレコードを作る
+function toRecord_(retrievedAt, text) {
+  const range = buildRelativeTimeRange_(retrievedAt, text);
+  return { range: range, estimatedAt: new Date((range.startMs + range.endMs) / 2), used: false };
+}
+```
+
+実行ログに次のように出れば成功です。
+
+```text
+1件目 1時間前 → boundary → 除外（既存と一致）
+2件目 1時間前 → boundary → 除外（既存と一致）
+3件目 1時間前 → boundary → 除外（既存と一致）
+4件目 1時間前 → boundary → 追加
+5件目 44分前 → new → 追加
+6件目 2時間前 → old → 除外（古い）
+```
+
+前回「20分前」「15分前」「2分前」だった3件は、90分後の今回はどれも「1時間前」と表示されます。同じ「1時間前」が4件届いても、既存の3件と1対1で組になった3件だけが重複になり、4件目は新規として残ります。`Set` で「同条件・同価格・1時間前」をまとめていたら、4件とも重複か、4件とも新規のどちらかになっていたところです。
 
 ## 正常な0件は独立して記録する
 
@@ -175,7 +243,7 @@ function hasRangeOverlap_(a, b) {
 - ページ読込やAPI呼び出しに失敗した
 - 処理が途中で中断した
 
-正常確認した0件は、`DB_履歴なし`のようなシートへ独立記録します。
+正常確認した0件は、`DB_履歴なし`のようなシートへ独立記録します。0件記録を作ってよいのは、クライアントが「ページを読み込めた・条件を選べた・最後まで処理した」と報告してきたときだけです。
 
 ```js
 function shouldCreateNoDataRecord_(executionResult) {
@@ -197,9 +265,15 @@ function buildNoDataKey_(record) {
     formatDateTimeKey_(record.noDataEndAt)
   ].join('|');
 }
+
+// 日時をキー用の文字列にする（UTCのISO形式にそろえる）
+function formatDateTimeKey_(value) {
+  const date = new Date(value);
+  return Number.isFinite(date.getTime()) ? date.toISOString() : '';
+}
 ```
 
-0件記録も再送で増えないように、条件と確認期間を含めたキーで冪等にします。0件記録の保存が成功した場合だけ、その条件の前回取得日時を更新します。
+0件記録も再送で増えないように、条件と確認期間を含めたキーで冪等（べきとう：同じ送信が何回届いても、結果が1回分と同じになること）にします。保存前にこのキーが既にシートにあれば、追加しません。0件記録の保存が成功した場合だけ、その条件の前回取得日時を更新します。
 
 ## 判定ログは人間が読める形にする
 
@@ -222,6 +296,8 @@ function logDecision_(context) {
 }
 ```
 
+`requestId` は、1回のPOSTごとに振る番号です（`Utilities.getUuid()` などで作ります）。同じPOSTのログをまとめて探せるようにします。
+
 最後に件数サマリも出します。
 
 ```text
@@ -234,11 +310,13 @@ function logDecision_(context) {
 DB追加　　　　　　：16件
 ```
 
-顧客から「この行が追加されなかった理由」を聞かれたとき、Apps Scriptの実行画面だけで一次調査できる状態にしておくと、保守がかなり楽になります。
+「確実に古く」「境界範囲」「確実に新規」を足すと受信件数になり、「第二判定で新規」と「確実に新規」を足すとDB追加の件数になります。合わないときは、どこかで判定が抜けています。
+
+利用者から「この行が追加されなかった理由」を聞かれたとき、Apps Scriptの実行画面だけで一次調査できる状態にしておくと、保守がかなり楽になります。
 
 ## APIトークン管理は自己完結ダイアログにする
 
-Chrome拡張機能など外部クライアントからGAS Webアプリを呼ぶ場合、APIトークンの発行・確認・削除が必要になります。
+Chrome拡張機能など外部クライアントからGAS Webアプリを呼ぶ場合、APIトークン（送り手を見分けるための合言葉の文字列）の発行・確認・削除が必要になります。
 
 小規模な管理画面であれば、別HTMLファイルに分けず、`Code.gs`内で自己完結したダイアログを生成すると、納品時の貼り間違いを減らせます。
 
@@ -252,6 +330,17 @@ function generateAndShowApiToken() {
     .setProperty(API_TOKEN_PROPERTY, token);
   showTokenDialog_(token, 'APIトークンを発行しました');
 }
+
+// スプレッドシートの上にダイアログを出す（スプレッドシートに付いたスクリプト用）
+function showTokenDialog_(token, title) {
+  const html = HtmlService.createHtmlOutput(
+    '<p>外部クライアントの設定画面に、次の文字列を貼り付けてください。</p>' +
+    '<input type="text" readonly style="width:100%" onclick="this.select()" value="' +
+    escapeHtml_(token) + '">' +
+    '<p style="color:#b3261e">再発行すると、古いトークンを設定したクライアントからは送れなくなります。</p>'
+  ).setWidth(480).setHeight(200);
+  SpreadsheetApp.getUi().showModalDialog(html, title);
+}
 ```
 
 ```js
@@ -262,6 +351,23 @@ function escapeHtml_(value) {
     .replace(/>/g, '&gt;')
     .replace(/"/g, '&quot;')
     .replace(/'/g, '&#39;');
+}
+```
+
+`generateAndShowApiToken` をエディタで実行するか、スプレッドシートのメニューに登録して実行すると、スプレッドシートの上にトークンが表示されます。
+
+受信側では、届いたトークンをスクリプトプロパティの値と比べます。GASの `doPost` では、リクエストのヘッダーを読めないため、トークンはPOSTの本文に入れて送ってもらいます。
+
+```js
+function isValidToken_(e) {
+  const expected = PropertiesService.getScriptProperties().getProperty(API_TOKEN_PROPERTY);
+  let body;
+  try {
+    body = JSON.parse(e.postData.contents);
+  } catch (err) {
+    return false;   // 本文が無い・JSONでない
+  }
+  return Boolean(expected) && Boolean(body) && body.token === expected;
 }
 ```
 
@@ -281,6 +387,12 @@ function escapeHtml_(value) {
 - 同じpayloadを再送しても二重登録されない
 - APIトークン削除後は古いトークンで受信できない
 - 監査ログの集計値が受信件数と一致する
+
+## 使う場面／使わない場面
+
+- **使う場面**：同じ範囲のデータが毎回重なって届き、日時が相対表記しか取れない、同じ値の行が正当に複数ある、という条件がそろうとき
+- **使わない場面**：届くデータに一意のID（注文番号や投稿IDなど）や正確な日時があるなら、そのIDで重複を見る方が単純で確実です
+- 1日に数万件を超えるような量なら、スプレッドシートとGASの実行時間の上限に先に当たります。データベースのサービスへの移行を考えます
 
 ## まとめ
 

@@ -5,11 +5,19 @@ slug: "spirograph-auto-play-smooth"
 tags: ["Canvas", "Vanilla JS", "スピログラフ", "アニメーション", "全画面表示", "作図ツール"]
 description: "何千点もつなぐスピログラフ系の曲線を、全画面で自動再生し続ける方法です。乱数でそのまま動かすとちらつく理由と、位相に効く数値の動かし幅、場面の切り替え方をまとめます。"
 date: "2026-12-08"
+updated: "2026-12-19"
 ---
 
 スピログラフのような曲線の数値を自動で変えながら、全画面で流し続けたいことがあります。待合室のモニターなどで流す使い方です。ところが、乱数で数値をそのまま動かすと、模様がちらついたり、線が密集して塗りつぶしの輪になったりします。
 
-この記事では、作図ツールに「おまかせ再生」を付けたときに固めた、なめらかに動かし続けるための決まりを紹介します。
+この記事では、スピログラフの作図ツールに自動再生（おまかせ再生）を付けるときの、なめらかに動かし続けるための決まりを紹介します。要点は、数値を「位相に効くもの」と「形に効くもの」に分けて、動かす幅を変えることです。
+
+**この記事の前提**
+
+- 対象：<Term>Canvas</Term>で曲線を描く作図ツールやデモを作っていて、数値を自動で動かして流し続けたい人
+- 必要な知識：Canvas 2D の基本（`beginPath()`・`lineTo()`・`stroke()`）と、`requestAnimationFrame` によるアニメーション
+- 動かす場所：ブラウザの JavaScript。ビルドは要りません。記事の最後に、HTMLファイル1つで動く例を載せています
+- 確認した時期：2026年12月（デスクトップ版の Chrome）。速さや幅の数値は、見た目で決めた目安です
 
 ## 対象の曲線
 
@@ -21,7 +29,7 @@ y = A·sin(bθ) − d·sin(kθ)
 θ_i = 2πN·i / M
 ~~~
 
-`k = (R − r) / r`、`A = R − r`、`d = r / D` のように、円の半径などから決まる数値です。
+`R` は外側の円の半径、`r` は内側で転がる円の半径です。`k = (R − r) / r`、`A = R − r`、`d = r / D`（`D` は、ペンの位置を決める作図ツールの設定値）のように、円の半径などから決まる数値です。`N` は曲線が閉じるまでの周回数、`M` は曲線を描く点の数、`i` は何番目の点かを表します。`a = b = 1` のとき、ふつうのスピログラフ（内トロコイド）になります。
 
 ## 位相に効く数値と、形に効く数値を分ける
 
@@ -29,9 +37,18 @@ y = A·sin(bθ) − d·sin(kθ)
 
 | 種類 | 数値 | 動かし方 |
 |---|---|---|
-| 位相に効く | `a`、`k` | θ に掛かる。θ は曲線の終わりで数千ラジアンになるので、少し動かすだけで終わりの方の線が大きく動く。ごく小さく動かす |
+| 位相に効く | `k` | θ に掛かる。θ は曲線の終わりで数百〜数千ラジアン（周回数 N によります）になるので、少し動かすだけで終わりの方の線が大きく動く。ごく小さく動かす |
 | 形に効く | `A` と `d` の比、全体の大きさ | 動かしても形がなめらかに変わるだけ。大きめ（`×e^±0.45` など）に動かしてよい |
 | 場面の中で変えない | `N`、`M`、`a`（と `b = ±a`） | 場面の始めに決めて固定 |
+
+`a` も θ に掛かるので位相に効く数値ですが、`b = ±a` の組で模様の向きや対称の形を決めるため、場面の中では動かさず、場面の始めに決めます。場面の中で動かす位相の数値は `k` だけにします。
+
+「位相」は、ここでは `cos(kθ)` の中身（`kθ`）のことです。`k` を少し変えたとき、`kθ` のずれは θ に比例します。θ が小さい曲線の始めではほとんど動かず、θ が大きい終わりの方ほど大きく動きます。
+
+<figure>
+  <img src="/articles/vanillajs/spirograph-auto-play-smooth/phase-shift.png" alt="同じスピログラフで k を 0.004 だけ変えた線を、曲線の始めの区間と終わりの区間で重ねた比較図。始めの区間では2本の線がほぼ重なり、終わりの区間では2本が大きくずれて別の線になっている" />
+  <figcaption>k を 0.004 変えただけでも、θ が大きい終わりの区間（右）では線が大きく動きます。この例は θ の最大値が約 232 ラジアンで、点の多い場面ではずれがさらに大きくなります。</figcaption>
+</figure>
 
 位相に効く数値は、「いちばん速い点の位相の速さが V（約 0.9 rad/秒）以下」になるよう、θ の最大値で割って幅を決めます。
 
@@ -39,7 +56,10 @@ y = A·sin(bθ) − d·sin(kθ)
 // 幅 = V / (θmax × 波の変わる速さの上限)
 const V = 0.9;
 const amp = V / (thetaMax * maxWaveSpeed);
+const k = k0 + amp * wave(t, f1, ratio);  // wave は下の節の、-1〜1 で揺れる関数
 ~~~
+
+`maxWaveSpeed` は、揺れの関数 `wave` が1秒あたりに変わる量の上限です。下の節の `wave` なら `0.6 × f1 + 0.4 × f1 × ratio` で求まります。こうすると、いちばん速く動く終わりの点でも、位相の進み方が1秒に `V` ラジアンを超えません。
 
 ## ゆっくり揺らす
 
@@ -50,7 +70,7 @@ const wave = (t, f1, ratio) => 0.6 * Math.sin(f1 * t) + 0.4 * Math.sin(f1 * rati
 // ratio は 1.6〜2.1、周期は 20〜80 秒程度
 ~~~
 
-1つの sin だけだと、同じ動きの繰り返しが目立ちます。2つ重ねると、繰り返しが分かりにくくなります。
+`f1` は揺れの速さ（1秒あたりのラジアン）で、周期を `T` 秒にしたいときは `2π / T` にします。1つの sin だけだと、同じ動きの繰り返しが目立ちます。周期の比が整数でない2つを重ねると、繰り返しが分かりにくくなります。
 
 ### 点の数は場面の始めに固定する
 
@@ -83,7 +103,7 @@ radius += (newMaxRadius - radius) * 0.08;  // 毎コマ
 - `fullscreenchange` イベントで Esc による全画面の終了を拾い、再生を終えます。
 - 操作ボタンは、マウスを動かしたときだけ出し、2.5 秒で隠します（`cursor: none` も付ける）。
 - キーは、スペースで一時停止、右矢印で次の場面、Esc で終了です。
-- 入力欄などの <Term>DOM</Term> は毎コマ書き換えません。点の計算と区間ごとの描画だけの軽い処理にすると、1 コマ約 4ms で描けます。
+- 入力欄などの <Term>DOM</Term> は毎コマ書き換えません。点の計算と区間ごとの描画だけの軽い処理にすると、この環境（2026年12月、デスクトップ版の Chrome）では1コマ約4msで描けました。
 
 ## 動きを確かめる
 
@@ -94,7 +114,159 @@ radius += (newMaxRadius - radius) * 0.08;  // 毎コマ
 ## つまずきどころ
 
 - 位相に効く数値を、形に効く数値と同じ幅で動かすと、曲線の終わりの方だけが激しく動いてちらつきます。
-- 自動再生の模様を作図画面へ送る機能は見送りました。作図画面の半径のスライダーが1刻みのため、39.524 が 40 に丸められて別の模様になるからです。入れるなら、入力欄の値の扱いから直す必要があります。
+- 自動再生の模様を作図画面へ送る機能を付けるときは、作図画面の入力の刻みに注意します。たとえば半径のスライダーが1刻みだと、自動再生中の 39.524 が 40 に丸められて、別の模様になります。送る機能を入れるなら、入力欄が小数をそのまま持てるようにしておく必要があります。
+
+## そのまま動く例
+
+ここまでの決まりを入れた、HTMLファイル1つの例です。`autoplay-demo.html` として保存し、Chrome などで開きます。模様がゆっくり形を変えながら回り、30秒ごとに4秒かけて次の場面へ溶けるように切り替われば成功です。クリックで全画面、スペースで一時停止、右矢印で次の場面に進みます。
+
+~~~html
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>おまかせ再生の例</title>
+<style>
+  html, body { margin: 0; height: 100%; background: #000; overflow: hidden; }
+  canvas { display: block; width: 100vw; height: 100vh; }
+  #help { position: fixed; left: 12px; bottom: 10px; color: #aaa; font: 13px sans-serif; }
+</style>
+</head>
+<body>
+<canvas id="view"></canvas>
+<div id="help">クリックで全画面／スペースで一時停止／→で次の場面</div>
+<script>
+const view = document.getElementById("view");
+const ctx = view.getContext("2d");
+const layers = [document.createElement("canvas"), document.createElement("canvas")];
+
+function resize() {
+  for (const c of [view, ...layers]) {
+    c.width = innerWidth * devicePixelRatio;
+    c.height = innerHeight * devicePixelRatio;
+  }
+}
+addEventListener("resize", resize);
+resize();
+
+// 種つきの乱数（同じ種なら、同じ動きを何度でも再現できる）
+function mulberry32(a) {
+  return () => {
+    a |= 0; a = (a + 0x6d2b79f5) | 0;
+    let t = Math.imul(a ^ (a >>> 15), 1 | a);
+    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
+    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
+  };
+}
+const rand = mulberry32(20261219);
+const gcd = (a, b) => (b ? gcd(b, a % b) : a);
+const between = (lo, hi) => lo + rand() * (hi - lo);
+
+// 周期の違う2つの sin を重ねた、-1〜1 のゆっくりした揺れ
+const wave = (t, f1, ratio) => 0.6 * Math.sin(f1 * t) + 0.4 * Math.sin(f1 * ratio * t);
+const waveSpeedMax = (f1, ratio) => 0.6 * f1 + 0.4 * f1 * ratio;  // 揺れの変わる速さの上限
+
+const V = 0.9;  // いちばん速い点の位相の速さの上限（rad/秒）
+
+function newScene() {
+  // 場面の始めに決めて、場面の中では変えないもの
+  const R = 50 + Math.floor(rand() * 50), r = 7 + Math.floor(rand() * 40);
+  const N = r / gcd(R, r);                  // ちょうど閉じる周回数
+  const M = Math.min(20000, N * 200);       // 点の数
+  const a = 1, b = rand() < 0.5 ? 1 : -1;   // b = ±a
+  const thetaMax = 2 * Math.PI * N;
+  const s = {
+    N, M, a, b, thetaMax,
+    k0: (R - r) / r, A: R - r, d0: r * between(0.5, 1.2),
+    fK: (2 * Math.PI) / between(20, 80), rK: between(1.6, 2.1),  // 周期 20〜80 秒
+    fD: (2 * Math.PI) / between(20, 80), rD: between(1.6, 2.1),
+    hue: rand() * 360, radius: 0, t: 0,
+  };
+  // 位相に効く k の動かし幅：終わりの点でも位相の速さが V を超えないようにする
+  s.ampK = V / (thetaMax * waveSpeedMax(s.fK, s.rK));
+  return s;
+}
+
+function drawScene(s, c) {
+  const g = c.getContext("2d");
+  const k = s.k0 + s.ampK * wave(s.t, s.fK, s.rK);              // 位相に効く：ごく小さく
+  const d = s.d0 * Math.exp(0.45 * wave(s.t, s.fD, s.rD));      // 形に効く：大きめ
+  const xs = new Float32Array(s.M + 1), ys = new Float32Array(s.M + 1);
+  let maxR = 0;
+  for (let i = 0; i <= s.M; i++) {
+    const th = (s.thetaMax * i) / s.M;
+    xs[i] = s.A * Math.cos(s.a * th) + d * Math.cos(k * th);
+    ys[i] = s.A * Math.sin(s.b * th) - d * Math.sin(k * th);
+    maxR = Math.max(maxR, Math.hypot(xs[i], ys[i]));
+  }
+  // 大きさは少しずつ追いかける（最初の1コマだけはそのまま使う）
+  s.radius = s.radius ? s.radius + (maxR - s.radius) * 0.08 : maxR;
+  const scale = (0.45 * Math.min(c.width, c.height)) / s.radius;  // 円で収める
+
+  g.setTransform(1, 0, 0, 1, 0, 0);
+  g.fillStyle = "#000";
+  g.fillRect(0, 0, c.width, c.height);
+  g.translate(c.width / 2, c.height / 2);
+  g.rotate(s.t * 0.03);
+  g.scale(scale, scale);
+  // 点が多い場面ほど線を細くする（1px未満は薄く描かれ、重なった所ほど濃くなる）
+  const factor = Math.min(1, Math.max(0.15, Math.pow(1500 / s.M, 0.8)));
+  g.lineWidth = (1.2 * factor * devicePixelRatio) / scale;
+  g.strokeStyle = `hsl(${(s.hue + s.t * 6) % 360} 80% 65%)`;   // 色合いだけを回す
+  for (let i = 0; i < s.M; i++) {                                  // 1区間ずつ stroke する
+    g.beginPath();
+    g.moveTo(xs[i], ys[i]);
+    g.lineTo(xs[i + 1], ys[i + 1]);
+    g.stroke();
+  }
+}
+
+const SCENE_SEC = 30, FADE_SEC = 4;
+let cur = newScene(), next = null, fadeT = 0, paused = false, last = performance.now();
+const smoothstep = (x) => x * x * (3 - 2 * x);
+
+function step(dt) {
+  cur.t += dt;
+  if (!next && cur.t > SCENE_SEC) next = newScene();
+  drawScene(cur, layers[0]);
+  ctx.globalAlpha = 1;
+  ctx.drawImage(layers[0], 0, 0);
+  if (next) {
+    next.t += dt;
+    fadeT += dt;
+    drawScene(next, layers[1]);
+    ctx.globalAlpha = smoothstep(Math.min(1, fadeT / FADE_SEC));   // 4秒かけて重ねて溶かす
+    ctx.drawImage(layers[1], 0, 0);
+    if (fadeT >= FADE_SEC) { cur = next; next = null; fadeT = 0; }
+  }
+}
+
+function loop(now) {
+  const dt = Math.min(0.1, (now - last) / 1000);
+  last = now;
+  if (!paused) step(dt);
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+
+addEventListener("keydown", (e) => {
+  if (e.code === "Space") paused = !paused;
+  if (e.code === "ArrowRight" && !next) cur.t = SCENE_SEC;   // 次の場面へ
+});
+view.addEventListener("click", () => {
+  document.documentElement.requestFullscreen?.().catch(() => {});  // 失敗しても画面いっぱいの表示で続ける
+});
+</script>
+</body>
+</html>
+~~~
+
+この例では周回数を `R` と `r` の最大公約数から決めているので、場面ごとに点の数が変わります。点が多い場面ほど線が細く、薄くなるのは `factor` の働きです。
+
+## 使う場面／使わない場面
+
+- **使う場面**：スピログラフやリサージュ曲線のように、何千点もつないだ曲線の数値を、人が操作しなくても自動で動かし続けたいとき。待合室やイベント会場のモニターで流す、作図ツールのデモにする、といった使い方です
+- **使わない場面**：点の数が少ない単純な図形なら、位相と形を分けなくても、乱数で動かしたときのちらつきは目立ちにくいです。決まった動きを毎回同じに見せたいだけなら、動画（MP4）にして流す方が手軽で、端末の負荷も一定になります
 
 内トロコイド（スピログラフの曲線）を曲面に広げた形は、[球面リサージュ曲面 / 内トロコイド曲面 Webアプリ](/tools/spherical-lissajous-explorer)でも動かせます。
 

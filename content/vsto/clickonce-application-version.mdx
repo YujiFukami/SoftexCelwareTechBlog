@@ -5,24 +5,32 @@ slug: "clickonce-application-version"
 tags: ["VSTO", "ClickOnce", "ApplicationVersion", "Visual Studio", "配布"]
 description: "VSTO の ClickOnce 発行で ApplicationVersion にワイルドカードを使うと発行エラーになる理由と、AutoIncrementApplicationRevision で安全に版数を増やす設定を整理します。"
 date: "2026-05-09"
+updated: "2026-12-19"
 ---
 
 ## はじめに
 
-<Term>VSTO</Term> アドインを <Term>ClickOnce</Term> で発行するとき、通常の .NET アプリと同じ感覚で `3.1.0.*` のようなワイルドカード版数を設定すると、Visual Studio の発行で止まることがあります。
+<Term>VSTO</Term> アドインを <Term>ClickOnce</Term> で発行するとき、通常の .NET アプリと同じ感覚で `3.1.0.*` のようなワイルドカード版数を設定すると、Visual Studio の発行で止まることがあります。この記事では、エラーにならない版数の書き方と、発行ごとに版数を自動で増やす設定をまとめます。
 
-代表的なエラーは次のようなものです。
+**この記事の前提**
+
+- 対象：Excel・Word・Outlook などの VSTO アドインを、Visual Studio の「発行」（ClickOnce）で配布している人
+- 必要なもの：Visual Studio（2022 など、VSTO の開発ツールを入れたもの）と、.NET Framework の VSTO プロジェクト
+- 設定する場所：プロジェクトのプロパティの「発行」タブ、またはプロジェクトファイル（.csproj）。.csproj は、ソリューションエクスプローラーでプロジェクトをアンロードしてから「プロジェクト ファイルの編集」で開けます
+- 確認した時期：2026年5月に発行エラーとして遭遇し、2026年12月に見直しました。エラーの文言は Visual Studio の版や表示言語で違うことがあります
+
+この記事を書いた環境では、次のようなエラーで発行が止まりました。
 
 ```text
 'AssemblyVersion' の無効な値です。
 ```
 
-<Term>WPF</Term>、WinForms、Console アプリでは `AssemblyVersion("3.1.0.*")` や `<ApplicationVersion>3.1.0.%2a</ApplicationVersion>` が使える場面があります。しかし <Term>VSTO</Term> の <Term>ClickOnce</Term> 発行では、発行マニフェスト生成時に `ApplicationVersion` が **4 桁すべて数値** であることを要求されます。
+<Term>WPF</Term>、WinForms、Console アプリの ClickOnce では、`<ApplicationVersion>3.1.0.%2a</ApplicationVersion>` のように4桁目を `*` にしておくと、発行時に別の設定値（`ApplicationRevision`）で置き換えてくれます。Visual Studio が新しく作るプロジェクトでも、この形が初期値になっていることがあります。しかし <Term>VSTO</Term> の <Term>ClickOnce</Term> 発行では、この置き換えが行われず、`ApplicationVersion` は **4 桁すべて数値** で書く必要があります。
 
 ## こんな場面で使えます
 
 - Excel、Word、Outlook などの <Term>VSTO</Term> アドインを <Term>ClickOnce</Term> で配布する
-- 発行ごとに revision を自動で増やしたい
+- 発行ごとに revision（版数の4桁目）を自動で増やしたい
 - インストール済み端末へ自動更新を届けたい
 - `ApplicationVersion` に `*` を入れて発行エラーになった
 - <Term>VSTO</Term> と通常の .NET アプリの <Term>ClickOnce</Term> 挙動の違いを整理したい
@@ -39,9 +47,11 @@ date: "2026-05-09"
 </PropertyGroup>
 ```
 
-`%2a` は `*` を URL エンコードした値です。<Term>VSTO</Term> の発行タスクではこれが有効な数値版数として扱われず、発行エラーになります。
+`%2a` は `*` を URL エンコードした値です（.csproj の中では `*` をこの形で書きます）。<Term>VSTO</Term> の発行では、これが数値の版数として扱われず、発行エラーになります。
 
 ### OK: 4 桁全数値にする
+
+.csproj の、`ApplicationVersion` が書かれている `PropertyGroup` を次のようにします。
 
 ```xml
 <PropertyGroup>
@@ -50,7 +60,11 @@ date: "2026-05-09"
 </PropertyGroup>
 ```
 
-この設定にすると、Visual Studio の発行時に 4 桁目が `0`、`1`、`2` のように増えていきます。
+この設定にすると、Visual Studio で発行するたびに 4 桁目が `0`、`1`、`2` のように増えていきます。増えた値はプロジェクトファイルに保存されるので、版管理（Git など）を使っている場合は .csproj の変更もコミットします。
+
+画面で設定する場合は、プロジェクトのプロパティの「発行」タブにある「発行バージョン」に4つの数字を入れ、その下の「発行ごとにリビジョンを自動的に増やす」という意味のチェックボックスをオンにします（表記は Visual Studio の版で少し違います）。
+
+うまくいったかは、2回続けて発行し、「発行」タブの発行バージョン（または .csproj の `ApplicationVersion`）の4桁目が1つずつ増えていることで確かめられます。
 
 ## 設計のポイント
 
@@ -63,7 +77,7 @@ date: "2026-05-09"
 | Build | 手動 | バグ修正、小さな改善 |
 | Revision | 自動 | ClickOnce 発行ごと |
 
-Major、Minor、Build を上げるときは、少なくとも次の値を同期します。
+Major、Minor、Build を上げるときは、少なくとも次の値を同期します。前者は `Properties\AssemblyInfo.cs`、後者は .csproj（または「発行」タブ）にあります。
 
 ```csharp
 [assembly: AssemblyVersion("3.2.0.0")]
@@ -74,14 +88,14 @@ Major、Minor、Build を上げるときは、少なくとも次の値を同期�
 <ApplicationVersion>3.2.0.0</ApplicationVersion>
 ```
 
-`AssemblyVersion` と `ApplicationVersion` は厳密に常に一致しなくても発行できます。ただし、運用上は見た目の版数と配布版数が大きくずれると調査しにくいため、Major、Minor、Build はそろえる方が安全です。
+`AssemblyVersion`（プログラム本体の版数）と `ApplicationVersion`（ClickOnce の配布物の版数）は、厳密に常に一致しなくても発行できます。ただし、運用上は見た目の版数と配布版数が大きくずれると調査しにくいため、Major、Minor、Build はそろえる方が安全です。
 
 ## 注意点・ハマりポイント
 
 - <Term>VSTO</Term> の `ApplicationVersion` は 4 桁全数値にする
 - `3.1.0.*` だけでなく `3.1.0.%2a` も避ける
-- `AutoIncrementApplicationRevision` は Visual Studio の Publish 操作で増える前提で確認する
-- 自動更新では、前回インストールされた版数より大きい `ApplicationVersion` が必要
+- `AutoIncrementApplicationRevision` は Visual Studio の「発行」操作で増える。ビルドしただけでは増えない前提で確認する
+- 自動更新では、前回インストールされた版数より大きい `ApplicationVersion` が必要。版数を下げて発行するのは避ける
 - ZIP で単発配布するだけなら固定版数でも発行できるが、更新配布では revision 管理が重要
 
 トラブルシュートの観点では、次のように切り分けます。
@@ -89,7 +103,7 @@ Major、Minor、Build を上げるときは、少なくとも次の値を同期�
 | 症状 | 原因 | 対処 |
 |---|---|---|
 | `'AssemblyVersion' の無効な値です` | `ApplicationVersion` にワイルドカードが入っている | 4 桁全数値に変更する |
-| 発行ごとに revision が増えない | `AutoIncrementApplicationRevision` が無効 | `true` を設定して Publish で確認する |
+| 発行ごとに revision が増えない | `AutoIncrementApplicationRevision` が無効 | `true` を設定して発行で確認する |
 | 更新が降ってこない | 前回と同じ、または小さい版数で発行した | revision を増やして再発行する |
 
 ## 実際の活用事例
@@ -97,6 +111,12 @@ Major、Minor、Build を上げるときは、少なくとも次の値を同期�
 小規模な Office アドイン配布では、最初は ZIP で発行物を渡すだけでも運用できます。しかし後から共有フォルダや Web 配布に切り替えると、自動更新の成否は `ApplicationVersion` の大小比較に依存します。
 
 そのため初期段階から `3.1.0.0` のような 4 桁全数値と `AutoIncrementApplicationRevision=true` をセットで入れておくと、後で配布形態を変えても版数運用を作り直さずに済みます。
+
+## 使う場面／使わない場面
+
+- **使う場面**：Visual Studio の「発行」で VSTO アドインを配り、発行のたびに版数を自動で上げたいとき
+- **使わない場面**：ビルドサーバーなど Visual Studio の画面を使わずに発行するとき。この場合は自動で増えないので、`msbuild` の引数（`/p:ApplicationVersion=3.1.0.15` など）でビルド番号から版数を渡す形を検討します
+- **関係しない場面**：VSTO ではない WinForms・WPF の ClickOnce。こちらはワイルドカードの形が使えます
 
 ## まとめ
 

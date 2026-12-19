@@ -5,27 +5,35 @@ slug: "rag-id-revision-approval-ledger"
 tags: ["RAG", "JSONL", "承認フロー", "AI開発運用", "Playwright"]
 description: "複数のAIエージェントが作るRAG資料を、人が承認したものだけ検索対象にする設計です。追記専用の台帳、IDとrevisionでの判定、改訂や台帳破損のときに未承認へ倒す仕組みを説明します。"
 date: "2026-11-10"
+updated: "2026-12-19"
 ---
 
 複数のAIエージェントが<Term>RAG</Term>の資料候補を作る運用では、人が承認したものだけを検索対象にする仕組みが必要です。資料の改訂、利用の停止、台帳の破損が起きたときに、未承認の内容が検索に出ないようにする必要もあります。
 
-資料の受け渡しと承認の記録を分ける、次の設計が有効でした。
+この記事では、資料の受け渡しと承認の記録を分け、「検索に出してよいもの」を毎回計算し直す設計をまとめます。
+
+**この記事の前提**
+
+- 対象：AIエージェントに社内向けの資料（RAGで検索させる知識）を作らせ、人が確認してから使いたい人
+- 前提の仕組み：資料は1件ずつ `id`（資料の番号）と `revision`（改訂の番号。直すたびに1つ増える）を持つ。エージェントは資料を「バッチ」（1回分の受け渡しのまとまり）として置き、検索の仕組みとは別のフォルダで受け取る
+- 動かす場所：手元のパソコンで動く小さな Web アプリ（承認画面）と、そのサーバー側の Node.js。E2E テストは <Term>Playwright</Term>
+- 確認した時期：2026年11月に作り、2026年12月に見直しました（Playwright の動きは 1.64 で確認）
 
 ## 受け渡しと判定を分ける
 
 エージェントから受け取った資料のバッチは変更せず、読み込むバッチをコードで明示します。
 
-人の判定は、追記のみの<Term>JSONL</Term>台帳へ記録します。
+人の判定は、追記のみの<Term>JSONL</Term>台帳へ記録します。JSONL は、1行に1件ずつ JSON を書くファイルの形式です。行を足すだけなので、書き込みの途中で止まっても、それまでの行は壊れません。
 
 ~~~json
 {"id":"knowledge-001","revision":3,"decision":"approved","checklist":{"source":true,"privacy":true},"decided_at":"2026-11-10T01:00:00.000Z"}
 ~~~
 
-同じ`id`と`revision`の組が複数あるときは、最後の行を有効とします。
+`decision` は判定（`approved` が承認）、`checklist` は人が確認した項目（出典を確かめたか、個人情報が無いか）です。同じ`id`と`revision`の組が複数あるときは、最後の行を有効とします。判定を取り消したいときも、行を消さずに新しい行を足します。
 
 ## 実効状態は毎回計算する
 
-資料の「承認済み」は、次の3つから毎回計算します。
+資料の「承認済み」は、次の3つから毎回計算します。この計算結果を「実効状態」と呼びます。
 
 - 最新のrevision
 - 台帳の判定
@@ -35,6 +43,82 @@ date: "2026-11-10"
 
 計算の結果、許可された項目だけを`approved/index.json`へ生成し、検索はこのファイルだけを読むようにします。判定のたびと起動時に再生成し、一時ファイルへ書いてからリネームして、途中の状態が読まれないようにします。
 
+<figure>
+  <img src="/articles/codex/rag-id-revision-approval-ledger/ledger-flow.png" alt="AIエージェントが作ったバッチ、人の判定を追記する承認台帳、利用停止の指定の3つから実効状態を計算し、条件を満たすものだけをapproved/index.jsonに書き出して検索が読む流れの図" />
+  <figcaption>検索が読むのは、3つの情報から計算し直した approved/index.json だけです。</figcaption>
+</figure>
+
+### 計算の例
+
+計算の中心は次の形です。Node.js 18 以降で、ファイル（例：`effective-state.mjs`）に保存して `node effective-state.mjs` で動きます。資料・台帳・停止指定は、ファイルから読む代わりに架空の値を直接書いています。
+
+~~~javascript
+// 資料の候補（エージェントが作った各バッチをまとめたもの）。同じ id で revision 違いが混ざっていてよい
+const items = [
+  { id: 'knowledge-001', revision: 2, title: '請求書の締め日の考え方（旧）', approved: true },
+  { id: 'knowledge-001', revision: 3, title: '請求書の締め日の考え方' },
+  { id: 'knowledge-002', revision: 1, title: '入力フォームの必須チェック' },
+  { id: 'knowledge-003', revision: 1, title: '古い手順書' },
+];
+
+// 承認台帳（JSONL）。追記だけで、同じ id と revision の組は最後の行が有効
+const ledgerText = [
+  '{"id":"knowledge-001","revision":3,"decision":"approved","decided_at":"2026-11-10T01:00:00.000Z"}',
+  '{"id":"knowledge-002","revision":1,"decision":"approved","decided_at":"2026-11-10T01:05:00.000Z"}',
+  '{"id":"knowledge-002","revision":1,"decision":"rejected","decided_at":"2026-11-10T02:00:00.000Z"}',
+  '{"id":"knowledge-003","revision":1,"decision":"approved","decided_at":"2026-11-10T01:10:00.000Z"}',
+].join('\n');
+
+// 利用を停止した id
+const suspendedIds = new Set(['knowledge-003']);
+
+function readLedger(text) {
+  const decisions = new Map();
+  for (const line of text.split('\n')) {
+    if (line.trim() === '') continue;
+    const row = JSON.parse(line); // 1行でも壊れていたら例外 → 呼び出し側で全件未承認にする
+    decisions.set(`${row.id}@${row.revision}`, row.decision); // 後の行で上書き
+  }
+  return decisions;
+}
+
+function computeApproved(items, ledgerText, suspendedIds) {
+  let decisions;
+  try {
+    decisions = readLedger(ledgerText);
+  } catch {
+    return []; // 台帳が壊れていたら、何も公開しない
+  }
+
+  // id ごとに最大の revision だけを残す
+  const latest = new Map();
+  for (const item of items) {
+    const current = latest.get(item.id);
+    if (!current || item.revision > current.revision) latest.set(item.id, item);
+  }
+
+  // 資料に書かれた approved は見ない。台帳と停止指定だけで決める
+  return [...latest.values()].filter((item) =>
+    !suspendedIds.has(item.id) &&
+    decisions.get(`${item.id}@${item.revision}`) === 'approved');
+}
+
+const approved = computeApproved(items, ledgerText, suspendedIds);
+console.log(approved.map((item) => `${item.id} r${item.revision} ${item.title}`));
+
+// 台帳の最後の行が途中で切れた場合
+console.log(computeApproved(items, ledgerText + '\n{"id":"knowledge-00', suspendedIds));
+~~~
+
+次のように出れば成功です。`knowledge-001` は最新の revision 3 が承認済みなので残ります（資料に `approved: true` と書かれた revision 2 は使われません）。`knowledge-002` は承認の後に却下の行が足されたので消え、`knowledge-003` は承認済みでも停止しているので消えます。台帳の最後の行が壊れると、全件が消えます。
+
+~~~text
+[ 'knowledge-001 r3 請求書の締め日の考え方' ]
+[]
+~~~
+
+実際の仕組みでは、このあと結果を一時ファイルに書き、`fs.renameSync` で `approved/index.json` に置き換えます。
+
 ## この設計で得られる性質
 
 | 起きること | 結果 |
@@ -43,23 +127,39 @@ date: "2026-11-10"
 | 利用を停止する | 実効状態で最優先され、索引から消える |
 | 古いバッチを再度取り込む | 最大のrevisionを採用するので、古い内容は復活しない |
 | 台帳が破損する | 全件を未承認として扱い、判定の保存も止める |
-| レビュー中に版が古くなる | revisionの不一致で409を返す |
+| レビュー中に版が古くなる | revisionの不一致で409（Conflict。「状態が変わっていて受け付けられない」というHTTPの応答）を返す |
 
 判断に迷う状況では、公開しない方へ倒れる点が重要です。
 
 ## ローカル専用の承認画面を守る
 
-承認の操作がローカル専用でも、ブラウザ経由の攻撃には注意が必要です。POSTでは、ループバック、Host、Originの確認に加えて、`application/json`を必須にします。これで、他のサイトのフォームから送信されるリクエストを防げます。
+承認の操作がローカル専用でも、ブラウザ経由の攻撃には注意が必要です。承認画面を開いたまま別のサイトを見ると、そのサイトのページから手元のサーバーへリクエストを送られることがあるためです。
+
+POSTでは、次をすべて確かめます。
+
+- ループバック（`127.0.0.1` など、自分のパソコンの中からの接続）であること
+- `Host` ヘッダーが `localhost:ポート番号` などの想定どおりであること（外部の名前を手元に向ける攻撃への対策）
+- `Origin` ヘッダーが承認画面自身であること
+- `Content-Type` が `application/json` であること
+
+HTMLのフォームでは`application/json`の送信ができないので、他のサイトのフォームから送信されるリクエストを防げます。JavaScriptから`application/json`で送ろうとすると、ブラウザが事前の確認（プリフライト）を挟むため、サーバーが許可しない限り送られません。
 
 ## 関連検索の足切り
 
-語句の一致で関連資料を探す場合、「Excel」や「入力」のような広い語を根拠にすると、無関係な資料まで出てきます。具体的な概念の一致数で足切りします。「作業時間を減らしたい」のような目的の言い回しは、検索の前に取り除きます。
+語句の一致で関連資料を探す場合、「Excel」や「入力」のような広い語を根拠にすると、無関係な資料まで出てきます。具体的な概念（「締め日」「入力規則」のような、その資料ならではの語）の一致数で足切りします。「作業時間を減らしたい」のような目的の言い回しは、どの資料にも当てはまるので、検索の前に取り除きます。
 
 ## E2Eテストの資料を差し替える
 
-<Term>Playwright</Term>でテストするときは、`playwright.config.ts`の評価時に資料を一時フォルダへコピーし、環境変数で資料の場所を差し替えます。`webServer`は`globalSetup`より先に起動するため、`globalSetup`では間に合いません。
+<Term>Playwright</Term>でテストするときは、本物の資料や台帳を書き換えないよう、`playwright.config.ts`の評価時（ファイルが読み込まれた時点）に資料を一時フォルダへコピーし、環境変数で資料の場所を差し替えます。
 
-設定ファイルはワーカーでも評価されるので、環境変数によるガードを入れて、再コピーを防ぎます。
+`globalSetup`（テスト全体の前に1回だけ動く処理）でコピーしたくなりますが、Playwright 1.64 では、`webServer`（テスト用にサーバーを起動する設定）が`globalSetup`より先に起動します。サーバーはその時点の環境変数で起動するため、`globalSetup`では間に合いません。
+
+設定ファイルはテストを動かすワーカー（並列に動く別プロセス）でも評価されるので、環境変数によるガードを入れて、再コピーを防ぎます。
+
+## 使う場面／使わない場面
+
+- **使う場面**：AIが作った資料を、人の確認を通したものだけ検索や回答に使いたいとき。特に、資料が何度も改訂され、「承認後に中身が変わった」を見逃したくないとき
+- **使わない場面**：資料が少なく、人がまとめて確認してから一度に入れ替えれば足りるとき。台帳や実効状態の計算は、件数と改訂が多いときに効く仕組みです。複数人で同時に承認する場合は、1つの JSONL ファイルへの追記が競合するので、データベースの利用を検討します
 
 ## 関連記事
 

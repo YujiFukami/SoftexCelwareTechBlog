@@ -5,21 +5,29 @@ slug: "scheduled-upload-node"
 tags: ["YouTube Data API", "Node.js", "OAuth", "予約投稿", "運用"]
 description: "privateとpublishAtを使う予約投稿の基本、接続チャンネルの照合、既存予約との重複回避、アップロード後の状態確認を整理します。再試行で動画を重複登録しない設計も解説します。"
 date: "2026-11-02"
+updated: "2026-12-19"
 ---
 
 <Term>YouTube Data API</Term>では、動画のアップロードと公開予約をまとめて指定できます。予約日時にローカルPCが動いていなくても公開できる一方、誤ったチャンネルや日時で登録しないための確認が必要です。
 
 ここではNode.jsの投稿ツールを設計する際の要点を整理します。実際のアップロードはチャンネルを書き換える操作なので、対象動画、チャンネル、公開日時を確認してから実行します。
 
+**この記事の前提**
+
+- 対象：作った動画を、Node.jsのスクリプトからYouTubeに予約投稿したい人
+- 必要なもの：Node.js 18以降と `googleapis` パッケージ、Google Cloud のプロジェクト（YouTube Data API v3 を有効にし、デスクトップアプリ用の OAuth クライアントを作ったもの）
+- 動かす場所：手元のパソコンで、Node.js のスクリプトとして実行します
+- 確認した時期：2026年12月（公式の説明を確認した時期です）。APIの制限や審査の扱いは変わることがあるため、使う前に公式の説明を確かめてください
+
 ## OAuthで接続したチャンネルを先に確認する
 
-<Term>OAuth</Term>で許可を得た後、`channels.list({ mine: true })`で対象チャンネルを表示します。ブランドアカウントを使う場合も、想定したチャンネルIDに一致するかを確認します。アップロードに必要な権限と、一覧取得・再生リスト操作に必要な権限は、それぞれのAPI仕様で確認します。
+<Term>OAuth</Term>で許可を得た後、`channels.list({ mine: true })`で対象チャンネルを表示します。ブランドアカウント（1つのGoogleアカウントで複数のチャンネルを持つ仕組み）を使う場合は、許可の画面で別のチャンネルを選んでしまうことがあるため、想定したチャンネルIDに一致するかを確認します。アップロードに必要な権限と、一覧取得・再生リスト操作に必要な権限は、それぞれのAPI仕様で確認します。
 
-認証情報は記事やログへ出さず、トークンの更新時には既存のrefresh tokenを消さないように保存します。外部アプリをTestingのまま使う場合など、更新トークンに有効期限が付く条件も[GoogleのOAuth説明](https://developers.google.com/identity/protocols/oauth2)で確認します。
+認証情報は記事やログへ出さず、トークンの更新時には既存のrefresh token（期限切れのアクセス用トークンを取り直すための、長く使えるトークン）を消さないように保存します。更新のときに返ってくる値にはrefresh tokenが含まれないことがあるため、上書きすると次回から許可をやり直すことになります。外部アプリをTestingのまま使う場合など、更新トークンに有効期限が付く条件も[GoogleのOAuth説明](https://developers.google.com/identity/protocols/oauth2)で確認します。
 
 ## privateと未来のpublishAtを指定する
 
-`googleapis`で認証済みのyoutubeクライアントを作った後、次のように呼び出します。configの日時は、タイムゾーン付きISO日時として事前に検証したものを渡します。
+`googleapis`で認証済みのyoutubeクライアントを作った後、次のように呼び出します。configの日時は、タイムゾーン付きISO日時（`2026-12-25T18:00:00+09:00` のような形）として事前に検証したものを渡します。
 
 ~~~js
 import fs from "node:fs";
@@ -50,19 +58,91 @@ if (!videoId) throw new Error("Upload response did not contain a video ID");
 
 子ども向け設定や合成コンテンツの開示など、必要なメタデータは内容に合わせて別途指定します。notifySubscribersは通知の設定であり、非公開や下書きを保証するものではありません。
 
-publishAtにはprivate・未公開などの条件があり、過去日時を指定すると即時公開になる挙動があります。[動画リソースの公式仕様](https://developers.google.com/youtube/v3/docs/videos#status.publishAt)を確認し、アップロード直前にも未来かを検査します。処理時間を見込んだ余裕も必要です。
+publishAtを設定できるのは、privacyStatusがprivateで、一度も公開されたことのない動画だけです。公式の説明では、過去の日時を指定すると、その場で公開されます。また、privacyStatusを省くと公開（public）で登録されます。[動画リソースの公式仕様](https://developers.google.com/youtube/v3/docs/videos#status.publishAt)を確認し、アップロード直前にも未来かを検査します。大きな動画はアップロードに時間がかかるため、「今から数分後」のような予約は避け、処理時間を見込んだ余裕を取ります。
+
+### 使用例：認証からアップロード、状態の確認まで
+
+上のコードの前後を補い、1本の動画を予約投稿するスクリプトにした例です。`client_secret.json`（Google Cloud でダウンロードした OAuth クライアントの情報）と `token.json`（最初に許可したときに保存したトークン）は、スクリプトと同じフォルダにある前提です。最初の許可を取ってトークンを保存する部分は省いています。値はすべて架空です。
+
+~~~js
+// upload.mjs（node upload.mjs で実行）
+import fs from "node:fs";
+import { google } from "googleapis";
+
+const config = {
+  file: "out/video.mp4",
+  title: "架空商店の新商品紹介",
+  description: "架空の説明文です。",
+  categoryId: "22",                              // 22 = People & Blogs
+  publishAt: "2026-12-25T18:00:00+09:00",        // 日本時間の18時
+  expectedChannelId: "UCxxxxxxxxxxxxxxxxxxxxxx", // 投稿したいチャンネルのID
+};
+
+// 1. 認証済みのクライアントを作る
+const { installed } = JSON.parse(fs.readFileSync("client_secret.json", "utf8"));
+const auth = new google.auth.OAuth2(installed.client_id, installed.client_secret, installed.redirect_uris[0]);
+auth.setCredentials(JSON.parse(fs.readFileSync("token.json", "utf8")));
+auth.on("tokens", (tokens) => {
+  // 更新された値を、既存の refresh_token を残したまま保存する
+  const saved = JSON.parse(fs.readFileSync("token.json", "utf8"));
+  fs.writeFileSync("token.json", JSON.stringify({ ...saved, ...tokens }, null, 2));
+});
+const youtube = google.youtube({ version: "v3", auth });
+
+// 2. 接続したチャンネルを確かめる
+const me = await youtube.channels.list({ part: ["snippet"], mine: true });
+const channel = me.data.items?.[0];
+if (channel?.id !== config.expectedChannelId) {
+  throw new Error(`Unexpected channel: ${channel?.snippet?.title} (${channel?.id})`);
+}
+
+// 3. 予約投稿する（上のコードと同じ）
+const when = new Date(config.publishAt);
+if (!Number.isFinite(when.getTime()) || when.getTime() <= Date.now()) {
+  throw new Error("A future publication time is required");
+}
+const result = await youtube.videos.insert({
+  part: ["snippet", "status"],
+  notifySubscribers: false,
+  requestBody: {
+    snippet: { title: config.title, description: config.description, categoryId: config.categoryId },
+    status: { privacyStatus: "private", publishAt: when.toISOString() },
+  },
+  media: { body: fs.createReadStream(config.file) },
+});
+const videoId = result.data.id;
+if (!videoId) throw new Error("Upload response did not contain a video ID");
+console.log("uploaded:", videoId);
+
+// 4. 状態を取り直して確かめる
+const check = await youtube.videos.list({ part: ["status", "processingDetails"], id: [videoId] });
+const status = check.data.items?.[0]?.status;
+console.log(status?.privacyStatus, status?.publishAt);
+~~~
+
+成功すると、動画IDと、`private 2026-12-25T09:00:00Z` のような予約の状態が表示されます（`publishAt` はUTCで返るため、日本時間の18時は `09:00:00Z` になります）。YouTube Studio のコンテンツ一覧で、その動画が「予約済み」になっていることも確かめます。
+
+許可の範囲（スコープ）は、アップロード用の `youtube.upload` だけではチャンネルの一覧を読めないため、`youtube.readonly` なども合わせて許可しておきます。どの操作にどの範囲が要るかは、各メソッドの公式説明で確認します。
 
 ## 自分の台帳とチャンネルの予約を照合する
 
-空き枠はローカルの投稿履歴だけで決めません。チャンネルのアップロード用再生リストを取得し、playlistItemsをページングし、videos.listでstatusと必要な情報を確認します。Studioから手作業で設定した予約も対象にします。
+空き枠はローカルの投稿履歴（台帳）だけで決めません。チャンネルのアップロード用再生リスト（チャンネルに上げた動画がすべて入る、自動で作られる再生リスト）を取得し、playlistItemsをページング（50件ずつなど、何回かに分けて取得すること）し、videos.listでstatusと必要な情報を確認します。Studioから手作業で設定した予約も対象にします。
 
-同時に二つの投稿処理が動くと、同じ空き枠を選ぶ可能性があります。ローカルの実行を直列化し、予約確定後に台帳へ反映します。APIとローカルファイルを一つのトランザクションにできるわけではないため、途中失敗を状態として残します。
+同時に二つの投稿処理が動くと、同じ空き枠を選ぶ可能性があります。ローカルの実行を直列化（一度に1つずつしか動かないようにする）し、予約確定後に台帳へ反映します。APIとローカルファイルを一つのトランザクション（全部成功か全部取り消しかを保証するまとまり）にできるわけではないため、「アップロード済み・台帳未反映」のような途中の状態も台帳に残します。
 
 ## アップロード後にIDと状態を再取得する
 
-動画IDを保存し、privacyStatus、publishAt、処理状態、必要なメタデータを再取得します。サムネイルや再生リスト追加は別の処理なので、失敗時はその部分だけ再実行します。応答が失われた場合にvideos.insertを無条件でやり直すと、動画が重複するおそれがあります。
+動画IDを保存し、privacyStatus、publishAt、処理状態、必要なメタデータを再取得します。サムネイルや再生リスト追加は別の処理なので、失敗時はその部分だけ再実行します。
 
-元資料にはAPI審査や非公開固定についての観測もありましたが、制限・クォータの説明は更新され得ます。過去の事例をすべての現行プロジェクトに適用せず、[videos.insertの現行説明](https://developers.google.com/youtube/v3/docs/videos/insert)と実際の応答を確認します。OAuthアプリの公開状態、利用権限、動画そのものの公開状態は分けて調べます。
+応答が失われた場合にvideos.insertを無条件でやり直すと、動画が重複するおそれがあります。通信が切れても、YouTube側ではアップロードが終わっていることがあるためです。やり直す前に、アップロード用再生リストに同じタイトルの動画が増えていないかを確かめます。
+
+APIの制限や審査の扱いは、時期によって変わることがあります。たとえば、以前は審査を受けていないAPIプロジェクトから投稿した動画が非公開に固定される、という制限が案内されていました。過去の事例をそのまま当てはめず、[videos.insertの現行説明](https://developers.google.com/youtube/v3/docs/videos/insert)と実際の応答を確認します。アップロードの回数にも1日あたりの上限があります。OAuthアプリの公開状態、利用権限、動画そのものの公開状態は分けて調べます。
+
+## 使う場面／使わない場面
+
+- **使う場面**：動画を定期的に作って投稿しており、公開日時の設定やチャンネルの取り違えを、毎回手で確かめるのが負担なとき
+- **使わない場面**：月に数本しか投稿しないなら、YouTube Studio の予約投稿を手で使う方が早く、OAuthやトークンの管理もいりません
+- 他人のチャンネルに代わりに投稿する場合は、チャンネルの持ち主の許可の範囲と、OAuthアプリの審査の要否を先に確かめます
 
 ## 関連記事
 

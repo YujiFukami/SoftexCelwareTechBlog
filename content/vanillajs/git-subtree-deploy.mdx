@@ -5,6 +5,7 @@ slug: "git-subtree-deploy"
 tags: ["Git", "Vercel", "デプロイ", "subtree", "shell script"]
 description: "開発資料を含む親リポジトリから、Web/サブフォルダだけをGitHub main にforce pushする deploy.sh パターン。"
 date: "2026-04-17"
+updated: "2026-12-19"
 ---
 
 ## はじめに
@@ -13,12 +14,23 @@ date: "2026-04-17"
 
 通常の `git push` だとルート全体がアップされてしまいます。`git subtree split` を使えば、**サブフォルダだけの独立した履歴を抽出して、GitHub に push** できます。
 
+`git subtree split` は、指定したフォルダに関係するコミットだけを取り出し、そのフォルダを一番上（ルート）にした別の履歴を作るコマンドです。元のリポジトリの履歴は書き換えません。
+
+**この記事の前提**
+
+- 対象：手元のリポジトリの一部のフォルダだけを、GitHub 経由で Vercel や GitHub Pages に公開したい人。主に1人で開発している場合
+- 必要なもの：Git（`git subtree` が使える版。Git for Windows には入っています）、公開用の GitHub リポジトリ、そのリポジトリにつないだ Vercel のプロジェクト
+- 動かす場所：親リポジトリのルートで、bash（Windows なら Git Bash）から `./deploy.sh` を実行します
+- 確認した時期：2026年12月
+
 ## こんな場面で使えます
 
 - 設計資料・ドキュメントをGitHubには上げたくないが、ローカルで一緒に管理したい
 - モノレポ的に複数のデプロイ対象を1リポジトリで管理している
 - 個人開発で親リポジトリが散らかっていて公開したくない
-- <Term>Vercel</Term>/GitHub Pages は特定サブフォルダをroot扱いしてくれない
+- 公開用のリポジトリには、公開するファイルだけを置きたい
+
+なお、<Term>Vercel</Term> にはプロジェクト設定の「Root Directory」で、リポジトリ内のサブフォルダを公開の起点にする機能があります。ただしその場合も、GitHub にはリポジトリ全体が上がります。資料ごと GitHub に置いてよいなら Root Directory で足ります。資料を GitHub に置きたくない場合に、この記事の方法が役立ちます。GitHub Pages は、ブランチのルートか `/docs` フォルダ（または GitHub Actions）から公開する仕組みです。
 
 ## 実装コード
 
@@ -63,18 +75,27 @@ myproject/                ← ローカル親リポジトリ（GitHubには上�
 ### 初回セットアップ
 
 ```bash
-# GitHub でリポジトリを作成済みの前提
+# GitHub で空のリポジトリを作成済みの前提（URL は例）
+git remote add origin https://github.com/example-user/example-web.git
 SPLIT_SHA=$(git subtree split --prefix=Web HEAD)
 git push origin "${SPLIT_SHA}:refs/heads/main"
+```
+
+その後、Vercel で「New Project」からこの GitHub リポジトリを選んで取り込みます。以後は `Web/` を変更してコミットし、`./deploy.sh` を実行するたびに main が更新され、Vercel が新しい版を公開します。
+
+成功すると、`deploy.sh` の最後に次のような表示が出ます（SHA は例です）。GitHub のリポジトリを開くと、`Web/` の中身だけがルートに並んでいます。
+
+```text
+[1/2] subtree split (Web/ のみの履歴を抽出)...
+[2/2] push to origin/main...
+Done! Vercel が自動デプロイします。
+SHA: 01a2df2709fe945ba9c6b8d607d4b2a6b0d65125
 ```
 
 ### Vercel 設定（`Web/vercel.json`）
 
 ```json
 {
-  "rewrites": [
-    { "source": "/(.*)", "destination": "/$1" }
-  ],
   "headers": [
     {
       "source": "/(.*)",
@@ -87,14 +108,23 @@ git push origin "${SPLIT_SHA}:refs/heads/main"
 }
 ```
 
-<Term>Vercel</Term> は GitHub main ブランチを自動検知してデプロイします。
+この設定は、すべてのページに安全のためのヘッダーを付けるものです。静的なファイルを公開するだけなら、`vercel.json` がなくても動きます。
+
+<Term>Vercel</Term> は、GitHub リポジトリとつないだプロジェクトなら、main ブランチ（本番用のブランチ）への push を検知して自動でデプロイします。
 
 ## 注意点・ハマりポイント
 
-- **`--force` push は必須**: 親リポジトリの履歴と GitHub main の履歴は互換性がないため、毎回上書きになります
-- **複数人開発には不向き**: PR運用するなら GitHub Actions で `git subtree push` する方が安全
-- **`set -euo pipefail` 必須**: エラー時に即停止させないと、不完全なデプロイで事故ります
+- **`--force` は、GitHub 側の変更を消してでも上書きするための保険**: `git subtree split` は、同じ履歴からは毎回同じコミットを作ります。そのため、ふだんは前回の main の続きになり、`--force` がなくても push できます（2026年12月、手元の検証用リポジトリで確認）。`--force` が効くのは、GitHub 上で main を直接編集した場合や、親リポジトリの履歴を書き換えた場合です。そのときは GitHub 側の変更が消えるので、main は直接編集しない運用にします
+- **複数人開発には不向き**: 公開用リポジトリを1人で更新する前提の方法です。複数人で PR を使って運用するなら、`Web/` を直接ブランチにする構成や、Vercel の Root Directory を検討します
+- **`set -euo pipefail` 必須**: エラーが起きたら、その場でスクリプトを止める指定です。途中のエラーを無視して進むと、不完全な内容を push してしまう恐れがあります
+- **未追跡のファイルは公開されない**: 未コミットのチェックは、Git に登録済みのファイルの変更だけを見ます。`Web/` に新しく作って `git add` していないファイルは、エラーにならず、公開もされません
 - **ワークフロー**: `Web/` 配下を変更 → `git commit` → `./deploy.sh` の順で実行
+
+## 使う場面／使わない場面
+
+- 使う場面：1人で開発していて、資料と公開ファイルを同じリポジトリで管理しつつ、公開用リポジトリには公開ファイルだけを置きたいとき
+- 向かない場面：資料も GitHub に置いてよい場合。Vercel の Root Directory を設定するほうが手順が少なく済みます
+- 向かない場面：履歴が長いリポジトリ。`git subtree split` は毎回履歴をたどるため、コミット数が増えると時間がかかります
 
 ## 実際の活用事例
 
@@ -103,5 +133,5 @@ git push origin "${SPLIT_SHA}:refs/heads/main"
 ## まとめ
 
 - `git subtree split` で **サブフォルダだけの独立コミット** を生成
-- `--force` push で GitHub main を毎回上書き（個人開発向け）
+- 公開用の main は deploy.sh からだけ更新する（`--force` は GitHub 側の変更を消すので、個人開発向け）
 - `set -euo pipefail` と未コミットチェックで **デプロイ事故を予防**

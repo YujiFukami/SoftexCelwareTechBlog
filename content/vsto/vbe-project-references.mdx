@@ -5,15 +5,24 @@ slug: "vbe-project-references"
 tags: ["VSTO", "VBE", "VBIDE", "COM", "VBA解析"]
 description: "VBE の Tools - References に含まれる参照から、他の VBA Project への参照だけを抽出し、壊れた参照や TypeLib を安全に除外する方法を解説します。"
 date: "2026-05-09"
+updated: "2026-12-19"
 ---
 
 ## はじめに
 
-VBA の Tools - References には、Excel object library のような TypeLib 参照と、別の VBA Project への参照が混在しています。
+VBA の Tools - References（VBE の「ツール → 参照設定」）には、Excel object library のような TypeLib 参照と、別の VBA Project への参照が混在しています。TypeLib（型ライブラリ）は、DLL などが「自分にはこういうオブジェクトがある」と知らせるための説明書きのファイルです。
 
 VBA 解析で「参照先プロジェクトの Public プロシージャを解決したい」場合、必要なのは他の VBA Project への参照だけです。Excel や Office の TypeLib まで候補に含めると、解析対象が広がりすぎます。
 
-さらに、壊れた参照はプロパティを読むだけで <Term>COM</Term> 例外を投げることがあります。安全に除外する設計が必要です。
+さらに、壊れた参照（参照設定で「参照不可:」と出るもの）はプロパティを読むだけで <Term>COM</Term> 例外を投げることがあります。安全に除外する設計が必要です。
+
+**この記事の前提**
+
+- 対象：C# から VBE（VBA の編集画面）を操作して、VBA プロジェクトの中身や参照関係を読むツールを作っている人
+- 必要なもの：Windows 版の Excel、Visual Studio、参照設定に `Microsoft.Vbe.Interop`（Microsoft Visual Basic for Applications Extensibility 5.3）
+- 必要な設定：Excel の「トラスト センターの設定 → マクロの設定」で「VBA プロジェクト オブジェクト モデルへのアクセスを信頼する」をオンにする
+- 動かす場所：Excel の <Term>VSTO</Term> アドイン、または Excel を COM で起動する C# のプログラム
+- 確認した時期：2026年12月（Microsoft 365 の Excel。C# のコンソールアプリから Excel を起動して確認）
 
 ## こんな場面で使えます
 
@@ -25,38 +34,44 @@ VBA 解析で「参照先プロジェクトの Public プロシージャを解�
 
 ## 実装コード
 
-`VBProject.References` を走査し、`IsBroken` と `Type` を確認します。
+`VBProject.References` を走査し、`IsBroken` と `Type` を確認します。次のクラスを、そのまま 1 つのファイルとしてプロジェクトに追加できます。
 
 ```csharp
+using System.Collections.Generic;
+using System.Runtime.InteropServices;
 using Microsoft.Vbe.Interop;
 
-public static IReadOnlyList<string> ReadReferencedProjectNames(VBProject proj)
+public static class VbeReferenceReader
 {
-    var result = new List<string>();
-
-    try
+    // VBProject の参照設定から、別の VBA プロジェクトへの参照の名前だけを返す
+    public static IReadOnlyList<string> ReadReferencedProjectNames(VBProject proj)
     {
-        foreach (Reference reference in proj.References)
-        {
-            try
-            {
-                if (reference.IsBroken) continue;
-                if (reference.Type != vbext_RefKind.vbext_rk_Project) continue;
+        var result = new List<string>();
 
-                result.Add(reference.Name);
-            }
-            catch (System.Runtime.InteropServices.COMException)
+        try
+        {
+            foreach (Reference reference in proj.References)
             {
-                // 個別の参照が読めない場合はスキップ
+                try
+                {
+                    if (reference.IsBroken) continue;
+                    if (reference.Type != vbext_RefKind.vbext_rk_Project) continue;
+
+                    result.Add(reference.Name);
+                }
+                catch (COMException)
+                {
+                    // 個別の参照が読めない場合はスキップ
+                }
             }
         }
-    }
-    catch (System.Runtime.InteropServices.COMException)
-    {
-        // References コレクション自体にアクセスできない場合
-    }
+        catch (COMException)
+        {
+            // References コレクション自体にアクセスできない場合
+        }
 
-    return result;
+        return result;
+    }
 }
 ```
 
@@ -67,9 +82,31 @@ public static IReadOnlyList<string> ReadReferencedProjectNames(VBProject proj)
 | 0 | `vbext_rk_TypeLib` | DLL、TLB、OCX など通常の型ライブラリ |
 | 1 | `vbext_rk_Project` | 他の VBA Project への参照 |
 
+### 呼び出し例
+
+Excel の VSTO アドインでは、たとえばリボンのボタンを押したときに、開いているすべての VBA プロジェクトについて次のように呼びます。
+
+```csharp
+var vbe = Globals.ThisAddIn.Application.VBE;
+foreach (VBProject proj in vbe.VBProjects)
+{
+    var names = VbeReferenceReader.ReadReferencedProjectNames(proj);
+    System.Diagnostics.Debug.WriteLine(proj.Name + " -> " + string.Join(", ", names));
+}
+```
+
+たとえば、`MainProject`（Main.xlsm）が参照設定で `LibProject`（Lib.xlsm）を参照しているとき、Visual Studio の出力ウィンドウに次のように出ます。`MainProject` の参照設定には VBA・Excel・stdole・Office の TypeLib も並んでいますが、それらは除かれ、`LibProject` だけが残ります。
+
+```text
+LibProject -> 
+MainProject -> LibProject
+```
+
+参照の名前（`Reference.Name`）は、参照先の `VBProject.Name`（VBE のプロジェクト名）と同じになります。ファイル名（Lib.xlsm）ではない点に注意します。
+
 ## 実装パターン
 
-解析結果を <Term>DTO</Term> に含めておくと、後段の解析ロジックが <Term>COM</Term> API に依存しません。
+解析結果を <Term>DTO</Term>（値だけを運ぶ単純なクラス）に含めておくと、後段の解析ロジックが <Term>COM</Term> API に依存しません。
 
 ```csharp
 public sealed class VbeProjectSnapshot
@@ -81,7 +118,7 @@ public sealed class VbeProjectSnapshot
 }
 ```
 
-外部参照解析では、参照しているプロジェクト名だけを候補にします。
+外部参照解析では、参照しているプロジェクト名だけを候補にします。次は抜粋で、`target` は解析中のプロジェクト、`allProjects` は読み込んだすべてのプロジェクトの `VbeProjectSnapshot` の一覧です（`using System.Linq;` が必要です）。
 
 ```csharp
 var referencedNames = new HashSet<string>(
@@ -93,6 +130,8 @@ var candidateProjects = allProjects
     .Where(project => referencedNames.Contains(project.Name))
     .ToList();
 ```
+
+`VbeModuleSnapshot` の中身や、COM から DTO を作る全体の形は、[COMをDTO境界で分離してテストしやすい解析エンジンにする](/articles/code-analysis/com-dto-boundary)にまとめています。
 
 ## 設計のポイント
 
@@ -116,9 +155,11 @@ VBE <Term>COM</Term> API を直接扱う層と、解析ロジックの層は分�
 - `IsBroken` は早めに確認する
 - 壊れた参照では `Type` や `Name` を読むだけで例外になることがある
 - `References` コレクション自体の取得も <Term>COM</Term> 例外になることがある
-- VBE アクセスには「VBA プロジェクト オブジェクト モデルへのアクセスを信頼する」が必要
+- VBE アクセスには「VBA プロジェクト オブジェクト モデルへのアクセスを信頼する」が必要。オフのままだと `VBProject` を取る時点で例外になる
 - 参照名は参照先の `VBProject.Name` と照合する
 - 大文字小文字差を吸収するため `StringComparer.OrdinalIgnoreCase` を使う
+
+壊れた参照の出方は、参照の種類や開き方で変わります。この記事の確認環境（2026年12月）では、参照先の Lib.xlsm を別の名前に変えてから Main.xlsm を開き直すと、`IsBroken` が `true` の参照として残るのではなく、参照一覧から `LibProject` の参照そのものが無くなりました。どちらの形でも、上のコードは `LibProject` を返さず、例外も出しません。
 
 循環参照があっても、名前一覧を取るだけなら再帰しないため問題になりにくいです。解析側で参照グラフをたどる場合は、訪問済みセットを持って循環を止めます。
 
@@ -127,6 +168,11 @@ VBE <Term>COM</Term> API を直接扱う層と、解析ロジックの層は分�
 複数の VBA プロジェクトを横断して Public プロシージャの呼び出し元や参照先を解析する場合、すべてのプロジェクトを候補にすると誤検出が増えます。
 
 `vbext_rk_Project` の参照だけを抽出してから候補を絞ることで、「実際に参照設定されているプロジェクトだけを外部参照先として扱う」解析にできます。
+
+## 使う場面／使わない場面
+
+- **使う場面**：アドイン（.xlam）と業務ブックのように、参照設定でつながった複数の VBA プロジェクトをまとめて解析・一覧化するとき
+- **使わない場面**：`Application.Run "Lib.xlsm!Hello"` のように、参照設定を使わずに別ブックのマクロを呼んでいるとき。参照設定に出てこないので、この方法では見つかりません。コード中の `Application.Run` の文字列を別に調べます
 
 ## まとめ
 

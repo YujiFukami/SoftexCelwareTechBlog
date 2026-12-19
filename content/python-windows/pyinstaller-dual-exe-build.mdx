@@ -5,6 +5,7 @@ slug: "pyinstaller-dual-exe-build"
 tags: ["Python", "Windows", "PyInstaller", "tkinter", "EXE配布"]
 description: "常駐型Pythonアプリで、本体EXEと呼び出し専用ランチャーEXEを1つのspecから同時に作る構成を解説します。"
 date: "2026-05-09"
+updated: "2026-12-19"
 ---
 
 ## はじめに
@@ -15,22 +16,35 @@ Windows向けの小さな常駐ツールでは、「本体アプリ」と「呼�
 
 この構成にすると、ユーザーは通常アプリのように素早く呼び出せますが、本体を二重起動させずに済みます。<Term>PyInstaller</Term>では、1つの `.spec` ファイルに複数の `EXE` 定義を書くことで、この2種類のEXEを同時にビルドできます。
 
+**この記事の前提**
+
+- 対象：Python／<Term>tkinter</Term>で常駐型ツールを作り、本体とランチャーの2つのEXEにして配りたい人
+- 必要なもの：Windows 10／11、Python 3、<Term>PyInstaller</Term>（`python -m pip install pyinstaller` で入ります）
+- 動かす場所：`main.py`（本体）と `launcher.py`（ランチャー）があるフォルダに `.spec` ファイルを置き、そのフォルダのコマンドプロンプトなどでビルドします
+- 確認した時期：2026年12月（Windows 11、Python 3.12、PyInstaller 6.22）
+
+ランチャーから本体へ「画面を開いて」と伝える仕組み（`main.py` と `launcher.py` の中身）は、[tkinter常駐アプリでランチャーEXEから既存プロセスへ画面表示を通知する](/articles/python-windows/tkinter-launcher-signal)で、そのまま動く形で紹介しています。この記事は、その2つをEXEにする部分です。
+
 ## こんな場面で使えます
 
 - Python/<Term>tkinter</Term>で常駐型デスクトップアプリを作る
 - タスクバー、スタートメニュー、ショートカットキーから画面だけ呼び出したい
 - 本体EXEの二重起動を避けたい
 - 配布ZIPの中に本体EXEとランチャーEXEを同梱したい
-- ランチャー側を軽量にして、起動体験を速くしたい
+- ランチャー側を本体と切り離し、本体の重い処理を読み込まずに済ませたい
 
 ## 実装パターン
 
-1つの `.spec` に、本体用とランチャー用の `Analysis` / `PYZ` / `EXE` をそれぞれ定義します。
+`.spec` ファイルは、PyInstallerがビルドのときに読み込むPythonの設定ファイルです。`Analysis`（使っているモジュールを調べる）、`PYZ`（Pythonのコードをまとめる）、`EXE`（EXEを作る）は、PyInstallerが読み込み時に用意してくれるので、`import` は要りません。
+
+1つの `.spec` に、本体用とランチャー用の `Analysis` / `PYZ` / `EXE` をそれぞれ定義します。次の内容を `MyTool.spec` という名前で、`main.py` と同じフォルダに保存します。
 
 ```python
+# -*- mode: python ; coding: utf-8 -*-
+# 本体EXE（常駐する）
 main_analysis = Analysis(
     ['main.py'],
-    hiddenimports=['comtypes', 'comtypes.client'],
+    hiddenimports=[],  # 自動で見つからないモジュールがあればここに足す
 )
 main_pyz = PYZ(main_analysis.pure)
 main_exe = EXE(
@@ -44,6 +58,7 @@ main_exe = EXE(
     icon='MyTool.ico',
 )
 
+# ランチャーEXE（合図を送るか本体を起動して、すぐ終わる）
 launcher_analysis = Analysis(['launcher.py'])
 launcher_pyz = PYZ(launcher_analysis.pure)
 launcher_exe = EXE(
@@ -58,13 +73,33 @@ launcher_exe = EXE(
 )
 ```
 
+- `hiddenimports` は、コードの中で文字列から読み込むなど、PyInstallerが自動では見つけられないモジュールを書く欄です。たとえば `comtypes.client` のように、動的に読み込む部品を使う本体ではここに足します。何も無ければ空のままで構いません
+- `console=False` にすると、起動したときに黒いコンソール画面が出ません
+- `icon` には `.ico` ファイルを指定します。ファイルが無いとビルドが止まるので、用意できていないうちは `icon` の行を消して試します
+- `EXE` に `binaries` と `datas` まで渡しているので、どちらも1つのファイルにまとまった形式（1ファイル形式）のEXEになります
+
 ビルドコマンドは通常の<Term>PyInstaller</Term>と同じです。
 
 ```bash
 python -m PyInstaller MyTool.spec --noconfirm
 ```
 
-この形にすると、`dist` 配下に本体EXEとランチャーEXEが生成されます。配布時は、この2つを同じフォルダに置く前提で設計します。
+`--noconfirm` は、前回のビルド結果を確認なしで上書きする指定です。成功すると、`dist` フォルダに2つのEXEができます。
+
+```text
+dist/
+  MyTool.exe
+  MyToolLauncher.exe
+```
+
+配布時は、この2つを同じフォルダに置く前提で設計します。
+
+### できたEXEを確かめる
+
+1. `dist` の `MyToolLauncher.exe` をダブルクリックします。本体が起動して画面が出れば、ランチャーから本体を起動する道筋は動いています
+2. 本体の画面を閉じて（隠して）から、もう一度 `MyToolLauncher.exe` を起動します。タスクマネージャーで `MyTool.exe` が増えず、同じ画面が前に出れば成功です
+
+この環境（2026年12月）で上の構成をビルドしたところ、EXEの大きさは本体が約10MB、ランチャーが約7MBでした。ランチャーを起動してから本体の画面が前に出るまでは、約0.6秒でした。
 
 ## 設計のポイント
 
@@ -81,12 +116,18 @@ python -m PyInstaller MyTool.spec --noconfirm
 - **ランチャー側に本体機能を持たせない**: 設定読み書きやUI生成まで持たせると、二重管理になり保守しづらくなります。
 - **配布フォルダ内の相対関係を固定する**: ランチャーが本体EXEを起動する場合、同じフォルダに置く前提でパス解決を作ると運用が単純です。
 - **ビルド後に両方のEXEを確認する**: 本体だけ起動確認して終わると、ランチャー側の依存漏れに気づけないことがあります。
+- **1ファイル形式のEXEは起動のたびに展開がある**: 1ファイル形式では、起動するたびに中身を一時フォルダへ展開してから動きます。そのため、ランチャーの処理自体は一瞬でも、起動には0.5秒前後かかります（この環境での目安）。2つのEXEはそれぞれPythonの実行環境を丸ごと持つので、合計の大きさも増えます。起動の速さを優先したい場合は、フォルダ形式（`COLLECT` を使う形）も検討します。
 
 ## 実際の活用事例
 
 この構成は、Windows向けの常駐型ショートカット支援ツールで活用しました。本体は常駐し、ランチャーEXEはタスクバーから既存プロセスへ画面表示を依頼するだけの役割にしています。
 
-案件固有の情報を除いて考えると、「本体は常駐、ランチャーは通知だけ」という分離は、Python/<Term>tkinter</Term>製の小型Windowsツール全般で再利用しやすい設計です。
+「本体は常駐、ランチャーは通知だけ」という分離は、Python/<Term>tkinter</Term>製の小型Windowsツール全般で再利用しやすい設計です。ランチャーをタスクバーに固定してもらう運用は、[Windowsタスクバー運用では常駐本体ではなくランチャーEXEをピン留めする](/articles/python-windows/windows-taskbar-launcher)にまとめています。
+
+## 使う場面／使わない場面
+
+- **使う場面**：本体とランチャーのように、同じプロジェクトから役割の違うEXEを毎回そろえて作りたいとき
+- **使わない場面**：EXEが1つで足りるときは、`pyinstaller --onefile main.py` のようなコマンド1行の方が手軽です。インストーラーで配る大きめのアプリなら、ランチャーを分けるより、インストーラー側でショートカットを作る方が素直なこともあります
 
 ## まとめ
 

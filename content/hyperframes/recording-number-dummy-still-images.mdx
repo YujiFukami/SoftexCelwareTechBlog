@@ -5,11 +5,19 @@ slug: "recording-number-dummy-still-images"
 tags: ["HyperFrames", "FFmpeg", "画面録画", "マスキング", "動画制作"]
 description: "操作録画の入力欄や結果に会員番号などが映る場合、動画にモザイクをかける代わりに、状態ごとの静止画を加工して切り替える方法です。FFmpegで塗りつぶしとダミー番号の描き込みを行い、HyperFramesで動いて見せます。"
 date: "2026-11-11"
+updated: "2026-12-19"
 ---
 
 業務アプリの操作録画を紹介動画に使うとき、入力欄や結果の画面に会員番号などの番号が映ることがあります。隠したいものが、入力前、入力中、結果の状態ごとに違う場所へ出る場合もあります。
 
-動画のままモザイクをかけると、時間で切り替わる範囲の管理と確認に手間がかかります。そこで、状態ごとの静止画を加工して、<Term>HyperFrames</Term>で切り替える方法を使いました。
+動画のままモザイクをかけると、時間で切り替わる範囲の管理と確認に手間がかかります。そこでこの記事では、状態ごとの静止画を加工して、<Term>HyperFrames</Term>（HTMLを動画に書き出す道具）で順に切り替える方法を紹介します。
+
+**この記事の前提**
+
+- 対象：業務アプリの操作録画を紹介動画にしたいが、画面に会員番号などの番号が映ってしまう人
+- 必要なもの：<Term>FFmpeg</Term>（コマンドで動画や画像を加工する無料のソフト）と、HyperFrames（`npx hyperframes` で動かします）
+- 動かす場所：FFmpeg のコマンドは bash（Windows なら Git Bash など）で、切り替えのコードは HyperFrames のプロジェクトの `index.html` に書きます
+- 確認した時期：2026年12月（FFmpeg 9.0、HyperFrames 0.9.9）。この記事の数値と番号はすべて架空です
 
 ## 静止画に置き換える考え方
 
@@ -17,19 +25,35 @@ date: "2026-11-11"
 2. <Term>FFmpeg</Term>で、番号の部分を背景色で塗りつぶし、ダミーの番号を描き込む
 3. HyperFramesで静止画を順に切り替え、動いているように見せる
 
-静止画なので、確認は書き出した数枚を見るだけで済みます。ダミーの番号は画素に焼き込まれるので、元の番号は制作物のどこにも残りません。
+静止画なので、確認は書き出した数枚を見るだけで済みます。ダミーの番号は画素に焼き込まれる（画像そのものに描き込まれる）ので、元の番号は制作物のどこにも残りません。
 
 ## 塗りつぶしとダミー番号の描き込み
 
-塗る色は、元の画面の画素から取ります。
+### 1. 塗る色を元の画面から取る
+
+塗る色は、元の画面の画素から取ります。目で見て近い色を選ぶと、塗った四角が浮いて見えるためです。次の関数は、画像の指定した1画素の色を16進数で表示します。
 
 ~~~bash
-# 指定した1画素の色を16進で表示する
+# 指定した1画素の色を16進で表示する（使い方：pick 画像 x座標 y座標）
 pick(){ ffmpeg -v error -i "$1" -vf "crop=1:1:$2:$3,format=rgb24" -f rawvideo - | od -An -tx1; }
 ~~~
 
+使うときは、まず録画から1コマを画像にしてから、入力欄の中の何も書かれていない所を指定します。
+
 ~~~bash
-cd tools   # フォントを作業フォルダへコピーしておく
+SRC=recording.mp4                                       # 元の録画（架空の名前）
+ffmpeg -v error -ss 822 -i "$SRC" -frames:v 1 frame.png  # 822秒（13分42秒）のコマを画像にする
+pick frame.png 900 440                                   # 入力欄の中の、文字のない1画素
+#  2b 31 44   ← この場合、塗る色は 0x2B3144
+~~~
+
+表示された3つの値が、赤・緑・青の順の16進数です。`0x` を付けてつなげた値を、次の `drawbox` の `color` に使います。録画は圧縮されているため、同じ欄でも場所によって色が少し違うことがあります。塗る範囲の近くの画素から取ると、なじみやすくなります。
+
+### 2. 切り出し・塗りつぶし・描き込みを1回で行う
+
+~~~bash
+cd tools   # フォントを作業フォルダへコピーしておく（理由は下の注意を参照）
+SRC=recording.mp4
 FONT=arial.ttf
 
 ffmpeg -ss 822 -i "$SRC" -frames:v 1 -vf "crop=420:560:750:360,\
@@ -38,28 +62,79 @@ drawtext=text='123456':fontfile=$FONT:fontcolor=0xE8EDF8:fontsize=22:x=68:y=97,\
 crop=378:386:20:22,scale=1134:-1:flags=lanczos" result.png
 ~~~
 
-Windowsでは、`drawtext`の`fontfile`に`C:/...`の形で書くと、`:`の解釈に失敗します。フォントを作業フォルダへコピーし、相対パスで渡すと確実です。
+`-vf` の中は、左から順に処理されます。
+
+| 部分 | していること |
+|---|---|
+| `crop=420:560:750:360` | 元の画面から、幅420×高さ560の範囲を、左上 (750, 360) から切り出す |
+| `drawbox=...:t=fill` | 切り出した画像の (60, 85) から幅300×高さ49を、取った色で塗りつぶす |
+| `drawtext=text='123456'...` | 塗った所に、ダミーの番号「123456」を描き込む |
+| `crop=378:386:20:22` | 周りの余白を落として、見せたい部分だけにする |
+| `scale=1134:-1:flags=lanczos` | 動画で見やすいように3倍に拡大する（高さは縦横比から自動で決まる） |
+
+`drawbox` と `drawtext` の座標は、元の画面ではなく、**1つ目の `crop` で切り出した画像の中**での位置です。`pick` で色を取るときの座標（元の画面での位置）とは基準が違うので注意します。この例では、`result.png` は 1134×1158 の画像になります。
+
+Windowsでは、`drawtext`の`fontfile`に`C:/Windows/Fonts/arial.ttf`のように書くと、`C:` の `:` が区切りと解釈されて「No option name near '/Windows/Fonts/arial.ttf'」というエラーになります（この環境で確認）。`'C\:/Windows/Fonts/arial.ttf'` のように `\` で逃がす書き方もありますが、引用符が重なって間違えやすいため、フォントを作業フォルダへコピーして相対パスで渡すのが確実です。
 
 ## 入力の動きを再現する
 
-入力中の画面を1桁ずつ用意し、時間に合わせて表示を切り替えます。
+入力中の画面を1桁ずつ用意し、時間に合わせて表示を切り替えます。1桁ずつの画像は、上の `drawtext` の `text` を `'1'`、`'12'`、`'123'`… と変えて書き出せば作れます。
 
-~~~js
-// [要素のid, 表示を始める秒]
-const seq = [["#s0", 0], ["#s1", 1.6], ["#s2", 1.8], ["#sb", 3.1], ["#sr", 4.2]];
-seq.forEach(([id, t], i) => {
-  tl.set(id, { opacity: 1 }, t);
-  if (i) tl.set(seq[i - 1][0], { opacity: 0 }, t);
-});
+HyperFrames のプロジェクトの `index.html` に、次のように書きます。画像は `assets` フォルダに置きます。
+
+~~~html
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <script src="https://cdn.jsdelivr.net/npm/gsap@3.12.5/dist/gsap.min.js"></script>
+</head>
+<body>
+  <div id="root" data-composition-id="main" data-start="0" data-duration="6"
+       data-width="1134" data-height="1158">
+    <img id="s0" class="shot" src="assets/s0.png" alt="">  <!-- 入力前 -->
+    <img id="s1" class="shot" src="assets/s1.png" alt="">  <!-- 入力中（1桁目） -->
+    <img id="s2" class="shot" src="assets/s2.png" alt="">  <!-- 入力中（全桁） -->
+    <img id="sb" class="shot" src="assets/sb.png" alt="">  <!-- ボタンを押したところ -->
+    <img id="sr" class="shot" src="assets/sr.png" alt="">  <!-- 結果 -->
+  </div>
+  <style>
+    #root { position: relative; width: 1134px; height: 1158px; overflow: hidden; }
+    .shot { position: absolute; left: 0; top: 0; width: 1134px; opacity: 0; }
+  </style>
+  <script>
+    const tl = gsap.timeline({ paused: true });
+    // [要素のid, 表示を始める秒]
+    const seq = [["#s0", 0], ["#s1", 1.6], ["#s2", 1.8], ["#sb", 3.1], ["#sr", 4.2]];
+    seq.forEach(([id, t], i) => {
+      tl.set(id, { opacity: 1 }, t);                     // この画像を出す
+      if (i) tl.set(seq[i - 1][0], { opacity: 0 }, t);   // 1つ前の画像を消す
+    });
+    window.__timelines = window.__timelines || {};
+    window.__timelines["main"] = tl;                     // HyperFrames にタイムラインを渡す
+  </script>
+</body>
+</html>
 ~~~
+
+`tl.set` は、指定した秒に一瞬で値を切り替える命令です（GSAP というアニメーションのライブラリの書き方）。どの時点でも画像が1枚だけ見えるよう、次の画像を出すのと同じ秒に、前の画像を消しています。例では入力中を2枚にしていますが、6桁なら `s1`〜`s6` の6枚を並べ、元の録画で数字が増えた秒に合わせます。
+
+`npx hyperframes@0.9.9 check` でエラーが出ないこと、`npx hyperframes@0.9.9 snapshot . --at 4.5` で書き出した4.5秒の画像に結果の画面が出ていることを確かめれば、仕組みは動いています。
 
 ## きれいに仕上げるポイント
 
 - 塗る範囲は入力欄の内側だけにする。角まで塗ると、角の丸い枠線が欠ける
-- クリック位置を示す強調表示も、ボタンの色で塗って消す
+- クリック位置を示す強調表示（クリックした所に出る色の輪など）も、ボタンの色で塗って消す
 - マウスカーソルが重なったコマは避ける。1秒おきのコマを一覧画像にして、使うコマを選ぶ
+
+## 使う場面／使わない場面
+
+- **使う場面**：隠したい番号が出る画面が数種類で、状態の切り替わり（入力前・入力中・結果）で見せれば十分な録画
+- **使わない場面**：スクロールや連続した動きを見せたい場面は、静止画にすると不自然になります。表いっぱいに名前や金額が映る場合は、[表の録画で名前と金額をダミーに描き替える方法](/articles/hyperframes/recording-table-dummy-names-amounts)のように、コマごとに処理する方が向いています
+- 隠す所が画面の端など一か所に決まっているなら、動画のまま同じ位置を塗りつぶす方が早いこともあります
 
 ## 関連記事
 
 - [納品時の操作録画から、機密を隠した短いPR動画を作る手順](/articles/hyperframes/screen-recording-redaction-pr-video)
 - [長い操作録画を手元で下調べして「素材カルテ」にする](/articles/hyperframes/screen-recording-material-karte)
+- [Excelや表計算の録画で、名前の列と金額をダミーに描き替える](/articles/hyperframes/recording-table-dummy-names-amounts)

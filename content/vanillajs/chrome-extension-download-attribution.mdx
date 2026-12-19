@@ -5,11 +5,21 @@ slug: "chrome-extension-download-attribution"
 tags: ["Chrome拡張機能", "downloads", "ファイル名", "データ連携"]
 description: "利用者がサイトのダウンロードボタンを押したとき、元の作業を判定して保存名を付ける設計です。参照元URL、曖昧な紐付け、非同期suggest、保存完了の追跡と拡張間の競合を説明します。"
 date: "2026-10-30"
+updated: "2026-12-19"
 ---
 
 生成した画像や帳票が既定の名前で保存されると、どの作業の成果物か分からなくなります。<Term>Chrome拡張機能</Term>でサイト本来のダウンロードを検知し、元の作業IDと保存先を記録すれば、あとで探しやすくなります。
 
-ここでは画像URLを取り直すのではなく、利用者が押したダウンロードを`chrome.downloads`で追跡する設計を紹介します。
+ここでは画像URLを取り直すのではなく、利用者が押したダウンロードを`chrome.downloads`で追跡する設計を紹介します。拡張機能が自分でファイルを取りに行くのではなく、利用者がサイトのボタンを押して始まった保存に、名前を付けて記録するだけです。
+
+**この記事の前提**
+
+- 対象：Chrome拡張機能で、サイトからダウンロードしたファイルを作業ごとに整理したい人
+- 必要なもの：Manifest V3 の拡張機能と、`manifest.json` の `"permissions"` に `"downloads"`
+- 動かす場所：拡張機能のバックグラウンド（Service Worker）か、利用者が開いたままにする拡張のページ
+- 確認した時期：2026年10〜12月。干渉の話は、1台の Chrome で、特定の別の拡張機能と一緒に動かしたときの観察です
+
+この記事でいう「suggest」は、`onDeterminingFilename` のリスナーに渡される関数で、Chrome に「この名前で保存して」と伝えるためのものです。引数なしで呼ぶと、名前を変えずに既定のまま保存させます。
 
 ## ファイル名を決める前に元の作業を確認する
 
@@ -49,19 +59,55 @@ function setRenamingEnabled(enabled) {
 }
 ~~~
 
-非同期で`suggest`を呼ぶ場合は`true`を返し、成功・失敗・時間切れのどの場合も一度だけ応答します。これは[downloads APIのイベント仕様](https://developer.chrome.com/docs/extensions/reference/api/downloads#event-onDeterminingFilename)に沿った扱いです。
+非同期で`suggest`を呼ぶ場合は`true`を返し、成功・失敗・時間切れのどの場合も一度だけ応答します。これは[downloads APIのイベント仕様](https://developer.chrome.com/docs/extensions/reference/api/downloads#event-onDeterminingFilename)に沿った扱いです。公式ドキュメントによると、すべてのリスナーが`suggest`を呼ぶまでダウンロードは完了しません。判定が長引いても保存が止まったままにならないよう、上のコードでは2.5秒の時間切れを付けています。
+
+### 使用例
+
+次は、動きを確かめるための最小の例です。`isTargetImage`と`decidePath`は説明用の仮の中身で、対象のホスト名（`example.com`）と作業ID（`work-123`）は架空です。上の`handleFilename`と`setRenamingEnabled`と同じファイル（Service Worker）に置きます。
+
+~~~js
+function isTargetImage(item) {
+  const url = item.finalUrl || item.url || "";
+  return item.mime === "image/png" && url.startsWith("https://example.com/");
+}
+
+async function decidePath(item) {
+  // 実際は、記録済みの作業と URL・参照元を照らし合わせて作業IDと題名を決める
+  return buildPath("work-123", "説明図", "png");
+}
+
+function toSafeFileName(title, maxLength = 60) {
+  let name = String(title)
+    .replace(/[\\/:*?"<>|\u0000-\u001f]/g, "_") // パス区切り・Windowsの禁止文字・制御文字
+    .slice(0, maxLength)
+    .replace(/[. ]+$/, "");                       // 末尾の空白とピリオド
+  if (/^(con|prn|aux|nul|com[1-9]|lpt[1-9])(\..*)?$/i.test(name)) name = "_" + name; // 予約名
+  return name || "untitled";
+}
+
+function buildPath(workId, title, ext, now = new Date()) {
+  const p = n => String(n).padStart(2, "0");
+  const stamp = `${now.getFullYear()}${p(now.getMonth() + 1)}${p(now.getDate())}_${p(now.getHours())}${p(now.getMinutes())}`;
+  return `成果物/${stamp}_${toSafeFileName(workId)}_${toSafeFileName(title)}.${ext}`;
+}
+
+// 作業を始めたときに呼ぶ（終わったら setRenamingEnabled(false)）
+setRenamingEnabled(true);
+~~~
+
+この状態で、対象サイトのダウンロードボタンから PNG を保存すると、ダウンロード先のフォルダに `成果物/20261028_0930_work-123_説明図.png` のような名前で保存されます。名前が変わらないときは、`chrome://extensions` で拡張機能の Service Worker のコンソールを開き、`isTargetImage` が `true` を返しているかを確かめます。
 
 ## 名前変更を待ち受ける期間を限定する
 
-追加資料の実機検証では、名前決定リスナーが登録されている間に、別拡張によるdata URLの保存名が既定名へ変わる干渉が確認されました。対象外に`suggest()`を返すだけでは解決しなかったため、作業開始時に有効化し、完了・取消・期限切れで解除する方式にしました。監視の上限を30分などに決め、いつまでも待ち受けないようにします。
+制作時の検証（2026年10月、1台の Chrome）では、名前決定リスナーが登録されている間に、別の拡張機能が data URL（ファイルの中身をURLに埋め込んだ形）で保存したファイルの名前が、既定の名前に変わってしまう干渉が見られました。対象外に`suggest()`を返すだけでは解決しなかったため、作業開始時に有効化し、完了・取消・期限切れで解除する方式にしています。監視の上限を30分などに決め、いつまでも待ち受けないようにします。
 
-Manifest V3のService Workerでは、通常は起動時に同期的にイベント登録することが[公式に推奨](https://developer.chrome.com/docs/extensions/develop/concepts/service-workers/events)されています。期限付きの動的登録を採る場合、非同期で状態を復元する前のイベントを取りこぼす可能性があります。タイマーだけに頼らず、永続化した期限とアラーム等で状態を確認しますが、それだけで初回の名前変更を保証できるわけではありません。
+Manifest V3のService Worker（拡張機能の裏で動き、使われないと止まる処理の置き場）では、通常は起動時に同期的にイベント登録することが[公式に推奨](https://developer.chrome.com/docs/extensions/develop/concepts/service-workers/events)されています。期限付きの動的登録を採る場合、非同期で状態を復元する前のイベントを取りこぼす可能性があります。タイマーだけに頼らず、永続化した期限とアラーム等で状態を確認しますが、それだけで初回の名前変更を保証できるわけではありません。
 
 名前を確実に付けたい待受は、利用者が開いたままにする拡張画面で行う方法もあります。常時の記録は名前を変更しない`onCreated`で行い、監視停止中や再起動直後の成果物は、後から手動で紐付けられるようにします。リスナー本体と監視状態の管理を分け、別拡張がある環境、期限切れ、SW再起動をテストします。
 
 ## 相対パスと完了状態を保存する
 
-`filename`はダウンロードディレクトリからの相対パスです。絶対パスや`..`を渡さず、題名からパス区切り、制御文字、Windowsの禁止文字、末尾の空白・ピリオドを除きます。予約名や長すぎる名前にも対応し、作業IDを名前へ含めると区別しやすくなります。
+`suggest`に渡す`filename`は、ダウンロード先フォルダからの相対パスです（保存後に`downloads.search`で得られる`DownloadItem`の`filename`は絶対パスなので、取り違えないようにします）。絶対パスや`..`を渡さず、題名からパス区切り、制御文字、Windowsの禁止文字、末尾の空白・ピリオドを除きます。予約名や長すぎる名前にも対応し、作業IDを名前へ含めると区別しやすくなります。
 
 ~~~text
 成果物/20261028_0930_work-123_説明図.png
@@ -71,9 +117,15 @@ Manifest V3のService Workerでは、通常は起動時に同期的にイベン�
 
 ## 他の拡張機能との競合を確認する
 
-ファイル名を提案する拡張が複数あると、希望どおりの名前にならない場合があります。対象外に`suggest()`を返すのは公式仕様上の通常動作ですが、制作時の検証ではdata URLを保存する別拡張との干渉も観測されました。
+ファイル名を提案する拡張が複数あると、希望どおりの名前にならない場合があります。公式ドキュメントでは、複数の拡張が名前を提案したときは、最後にインストールされた拡張の提案が使われると説明されています。対象外に`suggest()`を返すのは公式仕様上の通常動作ですが、制作時の検証ではdata URLを保存する別拡張との干渉も観測されました。
 
 自分で保存を開始し、名前が事前に分かる場合は`download({ filename })`を使う設計も選べます。サイトのダウンロードを待ち受ける場合は、他の拡張との共存確認が必要です。保存前の推測と保存後の事実を別に記録しておくと、誤った完了表示を防げます。
+
+## 使う場面／使わない場面
+
+- 使う場面：サイトで作った画像や帳票を、利用者がボタンから何度も保存し、あとで作業ごとに探したいとき
+- 向かない場面：名前を付ける拡張機能をほかにも入れている環境。どちらの名前が使われるか読みにくくなります
+- 代わりの手：保存するファイルの URL が拡張から分かるなら、`chrome.downloads.download({ url, filename })` で拡張が保存を始めれば、名前を最初から指定できます。名前を変えずに記録だけしたいなら、`onCreated` と `onChanged` だけで足ります
 
 ## 関連記事
 

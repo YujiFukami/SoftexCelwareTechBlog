@@ -5,11 +5,19 @@ slug: "xlsx-to-image-openpyxl-html-headless-chrome"
 tags: ["Python", "openpyxl", "Excel", "HTML", "Chrome", "説明資料"]
 description: "説明資料に載せるExcelの画面を、LibreOfficeもExcelの自動操作も使わずに画像にする方法です。openpyxlで読んだ内容をHTMLの表に作り直し、ヘッドレスChromeで撮ります。列幅や結合、罫線を写すコツと、載せてはいけない値を画像の中だけ置き換える方法も説明します。"
 date: "2026-12-08"
+updated: "2026-12-19"
 ---
 
 お客様向けの説明ページに、「アプリから出力されるExcelの様式」の画面を載せたいことがあります。しかし、手元のPCにLibreOfficeが無く、<Term>Excel</Term>を自動で開いて撮るのも重い処理です。さらに、様式の中に事業所の名前や番号など、載せてはいけない値が入っていることもあります。
 
-この記事では、<Term>openpyxl</Term>でxlsxを読み、HTMLの表に作り直して、ヘッドレスの<Term>Chrome</Term>で画像にする方法を説明します。
+この記事では、<Term>openpyxl</Term>でxlsxを読み、HTMLの表に作り直して、ヘッドレスの<Term>Chrome</Term>で画像にする方法を説明します。ヘッドレスとは、画面を出さずにブラウザを動かす使い方のことです。
+
+**この記事の前提**
+
+- 対象：説明資料や記事に、Excelの様式の見た目を画像で載せたい人。特に、方眼紙のように細い列で作った様式を扱う人
+- 必要なもの：Windows、Python 3と<Term>openpyxl</Term>（`python -m pip install openpyxl`）、<Term>Chrome</Term>。Excel本体とLibreOfficeは要りません
+- 動かす場所：パソコンのコマンドプロンプトやbash。下の `xl2html.py` を `.py` ファイルとして保存して実行します
+- 確認した時期：2026年12月（Python 3.12、openpyxl 3.1.5）。セルの見た目をすべて写すものではなく、よく使う書式に絞った方法です
 
 ## 全体の流れ
 
@@ -20,10 +28,158 @@ date: "2026-12-08"
 
 ~~~bash
 python xl2html.py 出力.xlsx シート名 out.html
-chrome --headless=new --hide-scrollbars --window-size=1130,1280 --screenshot=out.png file:///C:/work/out.html
+"C:/Program Files/Google/Chrome/Application/chrome.exe" --headless=new --hide-scrollbars --window-size=1130,1280 --screenshot=out.png file:///C:/work/out.html
 ~~~
 
+`chrome.exe` は通常、上の場所に入っています（パスが通っていないことが多いので、フルパスで書きます）。`--window-size` は撮る範囲の幅と高さで、表が収まる大きさにします。`file:///` の後ろは、作ったHTMLの場所に合わせます。
+
 元のxlsxは書き換えません。置き換えるのは画像の中だけです。
+
+## コード全体（xl2html.py）
+
+次のコードを `xl2html.py` として保存します。下の節で説明する、列幅の展開・結合セルの罫線・はみ出し・置き換えを全部入れた形です。`MASK` のセル番地は、架空の様式に合わせた例なので、自分の様式に合わせて書き換えます。
+
+~~~python
+"""xlsxの1シートを、見た目の近いHTMLの表にする（元のxlsxは書き換えない）
+
+使い方: python xl2html.py 入力.xlsx シート名 出力.html
+"""
+import html
+import sys
+from datetime import date, datetime, time, timedelta
+
+from openpyxl import load_workbook
+from openpyxl.utils import column_index_from_string, range_boundaries
+
+# 画像に載せてはいけないセルと、代わりに出す架空の値
+MASK = {
+    "Y3": "（会社名）",
+}
+# 番号の欄は、1セルずつ架空の数字にする
+for i, col in enumerate(["Y", "Z", "AA", "AB", "AC", "AD", "AE", "AF", "AG", "AH"]):
+    MASK[col + "4"] = "1234567890"[i]
+
+BORDER = {
+    "hair": "1px solid #666", "thin": "1px solid #000", "dotted": "1px dotted #000",
+    "dashed": "1px dashed #000", "medium": "2px solid #000", "thick": "3px solid #000",
+    "double": "3px double #000",
+}
+
+
+def bd(side):
+    """Excelの罫線1本を、CSSのborderの値にする"""
+    return BORDER.get(side.style, "1px solid #000") if side is not None and side.style else "none"
+
+
+def fmt(v, number_format):
+    """セルの値を、画面に出す文字にする"""
+    if v is None:
+        return ""
+    if isinstance(v, str) and v.startswith("="):
+        return ""  # 数式は空欄にする（計算結果は data_only=True で読む）
+    if isinstance(v, timedelta):  # 時間は h:mm
+        m = int(v.total_seconds() // 60)
+        return f"{m // 60}:{m % 60:02d}"
+    if isinstance(v, (datetime, date)):
+        return str(v.day) if number_format == "d" else f"{v.year}/{v.month}/{v.day}"
+    if isinstance(v, time):
+        return f"{v.hour}:{v.minute:02d}"
+    if isinstance(v, float) and v.is_integer():
+        return str(int(v))
+    return str(v)
+
+
+def convert(src, sheet_name):
+    ws = load_workbook(src)[sheet_name]
+
+    # 1. 印刷範囲（無ければ使っている範囲）の列と行だけを出す
+    area = ws.print_area
+    if isinstance(area, (list, tuple)):
+        area = area[0]
+    ref = area.split(",")[0].split("!")[-1].replace("$", "") if area else ws.dimensions
+    C0, R0, C, R = range_boundaries(ref)
+
+    # 2. 列幅：「B:AK」のような範囲のキーを、min〜maxに展開する
+    dw = ws.sheet_format.defaultColWidth or 8.43
+    W = {c: (dw, False) for c in range(1, C + 1)}
+    for k, d in ws.column_dimensions.items():
+        lo, hi = (d.min or 0), (d.max or 0)
+        if not lo:
+            lo = hi = column_index_from_string(k)
+        for c in range(lo, min(hi, C) + 1):
+            W[c] = (d.width if d.width else dw, bool(d.hidden))
+    cw = [0 if W[c][1] else int(W[c][0] * 7 + 5) for c in range(C0, C + 1)]
+
+    # 3. 結合セル：左上には rowspan/colspan、隠れるセルは出さない
+    span, hidden = {}, set()
+    for m in ws.merged_cells.ranges:
+        span[(m.min_row, m.min_col)] = (m.max_row - m.min_row + 1, m.max_col - m.min_col + 1)
+        for r in range(m.min_row, m.max_row + 1):
+            for c in range(m.min_col, m.max_col + 1):
+                if (r, c) != (m.min_row, m.min_col):
+                    hidden.add((r, c))
+
+    dh = ws.sheet_format.defaultRowHeight or 15
+    h = ['<!DOCTYPE html><html><head><meta charset="utf-8"><style>'
+         'body{margin:16px;background:#fff}'
+         'table{border-collapse:collapse;table-layout:fixed;font-family:"Yu Gothic","Meiryo",sans-serif}'
+         'td{padding:0 2px;overflow:hidden;vertical-align:middle}'
+         '</style></head><body>',
+         f'<table style="width:{sum(cw)}px"><colgroup>']
+    h += [f'<col style="width:{w}px">' for w in cw]
+    h.append("</colgroup>")
+
+    for r in range(R0, R + 1):
+        rd = ws.row_dimensions[r]
+        if rd.hidden:
+            continue
+        h.append(f'<tr style="height:{round((rd.height or dh) * 1.333)}px">')
+        for c in range(C0, C + 1):
+            if (r, c) in hidden:
+                continue
+            cell = ws.cell(r, c)
+            rs, cs = span.get((r, c), (1, 1))
+            st = []
+            # 罫線：下と右は、結合範囲の端のセルから取る
+            b = cell.border
+            st.append("border-top:" + bd(b.top))
+            st.append("border-left:" + bd(b.left))
+            st.append("border-bottom:" + bd(ws.cell(r + rs - 1, c).border.bottom if rs > 1 else b.bottom))
+            st.append("border-right:" + bd(ws.cell(r, c + cs - 1).border.right if cs > 1 else b.right))
+            # 文字の大きさ・太字・寄せ・塗り
+            f = cell.font
+            st.append(f"font-size:{round((f.sz or 11) * 1.18)}px")
+            if f.b:
+                st.append("font-weight:bold")
+            a = cell.alignment
+            if a.horizontal in ("left", "center", "right"):
+                st.append("text-align:" + a.horizontal)
+            elif a.horizontal == "centerContinuous":
+                st.append("text-align:center")
+            if cell.fill.fill_type == "solid" and isinstance(cell.fill.fgColor.rgb, str):
+                st.append("background:#" + cell.fill.fgColor.rgb[-6:])
+            # 折り返し無し・結合無しの1行の文字は、右の空セルへはみ出させる
+            if not (a and a.wrap_text) and rs == 1 and cs == 1 and isinstance(cell.value, str) and "\n" not in cell.value:
+                st.append("white-space:nowrap;overflow:visible")
+            attrs = (f' rowspan="{rs}"' if rs > 1 else "") + (f' colspan="{cs}"' if cs > 1 else "")
+            text = MASK.get(cell.coordinate, fmt(cell.value, cell.number_format))
+            body = html.escape(text).replace("\n", "<br>")
+            h.append(f'<td{attrs} style="{";".join(st)}">{body}</td>')
+        h.append("</tr>")
+    h.append("</table></body></html>")
+    return "".join(h)
+
+
+if __name__ == "__main__":
+    src, sheet, out = sys.argv[1:4]
+    with open(out, "w", encoding="utf-8") as fp:
+        fp.write(convert(src, sheet))
+    print("wrote", out)
+~~~
+
+`python xl2html.py sample.xlsx 作業報告 out.html` のように実行し、「wrote out.html」と出れば成功です。できたHTMLをブラウザで開くと、様式の見た目を確かめられます。
+
+扱っていないものもあります。テーマの色（Excelの配色テーマで指定した塗り）、条件付き書式、画像や図形、文字の色は写しません。必要になったら、`st` に足していきます。
 
 ## HTMLの表に写す内容
 
@@ -54,7 +210,12 @@ for k, d in ws.column_dimensions.items():
 cw = [0 if W[c][1] else int(W[c][0] * 7 + 5) for c in range(C0, C + 1)]
 ~~~
 
-実際の様式では、展開しないと幅が3634pxになり、展開すると1098pxで元の見た目に近くなりました。
+この記事を書くときに試した様式では、展開しないと幅が3634pxになり、展開すると1098pxで元の見た目に近くなりました。下の図は、架空の様式で同じことを確かめたものです。
+
+<figure>
+  <img src="/articles/python-windows/xlsx-to-image-openpyxl-html-headless-chrome/colwidth-before-after.png" alt="同じ架空の作業報告書を、列幅の範囲を展開しないでHTMLにした場合と、展開した場合で並べた比較画像。展開しないと表の幅が2278pxまで横に広がり、展開すると843pxで元の様式に近い形になる" />
+  <figcaption>上は列幅の範囲を展開しなかったとき、下は展開したときです。B〜AK列を細くした様式でも、展開しないとB列だけが細くなり、表が横に大きく広がります。</figcaption>
+</figure>
 
 ### 結合セルは右下の端の罫線も見る
 
@@ -84,26 +245,33 @@ if not (a and a.wrap_text) and rs == 1 and cs == 1 and isinstance(cell.value, st
 
 ~~~python
 MASK = {
-    "AW4": "（会社名）",  # 隠したいセルと、代わりに出す値
+    "Y3": "（会社名）",  # 隠したいセルと、代わりに出す値
 }
 # 番号の欄は、1セルずつ架空の数字にする
-for i, col in enumerate(["BB", "BC", "BD", "BE", "BF", "BG", "BH", "BI", "BJ", "BK"]):
-    MASK[col + "3"] = "1234567890"[i]
+for i, col in enumerate(["Y", "Z", "AA", "AB", "AC", "AD", "AE", "AF", "AG", "AH"]):
+    MASK[col + "4"] = "1234567890"[i]
 
 text = MASK.get(cell.coordinate, fmt(cell.value, cell.number_format))
 h.append(f'<td{attrs} style="{";".join(st)}">{html.escape(text)}</td>')
 ~~~
 
-セルの値は必ず`html.escape`してからHTMLに入れます。値に`<`や`&`が入っていると、表が崩れるためです。
+結合セルの値は左上のセルに入っているので、結合した欄を隠すときは左上のセル番地を書きます。
+
+セルの値は必ず`html.escape`してからHTMLに入れます。値に`<`や`&`が入っていると、表が崩れるためです。上の図の備考欄の「`<確認待ち>`」も、エスケープしているのでそのまま表示されています。
 
 ## 説明用の描き足し
 
 - **赤枠と番号**：Pillowで、角の丸い赤枠と、左上に赤い丸の番号を描き足すと、「ここに何が出るか」を説明しやすくなります
 - **シートの見出し**：Excelの下にあるシートのタブはHTMLに無いので、必要ならPillowで描き足します。「出力がシートごとに分かれる」ことの説明に使えます
 
+## 使う場面／使わない場面
+
+- **使う場面**：説明資料や記事に、Excelの様式の「見た目」を載せたいとき。Excelを開けない環境や、自動で何枚も作りたいとき。載せられない値を画像の中だけ置き換えたいとき
+- **使わない場面**：グラフ・図形・条件付き書式など、セルの値と罫線以外の見た目が大事な様式は、この方法では写せません。Excelがある環境なら、Excelでセル範囲を画像にする方が見た目は正確です（関連記事を参照）
+
 ## つまずきどころ
 
-- **文字が大きく、折り返しが増える**：文字の大きさをpt×1.33のpxにすると、Excelより大きく見えて折り返しが増えました。×1.18くらいにすると見た目が近くなります
+- **文字が大きく、折り返しが増える**：文字の大きさをpt×1.33のpxにすると、Excelより大きく見えて折り返しが増えました。この環境では×1.18くらいにすると見た目が近くなりました（フォントによって変わる目安です）
 - **WindowsのbashでPythonを書くと文字が壊れる**：bashのヒアドキュメントでPythonのコードを書くと、`'\n'`や、バックスラッシュの後に数字が続く部分（8進数として解釈される）で文字が壊れることがありました。コードはエディターなどで`.py`のファイルとして保存してから実行します
 - **数式のセル**：openpyxlで普通に読むと、数式のセルは`=`で始まる式の文字列になります。この方法では空欄として出しています。計算結果を出したい場合は、`load_workbook(src, data_only=True)`で、Excelが最後に保存したときの値を読みます
 

@@ -5,22 +5,35 @@ slug: "supabase-reduce-round-trips-getclaims-rpc-result"
 tags: ["Supabase", "Next.js", "getClaims", "RPC", "パフォーマンス", "JWT"]
 description: "Supabaseが遠いリージョンにあると、ログイン確認と読み直しの往復が積み重なり、画面もボタンも遅くなります。getClaimsで認証サーバーへの問い合わせをなくし、RPCの戻り値で画面を更新して、操作を約2秒から約0.5秒にした方法を説明します。"
 date: "2026-12-08"
+updated: "2026-12-19"
 ---
 
-<Term>Next.js</Term>と<Term>Supabase</Term>（`@supabase/ssr`）で作った作業記録アプリで、「画面を開くのが遅い」「ボタンの反応が遅い」と感じていました。調べると、問い合わせ1回が約0.5秒かかり、その往復が直列で4回ほど積み重なっていました。
+<Term>Next.js</Term>と<Term>Supabase</Term>（`@supabase/ssr`）で作ったアプリで、「画面を開くのが遅い」「ボタンの反応が遅い」と感じることがあります。Supabaseのリージョンが利用者から遠いと、問い合わせ1回に約0.5秒かかり、その往復が順番に何回も積み重なるためです。
 
-この記事では、ログイン確認の往復をなくす方法と、操作の後に読み直さず画面を更新する方法を説明します。変更後は、ボタン操作が約2秒から約0.5秒になりました。
+この記事では、作業記録アプリ（作業の開始・切り替え・退勤を記録するアプリ）を例に、ログイン確認の往復をなくす方法と、操作の後に読み直さず画面を更新する方法を説明します。例のアプリでは、ボタン操作が約2秒から約0.5秒になりました。
+
+**この記事の前提**
+
+- 対象：Next.js（App Router）とSupabaseのアプリで、画面やボタンの反応の遅さに困っている人
+- 必要なもの：`@supabase/ssr` と `@supabase/supabase-js`（`getClaims()` がある版。2026年12月時点の `@supabase/auth-js` 2.120 で確認）、Next.js 16（15以前なら proxy を middleware と読み替えます）
+- 動かす場所：コードは Next.js のプロジェクトの中（ブラウザ側のコンポーネント、proxy、画面の状態を更新する関数）に書きます
+- 確認した時期：2026年12月。速さの数値は、1つのアプリで、応答をわざと0.5秒遅らせた環境で測った目安です
 
 ## 何が遅かったか
 
-Supabaseのプロジェクトのリージョンが利用者から遠い（例：日本からシドニー）と、問い合わせ1回に約0.5秒かかります。本番で測った値です。画面を開くたび、ボタンを押すたびに、次の往復が順番に走っていました。
+Supabaseのプロジェクトのリージョンが利用者から遠い（例：日本からシドニー）と、問い合わせ1回に約0.5秒かかることがあります（例のアプリの本番で測った値です）。例のアプリでは、画面を開くたび、ボタンを押すたびに、次の往復が順番に走っていました。
 
 | 場面 | 往復の中身 | 合計 |
 |---|---|---|
 | 画面を開く | proxyの`getUser()`、画面の`getUser()`、勤務日の取得、履歴の取得 | 約2秒 |
 | ボタンを押す | RPC、`getUser()`、勤務日の取得、履歴の取得（読み直し） | 約2秒 |
 
-1回ごとの処理は軽くても、往復の回数がそのまま待ち時間になります。そこで、往復の回数を減らすことにしました。
+1回ごとの処理は軽くても、往復の回数がそのまま待ち時間になります。そこで、処理を速くするのではなく、往復の回数を減らします。
+
+<figure>
+  <img src="/articles/nextjs/supabase-reduce-round-trips-getclaims-rpc-result/supabase-round-trips.png" alt="変更前はRPC、getUser、勤務日の読み直し、履歴の読み直しの4回の往復を順番に待って約2秒かかり、変更後はRPCの1回だけを待って約0.5秒で次の操作ができ、読み直しは必要なら裏で行うことを示した時間軸の図" />
+  <figcaption>ボタン操作の往復の模式図です。待つ往復を4回から1回に減らしています。</figcaption>
+</figure>
 
 ## 対策1：ログイン確認で認証サーバーに問い合わせない
 
@@ -28,7 +41,7 @@ Supabaseのプロジェクトのリージョンが利用者から遠い（例：
 
 ### 画面（ブラウザ）側は、端末内のセッションを使う
 
-ブラウザ側では`getUser()`をやめ、端末内に保存されたセッションから利用者を取ります。通信は発生しません。
+ブラウザ側では`getUser()`をやめ、端末内に保存されたセッション（ログインしたときにもらったトークンなど）から利用者を取ります。トークンの期限が切れていて更新が必要なときを除けば、通信は発生しません。
 
 ~~~ts
 // lib/supabase/session.ts
@@ -44,13 +57,13 @@ export async function getSessionUser(supabase: SupabaseClient): Promise<User | n
 
 ### サーバー（proxy / middleware）側は、getClaimsを使う
 
-サーバー側の<Term>Middleware</Term>（Next.js 16ではproxy）では、`getUser()`を`getClaims()`に置き換えます。
+サーバー側の<Term>Middleware</Term>（Next.js 16ではproxy。ページを返す前に毎回動く処理）では、`getUser()`を`getClaims()`に置き換えます。`getClaims()`は、トークンの中身（クレーム：利用者のIDや期限などの情報）を、署名を確かめたうえで取り出す関数です。
 
 ~~~ts
 const { data } = await supabase.auth.getClaims();
-const user = data?.claims ?? null;
+const user = data?.claims ?? null;   // user.sub が利用者のID
 if (!user) {
-  // ログイン画面へ転送する
+  // ログイン画面へ転送する（例：return NextResponse.redirect(new URL("/login", request.url))）
 }
 ~~~
 
@@ -58,7 +71,7 @@ if (!user) {
 
 | 鍵の種類 | `getClaims()`の動き |
 |---|---|
-| 非対称鍵（ES256など） | 公開鍵で署名を手元で検証する。公開鍵はプロセスの中で使い回すので、通常は通信しない |
+| 非対称鍵（ES256など） | 公開鍵で署名を手元で検証する。公開鍵は一度取ったらプロセスの中で使い回す（auth-js 2.120 では10分間）ので、通信はたまにしか起きない |
 | 旧来の共有鍵（HS256） | 自動で`getUser()`と同じ問い合わせに戻る（遅いが安全） |
 
 プロジェクトが非対称鍵かどうかは、次のURLで確かめられます。`"alg":"ES256"`の鍵があれば、手元で検証されます。
@@ -81,10 +94,20 @@ Route Handlerなど、サーバー側で「この利用者の操作として書�
 
 ### RPCに更新後の行を返させる
 
-RPCが、更新した勤務日と、新しく作った履歴の行を返すようにしておきます。画面の側では、**データベースと同じ計算**で手元の状態を更新する純粋な関数を作ります。
+RPCが、更新した勤務日と、新しく作った履歴の行を返すようにしておきます。画面の側では、**データベースと同じ計算**で手元の状態を更新する純粋な関数（同じ入力なら必ず同じ結果を返し、外の物を書き換えない関数）を作ります。
+
+例のアプリでは、作業を始めるRPC `start_task` が、進行中の作業を閉じ（終了時刻と所要秒数を入れ）、新しい作業の行を作ります。次の関数は、その結果を手元の状態に当てはめます。
 
 ~~~ts
-type History = {
+// lib/apply-start.ts
+export type WorkDay = {
+  id: string;
+  work_date: string;     // 例 "2026-12-19"
+  clock_in_at: string;
+  clock_out_at: string | null;
+};
+
+export type History = {
   id: string;
   task_name: string;
   started_at: string;
@@ -93,7 +116,12 @@ type History = {
   sort_order: number;
 };
 
-type RpcResult = {
+export type State = {
+  workDay: WorkDay | null;
+  histories: History[];
+};
+
+export type RpcResult = {
   work_day: WorkDay;
   history: History;
   closed_history_id: string | null;
@@ -122,6 +150,45 @@ export function applyStart(state: State, r: RpcResult): State | null {
 }
 ~~~
 
+`WorkDay` の項目は例です。実際のテーブルに合わせて変えます。進行中の作業を閉じる計算（終了時刻は「開始時刻」と「新しい作業の開始時刻」の遅い方、所要秒数は切り捨て）は、RPCの中のSQLと同じ式にしておくことが大切です。式がずれると、読み直したときに表示が変わってしまいます。
+
+架空のデータで動きを確かめるなら、次のファイルを同じフォルダに置き、`node try-apply-start.ts` で実行します（Node.js 22.18 以降は `.ts` をそのまま実行できます）。
+
+~~~ts
+// try-apply-start.ts（架空のデータで applyStart の動きを見る）
+import { applyStart, type State, type RpcResult } from "./apply-start.ts";
+
+const workDay = {
+  id: "wd-1", work_date: "2026-12-19",
+  clock_in_at: "2026-12-19T00:00:00.000Z", clock_out_at: null,
+};
+
+const state: State = {
+  workDay,
+  histories: [{
+    id: "h-1", task_name: "資料作成", started_at: "2026-12-19T00:00:00.000Z",
+    ended_at: null, duration_sec: null, sort_order: 1,
+  }],
+};
+
+// 「会議」を始めたときに RPC が返す値（の例）
+const result: RpcResult = {
+  work_day: workDay,
+  history: {
+    id: "h-2", task_name: "会議", started_at: "2026-12-19T00:30:00.000Z",
+    ended_at: null, duration_sec: null, sort_order: 2,
+  },
+  closed_history_id: "h-1",
+  first_task: false,
+};
+
+console.log(applyStart(state, result)?.histories);
+// 別の端末で作業が増えていた場合（sort_order が飛んでいる）
+console.log(applyStart(state, { ...result, history: { ...result.history, sort_order: 3 } }));
+~~~
+
+1つ目の表示で「資料作成」の `ended_at` が `2026-12-19T00:30:00.000Z`、`duration_sec` が `1800` になり、「会議」が2件目に加わっていれば成功です。2つ目は食い違いを見つけて `null` を返します。
+
 ### 食い違いの疑いがあれば、従来どおり読み直す
 
 手元の計算が合っている保証がないときは、無理に合わせません。`null`を返して、従来どおりデータベースから読み直します。
@@ -130,9 +197,17 @@ export function applyStart(state: State, r: RpcResult): State | null {
 - RPCが閉じた履歴のIDと、手元で進行中の履歴のIDが違う
 - 勤務日が変わったのに「その日の最初の作業」になっていない、二重に退勤している、など
 
+上の `applyStart` には、最初の2つの確かめだけを載せています。3つ目のような確かめは、出勤・退勤の関数で同じように `null` を返す形で足します。
+
+画面の側では、次のように使います。`state` と `setState` は画面の状態（Reactの `useState` など）、`fetchData` はこれまで使っていた読み直しの関数です。
+
 ~~~ts
-const result = await supabase.rpc("start_task", params);
-const next = applyStart(state, result.data);
+const { data, error } = await supabase.rpc("start_task", params);
+if (error) {
+  showError(error.message); // 書き込みに失敗した。手元の状態は変えない
+  return;
+}
+const next = applyStart(state, data as RpcResult);
 if (next) {
   setState(next);
   void fetchData(); // リアルタイム購読などがあるなら、裏で整合させる（待たせない）
@@ -147,9 +222,9 @@ if (next) {
 
 ### 手元の計算とデータベースの一致を確かめる
 
-<Term>PGlite</Term>で本物のRPCを流し、「手元で計算した状態」と「データベースから読み直した状態」を突き合わせるテストを作りました。作業の開始、切り替え、退勤などを順に流し、毎回一致することを確かめます。
+<Term>PGlite</Term>（ブラウザやNode.jsの中で動くPostgreSQL）で本物のRPCを流し、「手元で計算した状態」と「データベースから読み直した状態」を突き合わせるテストを作ります。作業の開始、切り替え、退勤などを順に流し、毎回一致することを確かめます。
 
-Node.js 22.18以降（または24）は、`.ts`のファイルをそのままimportできます。`@/`の別名は、`module.register`のresolveフックで解決しました。
+Node.js 22.18以降（または24）は、`.ts`のファイルをそのままimportできます。アプリのコードが使う`@/`の別名（`@/lib/...` のような書き方）は、Node.jsだけでは解決できないため、`module.register`で登録するresolveフック（importの行き先を差し替える小さなファイル。ここでは中身を省いています）で解決しました。
 
 ~~~bash
 node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./tests/db/alias-hooks.mjs tests/db/apply-state.test.mjs
@@ -157,7 +232,7 @@ node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./tests/db/alias-ho
 
 ### 変更の前後で体感の速さを比べる
 
-偽のSupabaseをlocalhostに立て、すべての応答をわざと0.5秒遅らせて、本番の遠さを再現しました。偽のサーバーの作り方は、次の点に気をつけます。
+偽のSupabase（Supabaseと同じURLの形で応答する、手元の試験用サーバー）をlocalhostに立て、すべての応答をわざと0.5秒遅らせて、本番の遠さを再現しました。偽のサーバーの作り方は、次の点に気をつけます。
 
 - ES256の鍵のペアを作り、公開鍵（JWKS）を`/auth/v1/.well-known/jwks.json`で返す。署名付きのJWTをセッションに入れると、`getClaims()`の手元検証まで本番と同じように通る
 - OPTIONS（CORSの事前確認）は遅らせない。本番ではブラウザがキャッシュするため
@@ -169,7 +244,7 @@ node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./tests/db/alias-ho
 
 ## 結果
 
-遅延0.5秒を再現した環境で測った値です。
+遅延0.5秒を再現した環境で、例のアプリを測った値です。
 
 | 操作 | 変更前 | 変更後 |
 |---|---|---|
@@ -184,9 +259,15 @@ node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON --import ./tests/db/alias-ho
 - **正しいトークンまで弾かれる**：偽のサーバーを再起動して、同じ`kid`で別の鍵を作ると、Next.jsのdevサーバーが古い公開鍵をキャッシュしたままになります。devサーバーも再起動します（鍵をファイルに固定してもよい）
 - **通信の回数が多く見える**：devモードではReactのStrictModeで、最初の取得が2回走ります。回数を数えるときは差し引きます
 
+## 使う場面／使わない場面
+
+- **使う場面**：Supabaseのリージョンが利用者から遠く、1回の問い合わせは軽いのに、画面やボタンが遅いとき。開発者ツールの「ネットワーク」で、短い通信が順番に並んでいたら当てはまります
+- **使わない場面**：1回の問い合わせ自体が重い（大きな表の全件取得、索引のない検索など）なら、先にSQLや索引を見直します
+- RPCの中の計算が複雑で、画面側で同じ計算を書くのが難しいときは、手元の計算はやめ、RPCに「画面に必要な最新の一覧」をまとめて返させる方が安全です
+
 ## 次の一手
 
-今回は手を付けていませんが、さらに速くする方法として次があります。
+この記事の範囲では手を付けていませんが、さらに速くする方法として次があります。
 
 - 画面を開くときの複数の取得を、1つのRPCにまとめる（往復を1回にする）
 - 前回の表示を端末に保存してすぐ表示し、裏で新しい値に更新する
