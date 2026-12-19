@@ -3,6 +3,8 @@ from pathlib import Path
 
 import requests
 
+from retry_client import post_json
+
 
 def upload_local_file(path):
     file_path = Path(path)

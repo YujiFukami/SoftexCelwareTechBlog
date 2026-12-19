@@ -5,17 +5,25 @@ slug: "threejs-preserve-camera-position"
 tags: ["Vanilla JS", "Three.js", "3Dビューア", "OrbitControls", "UI設計"]
 description: "3Dモデル更新時に視点を毎回リセットせず、初回やモード切替だけ自動フィットするためのカメラ制御パターンです。"
 date: "2026-06-01"
+updated: "2026-12-19"
 ---
 
 <Term>Three.js</Term>で3Dビューアを作るとき、パラメータ変更のたびにモデルを作り直すことがあります。
 
 このとき毎回カメラを自動フィットすると、ユーザーが見たい角度に回転していた視点までリセットされてしまいます。一方で、初回表示や別モードへの切り替えでは、形状全体が見える位置に自動で合わせたいこともあります。
 
-この記事では、**ホーム位置の計算**と**実際のカメラ移動**を分離し、必要なときだけ自動フィットするパターンを整理します。
+この記事では、**ホーム位置の計算**と**実際のカメラ移動**を分離し、必要なときだけ自動フィットするパターンを整理します。ここでいう「ホーム位置」は、形状全体がちょうど画面に収まるカメラの位置と注視点のこと、「自動フィット」は、カメラをそのホーム位置へ動かすことです。
+
+**この記事の前提**
+
+- 対象：Three.jsで、スライダーなどのパラメータに合わせて形状を作り直す3Dビューアを作っている人
+- 必要な知識：Three.jsの`PerspectiveCamera`と、マウスで視点を回せる`OrbitControls`の基本
+- 動かす場所：ブラウザのJavaScript（ES Modules）。最後の「そのまま動く例」はHTMLファイル1つで動きます
+- 確認した時期：2026年12月。Three.js 0.187.0とChromeで確認しました
 
 ## 課題
 
-3D学習ツールでは、スライダーでパラメータを動かしながら形状を確認します。
+たとえば数式の曲面を学ぶ3Dツールでは、スライダーでパラメータを動かしながら形状を確認します。
 
 - パラメータ変更時は、ユーザーが選んだ視点を維持したい
 - 初回ロード時は、モデル全体が見えるようにしたい
@@ -32,12 +40,13 @@ date: "2026-06-01"
 | 処理 | 役割 |
 | --- | --- |
 | `_calcHomeCamera` | モデルの中心、半径、near/far、ホーム位置を計算して保存する |
-| `_applyHomeCamera` | 保存済みのホーム位置へ実際にカメラとOrbitControlsのtargetを移動する |
+| `_applyHomeCamera` | 保存済みのホーム位置へ実際にカメラとOrbitControlsのtarget（回転の中心になる注視点）を移動する |
 
-モデル更新時は、ホーム位置とクリッピング面を常に更新します。ただし、実際にカメラを移動するのは `fit=true` のときだけです。
+モデル更新時は、ホーム位置とクリッピング面（カメラが描く奥行きの範囲。手前の`near`より近いものと、奥の`far`より遠いものは描かれません）を常に更新します。ただし、実際にカメラを移動するのは `fit=true` のときだけです。
 
 ```js
 class Viewer {
+  // mesh は { vertices, faces, bounds }。bounds は { center: [x, y, z], size: [幅, 高さ, 奥行き] }
   setMesh(mesh, fit = false) {
     this.clearModel();
     // BufferGeometry, Mesh, WireframeGeometry などを構築する
@@ -78,6 +87,10 @@ class Viewer {
 }
 ```
 
+これは要点だけの抜粋です。カメラやOrbitControlsの準備（`constructor`）、モデルの組み立て、`clearModel`は省いています。全部入りのコードは、後の「そのまま動く例」にあります。
+
+`_calcHomeCamera`では、形状の一番大きい辺の長さから半径の目安を出し、その半径がカメラの視野（縦の画角`fov`）にちょうど収まる距離`dist`を求めています。最後に1.3倍して少し余白を持たせ、斜め上から見下ろす向き`(1, 0.8, 1)`に置きます。
+
 ## 呼び出し側はフラグで制御する
 
 アプリ側では、`needsCameraFit` のようなフラグを持たせます。
@@ -108,6 +121,8 @@ function recompute() {
 
 初回表示やモード切替では `true` にします。通常のパラメータ変更では `false` のままなので、視点は維持されます。
 
+`recompute`の中で、フラグを読んだらすぐ`false`に戻しているのがポイントです。こうすると「次の1回だけ自動フィットする」予約のように使え、モード切替のあとにスライダーを動かしても、視点が何度も戻ることはありません。
+
 ## near/far更新は毎回必要
 
 カメラ位置を動かさない場合でも、near/farは新しい形状サイズに合わせて更新しておく必要があります。
@@ -116,9 +131,188 @@ function recompute() {
 
 そのため、`_calcHomeCamera` は毎回呼び、`_applyHomeCamera` だけを必要時に限定します。
 
+## そのまま動く例
+
+次の内容を`viewer.html`という名前で保存し、Chromeで開きます（Three.jsはCDNから読み込むので、インターネットへの接続が必要です）。
+
+~~~html
+<!doctype html>
+<html lang="ja">
+<head>
+  <meta charset="utf-8">
+  <title>カメラ位置を保つ3Dビューア</title>
+  <style>
+    body { margin: 0; font-family: sans-serif; }
+    #ui { position: absolute; top: 8px; left: 8px; background: #fffc; padding: 8px; }
+    #view { width: 100vw; height: 100vh; display: block; }
+  </style>
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://cdn.jsdelivr.net/npm/three@0.187.0/build/three.module.js",
+        "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.187.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div id="ui">
+    <button data-mode="sphere">球</button>
+    <button data-mode="torus">トーラス</button>
+    <label>大きさ <input id="size" type="range" min="1" max="20" step="0.5" value="2"></label>
+    <button id="reset">Reset</button>
+  </div>
+  <canvas id="view"></canvas>
+
+  <script type="module">
+    import * as THREE from "three";
+    import { OrbitControls } from "three/addons/controls/OrbitControls.js";
+
+    class Viewer {
+      constructor(canvas) {
+        this.renderer = new THREE.WebGLRenderer({ canvas, antialias: true });
+        this.renderer.setPixelRatio(window.devicePixelRatio);
+        this.scene = new THREE.Scene();
+        this.scene.background = new THREE.Color(0xf4f4f4);
+        this.scene.add(new THREE.HemisphereLight(0xffffff, 0x666666, 2.5));
+        this.camera = new THREE.PerspectiveCamera(45, 1, 0.1, 1000);
+        this.controls = new OrbitControls(this.camera, canvas);
+        this._homeCamera = { pos: new THREE.Vector3(), target: new THREE.Vector3() };
+        this.model = null;
+        window.addEventListener("resize", () => this.resize());
+        this.resize();
+        this.renderer.setAnimationLoop(() => {
+          this.controls.update();
+          this.renderer.render(this.scene, this.camera);
+        });
+      }
+
+      resize() {
+        const w = window.innerWidth, h = window.innerHeight;
+        this.renderer.setSize(w, h, false);
+        this.camera.aspect = w / h;
+        this.camera.updateProjectionMatrix();
+      }
+
+      clearModel() {
+        if (!this.model) return;
+        this.scene.remove(this.model);
+        this.model.geometry.dispose();
+        this.model.material.dispose();
+        this.model = null;
+      }
+
+      setMesh(mesh, fit = false) {
+        this.clearModel();
+        const geometry = new THREE.BufferGeometry();
+        geometry.setAttribute("position", new THREE.Float32BufferAttribute(mesh.vertices, 3));
+        geometry.setIndex(mesh.faces);
+        geometry.computeVertexNormals();
+        this.model = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({ color: 0x3b82f6, side: THREE.DoubleSide }));
+        this.scene.add(this.model);
+
+        // Resetボタンやクリッピング面が新しい形状に追従するように常に更新
+        this._calcHomeCamera(mesh.bounds);
+
+        // 初回表示やモード切替など、明示的に必要なときだけ移動
+        if (fit) {
+          this._applyHomeCamera();
+        }
+      }
+
+      _calcHomeCamera(bounds) {
+        const center = new THREE.Vector3(...bounds.center);
+        const radius = Math.max(...bounds.size, 0.001) * 0.6;
+        const dist = radius / Math.sin((this.camera.fov * Math.PI) / 180 / 2);
+        const dir = new THREE.Vector3(1, 0.8, 1).normalize();
+        const pos = center.clone().add(dir.multiplyScalar(dist * 1.3));
+
+        this._homeCamera.pos.copy(pos);
+        this._homeCamera.target.copy(center);
+
+        this.camera.near = dist / 100;
+        this.camera.far = dist * 100;
+        this.camera.updateProjectionMatrix();
+      }
+
+      _applyHomeCamera() {
+        this.camera.position.copy(this._homeCamera.pos);
+        this.controls.target.copy(this._homeCamera.target);
+        this.controls.update();
+      }
+
+      resetCamera() {
+        this._applyHomeCamera();
+      }
+    }
+
+    // 形状を作る（球とトーラス）。頂点・面・外接箱（中心と大きさ）を返す
+    function generate({ mode, size }) {
+      const g = mode === "sphere"
+        ? new THREE.SphereGeometry(size, 48, 32)
+        : new THREE.TorusGeometry(size, size * 0.35, 32, 96);
+      g.computeBoundingBox();
+      const box = g.boundingBox;
+      const result = {
+        vertices: Array.from(g.getAttribute("position").array),
+        faces: Array.from(g.getIndex().array),
+        bounds: {
+          center: box.getCenter(new THREE.Vector3()).toArray(),
+          size: box.getSize(new THREE.Vector3()).toArray(),
+        },
+      };
+      g.dispose();
+      return result;
+    }
+
+    const viewer = new Viewer(document.getElementById("view"));
+    const state = {
+      params: { mode: "sphere", size: 2 },
+      needsCameraFit: true,
+    };
+
+    function loadMode(type) {
+      state.params.mode = type;
+      state.needsCameraFit = true;
+      recompute();
+    }
+
+    function recompute() {
+      const result = generate(state.params);
+
+      const fit = state.needsCameraFit;
+      state.needsCameraFit = false;
+
+      viewer.setMesh(
+        { vertices: result.vertices, faces: result.faces, bounds: result.bounds },
+        fit
+      );
+    }
+
+    document.querySelectorAll("[data-mode]").forEach((b) =>
+      b.addEventListener("click", () => loadMode(b.dataset.mode)));
+    document.getElementById("size").addEventListener("input", (e) => {
+      state.params.size = Number(e.target.value);
+      recompute();
+    });
+    document.getElementById("reset").addEventListener("click", () => viewer.resetCamera());
+
+    recompute();
+  </script>
+</body>
+</html>
+~~~
+
+開くと、青い球が画面の中央に収まって表示されます。次の順に試すと、動きの違いが分かります。
+
+1. 球をドラッグして好きな角度に回す
+2. 「大きさ」のスライダーを動かす → 球の大きさは変わるが、回した角度はそのまま
+3. 「トーラス」を押す → 新しい形状の全体が見える位置へ自動で移動する
+4. 少し回してから「Reset」を押す → 今の形状に合ったホーム位置へ戻る
+
 ## 実装した効果
 
-[球面リサージュ曲面 / 内トロコイド曲面 Webアプリ](/tools/spherical-lissajous-explorer)では、この分離により次の挙動にできました。
+[球面リサージュ曲面 / 内トロコイド曲面 Webアプリ](/tools/spherical-lissajous-explorer)では、この分離により次のように動きます。
 
 - スライダーを動かしても視点は維持される
 - ワイヤー表示や透明表示の切替でも視点は変わらない
@@ -126,6 +320,16 @@ function recompute() {
 - Resetボタンを押すと、現在の形状に合った位置へ戻る
 
 3Dビューアでは、ユーザーが今見ている角度そのものが作業状態です。勝手に視点を戻さないだけで、操作感は大きく改善します。
+
+## 注意点
+
+- **形状が大きく変わると、カメラが形状の中に入ることがある**：視点を保つので、カメラの近くまで形状が膨らむと、内側から見た状態になります。上の例でも、球に近づいてから大きさを最大にすると起きます。Resetボタンをすぐ押せる位置に置いておくと、利用者が自分で戻せます
+- **縦長の画面では左右が切れることがある**：ホーム位置の距離は縦の画角だけで計算しています。スマホの縦画面のように横幅が狭いと、形状の左右が画面からはみ出すことがあります。気になる場合は、横の画角でも距離を計算し、大きい方を使います
+
+## 使う場面／使わない場面
+
+- **使う場面**：スライダーで形を少しずつ変えながら、同じ角度で見比べたい学習ツールや設定画面
+- **使わない場面**：表示するたびに別の物を見せるビューア（商品ごとの3Dモデル表示など）。毎回の自動フィットで十分なので、フラグを持たせる必要はありません
 
 ## まとめ
 

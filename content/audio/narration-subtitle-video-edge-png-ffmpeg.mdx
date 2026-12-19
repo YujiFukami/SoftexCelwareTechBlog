@@ -5,19 +5,39 @@ slug: "narration-subtitle-video-edge-png-ffmpeg"
 tags: ["FFmpeg", "Microsoft Edge", "ASS字幕", "Python", "動画の自動生成"]
 description: "ニュース読み上げの音声に、見出しの画面と字幕を付けた動画を毎日無人で作る方法です。画面はHTMLをEdgeのheadlessでPNGにし、FFmpegのxfadeとassフィルタで合成します。表示領域の欠け、字幕の細字、読み仮名の混入などのつまずきどころも整理します。"
 date: "2026-11-11"
+updated: "2026-12-19"
 ---
 
 ニュースを読み上げる3〜5分の音声に、見出しの画面と字幕を付けた動画を、毎日無人で作る仕組みです。
 
 画面の動きが少ない動画なら、ブラウザで全コマを描く動画ツールは必要ありません。画面は静止画にして、<Term>FFmpeg</Term>でつなぐ方が速く、安定します。
 
+この記事では、HTMLで作った画面をMicrosoft EdgeでPNGにし、FFmpegで「画面のつなぎ」「字幕の焼き込み」「音声との合成」をまとめて行う方法を、そのまま動くPythonの例と一緒に紹介します。
+
+**この記事の前提**
+
+- 対象：読み上げ音声（ナレーション）と字幕のある、動きの少ない動画を、決まった形で繰り返し作りたい人
+- 必要なもの：Windows、Microsoft Edge、FFmpeg（`ass`フィルタが使えるビルド）、Python 3と<Term>Pillow</Term>
+- 動かす場所：パソコン上のPythonから、EdgeとFFmpegをコマンドとして呼び出します
+- 確認した時期：2026年11〜12月。Windows 11、FFmpeg 9.0で確認しました
+
+字幕はASS字幕（字幕の文字・時刻に加えて、フォント、大きさ、色、位置まで書ける字幕ファイルの形式）で用意し、FFmpegで映像に焼き込みます。
+
 ## 全体の流れ
 
-1. 画面はHTMLで作り、シーンごとにMicrosoft EdgeのheadlessモードでPNGにする（CSSで自由にデザインでき、1枚数秒）
-2. FFmpegで`-loop 1 -t 秒数 -i scene.png`を並べ、`xfade`でつなぐ
+1. 画面はHTMLで作り、シーンごとにMicrosoft Edgeのheadlessモード（画面を出さずに動かすモード）でPNGにする（CSSで自由にデザインでき、1枚数秒）
+2. FFmpegで`-loop 1 -t 秒数 -i scene.png`（1枚の画像を指定の秒数だけ映し続ける入力）を並べ、`xfade`（前後の画面を重ねて切り替える）でつなぐ
 3. `ass`フィルタで字幕を焼き込み、音声と合わせる
 
-210秒の1080pの動画が、約45秒で完成しました（エンコーダーは`h264_nvenc`。使えない環境では`libx264`へ切り替えます）。
+ある環境では、210秒の1080pの動画が約45秒で完成しました（2026年11月、エンコーダーはNVIDIAのGPUを使う`h264_nvenc`）。GPUが使えない環境では、`libx264`に切り替えます。
+
+EdgeでHTMLをPNGにするコマンドは、次の形です。
+
+~~~text
+msedge --headless=new --disable-gpu --hide-scrollbars --window-size=1920,1280 --screenshot=C:\work\title_raw.png file:///C:/work/title.html
+~~~
+
+`msedge`は、通常`C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe`にあります。高さを1280にしている理由は、後の「つまずいたところ」で説明します。
 
 ## xfadeで合計の長さを合わせる
 
@@ -33,30 +53,124 @@ for i in range(1, n):
     prev = f"[x{i}]"
 ~~~
 
+たとえば画面が4秒・6秒・5秒、切り替えが0.5秒なら、各入力は4.5秒・6.5秒・5秒になり、切り替えは4秒目と10秒目から始まって、全体はちょうど15秒になります。
+
 字幕の時刻は「オープニング音楽の秒数＋ナレーション内の開始秒数」になります。オープニングの長さを、合成時に記録しておきます。
+
+## そのまま動く例
+
+HTMLの画面3枚と、音声、字幕から動画を作る例です。作業フォルダ`work`に、`title.html`・`news1.html`・`news2.html`（それぞれ1920×1080で作った画面）、`narration.wav`（15秒の音声）、`subs.ass`（字幕）を置き、その1つ上のフォルダに次の`make_video.py`を置きます。
+
+~~~python
+import subprocess
+from pathlib import Path
+from PIL import Image
+
+EDGE = r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
+W, H = 1920, 1080
+EXTRA = 200   # 表示領域が窓より小さくなる分の余裕
+FADE = 0.5    # 画面の切り替えにかける秒数（各画面の秒数より短くする）
+
+
+def html_to_png(html: Path, png: Path):
+    """HTMLを1枚のPNGにする。少し高めに撮ってから上の1920x1080を切り抜く"""
+    raw = png.with_name(png.stem + "_raw.png")
+    subprocess.run([EDGE, "--headless=new", "--disable-gpu", "--hide-scrollbars",
+                    f"--window-size={W},{H + EXTRA}",
+                    f"--screenshot={raw.resolve()}", html.resolve().as_uri()],
+                   check=True)
+    Image.open(raw).crop((0, 0, W, H)).save(png)
+    raw.unlink()
+
+
+def build_video(workdir: Path, scenes, audio: str, ass: str, out: str):
+    """scenes は [(PNGのファイル名, 表示する秒数), ...]。ファイル名は workdir からの相対パス"""
+    n = len(scenes)
+    durations = [d for _, d in scenes]
+    # xfade で重なる分だけ、最後以外の画面を長くしておく
+    lengths = [d + (FADE if i < n - 1 else 0) for i, d in enumerate(durations)]
+
+    args = ["ffmpeg", "-y", "-v", "error"]
+    for (png, _), length in zip(scenes, lengths):
+        args += ["-framerate", "30", "-loop", "1", "-t", f"{length:.3f}", "-i", png]
+    args += ["-i", audio]
+
+    chain, prev, t = [], "[0:v]", 0.0
+    for i in range(1, n):
+        t += durations[i - 1]
+        chain.append(f"{prev}[{i}:v]xfade=transition=fade:duration={FADE}:offset={t:.3f}[x{i}]")
+        prev = f"[x{i}]"
+    # 字幕を焼き込む。ass のパスは相対パスにする（C: の : がフィルタの区切りと誤解されるため）
+    chain.append(f"{prev}format=yuv420p,ass={ass}[v]")
+
+    args += ["-filter_complex", ";".join(chain),
+             "-map", "[v]", "-map", f"{n}:a",
+             "-c:v", "libx264", "-c:a", "aac", "-shortest", out]
+    subprocess.run(args, cwd=workdir, check=True)
+
+
+if __name__ == "__main__":
+    work = Path("work")
+    for name in ["title", "news1", "news2"]:
+        html_to_png(work / f"{name}.html", work / f"{name}.png")
+    build_video(work, [("title.png", 4), ("news1.png", 6), ("news2.png", 5)],
+                audio="narration.wav", ass="subs.ass", out="daily.mp4")
+~~~
+
+`subs.ass`は、たとえば次の内容です（UTF-8で保存します）。
+
+~~~text
+[Script Info]
+ScriptType: v4.00+
+PlayResX: 1920
+PlayResY: 1080
+
+[V4+ Styles]
+Format: Name, Fontname, Fontsize, PrimaryColour, OutlineColour, BackColour, Bold, Italic, Underline, StrikeOut, ScaleX, ScaleY, Spacing, Angle, BorderStyle, Outline, Shadow, Alignment, MarginL, MarginR, MarginV, Encoding
+Style: Default,Yu Gothic UI,64,&H00FFFFFF,&H00000000,&H80000000,-1,0,0,0,100,100,0,0,1,4,0,2,60,60,80,1
+
+[Events]
+Format: Layer, Start, End, Style, Name, MarginL, MarginR, MarginV, Effect, Text
+Dialogue: 0,0:00:00.50,0:00:03.80,Default,,0,0,0,,今日のニュースをお伝えします。
+Dialogue: 0,0:00:04.20,0:00:09.50,Default,,0,0,0,,一つ目のニュースです。
+Dialogue: 0,0:00:10.20,0:00:14.50,Default,,0,0,0,,二つ目のニュースです。
+~~~
+
+`python make_video.py`を実行すると、`work\daily.mp4`ができます。15秒の動画で、4秒目と10秒目で画面がふわっと切り替わり、下に字幕が出れば成功です。試す音声が手元に無いときは、`ffmpeg -f lavfi -i "sine=frequency=440:duration=15" work/narration.wav`で15秒の音を作れます。
+
+2026年12月の確認では、PNGの作成と合成を合わせて数秒で終わりました（`libx264`、CPUのみ）。
 
 ## つまずいたところ
 
 | 症状 | 原因 | 対処 |
 |---|---|---|
-| 画面の下64pxが欠ける | `--headless=new`の`--window-size`は窓の大きさで、表示領域はそれより小さい | 高さを200px多く撮って、<Term>Pillow</Term>で切り抜く |
-| 字幕が細くて読みにくい | 字幕の描画ライブラリ（libass）が、Noto Sans JPの可変フォントを既定の細字で描く | 字幕だけ静的なフォントにする |
+| 画面の下64pxが欠ける | `--headless=new`の`--window-size`が窓全体の大きさとして扱われ、ページを表示する領域がそれより小さくなった | 高さを200px多く撮って、Pillowで切り抜く |
+| 字幕が細くて読みにくい | 字幕の描画ライブラリ（libass）が、Noto Sans JPの可変フォント（1つのファイルで太さを変えられるフォント）を細字で描いた | 字幕だけ静的なフォント（太さごとに別ファイルのもの）にする |
 | 字幕が読み仮名になる | 読み上げ用に置換した文を字幕に使っていた | 置換の前に文を分割し、読み（`text`）と表記（`display`）を両方持つ |
-| 見出しが不自然な位置で折り返す | 日本語の既定の改行規則 | `word-break: auto-phrase; text-wrap: balance`（Chromium系のみ） |
+| 見出しが不自然な位置で折り返す | 日本語の既定の改行規則 | `word-break: auto-phrase; text-wrap: balance`（`auto-phrase`はChromium系のみ） |
 | 文の間で字幕が一瞬消えてちらつく | 発話の長さどおりに表示していた | 次の字幕まで0.8秒以内なら表示を続ける |
 | assのパスで`C:`が壊れる | フィルタの中の`:`と`\`のエスケープ | FFmpegを作業フォルダで実行し、相対パスで渡す |
 
+表の上の2つは、2026年11月当時の環境で起きたことです。画面の欠けは、2026年12月に同じ1920×1080で撮り直したときは起きませんでした。Edgeの版によって変わるようなので、余分に撮って切り抜く方法にしておけば、どちらでも同じ結果になります。
+
 ## 背景写真を大量の写真から選ぶ
 
-背景に使う写真は、10万枚の写真フォルダから200枚に絞りました。
+背景に写真を使う場合、手持ちの大量の写真（たとえば10万枚）から、使える写真を200枚ほどに絞る必要があります。次の順で、機械で絞れるところは機械で絞り、最後だけ人が決めます。
 
 1. フォルダ名の地名で絞る。写真管理ソフトが作る編集前の重複フォルダは除く
 2. 横長、解像度で絞り、知覚ハッシュで似た写真をまとめ、鮮明なものを残す
 3. 顔検出（OpenCVのYuNet）で、人が写っている写真を除く
-4. 48枚ずつ番号付きの一覧画像にして、AIが目で見て分類する（895枚が19枚の一覧に収まった）
+4. 48枚ずつ番号付きの一覧画像にして、AIに画像を見せて分類させる（たとえば895枚なら19枚の一覧に収まり、AIが読む量を減らせる）
 5. 確認ページで人が採否を決める。縮小するときにEXIFを捨て、位置情報を残さない
 
+知覚ハッシュは、写真の見た目から作る短い値で、似た写真ほど近い値になります。完全に同じファイルでなくても、明るさや大きさが少し違うだけの写真をまとめられます。
+
 Windowsの日本語パスは`cv2.imread`で読めないことがあるので、Pillowで読んでNumPyの配列に変換してから渡します。
+
+## 使う場面／使わない場面
+
+- **使う場面**：ニュースの読み上げや定例の報告など、見出しの画面と字幕が数十秒ごとに切り替わる程度の動画を、毎日同じ形で作るとき
+- **使わない場面**：文字が1文字ずつ動く、グラフが伸びるなど、画面の中に動きがある動画。静止画をつなぐ方法では表現できないので、ブラウザで全コマを描く動画ツール（HyperFramesなど）を使います
 
 ## 関連記事
 

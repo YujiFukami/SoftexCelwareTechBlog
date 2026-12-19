@@ -5,11 +5,26 @@ slug: "edge-headless-inject-state-screenshot"
 tags: ["Microsoft Edge", "ヘッドレスブラウザ", "JavaScript", "テスト", "スクリーンショット"]
 description: "ビルド不要の静的Webアプリで、タブの切り替えや画像の読み込み、ドラッグの後の画面を画像で確かめる方法です。ローカルサーバーを使わず、コピーしたアプリに状態を作るスクリプトを差し込み、Edgeのheadlessモードで撮影します。"
 date: "2026-11-25"
+updated: "2026-12-19"
 ---
 
 ビルド不要の静的Webアプリ（`<script src>`を並べた構成）のレイアウトを直したとき、「タブを切り替えた状態」「画像を読み込んだ状態」「区切り線をドラッグした後」などを、画像で確認したいことがあります。
 
-ところが、`python -m http.server`などのローカルサーバーを起動できない環境もあります。また、`msedge --screenshot`ではクリックなどの操作ができず、最初の画面しか撮れません。
+ところが、`python -m http.server`などのローカルサーバーを起動できない環境もあります。また、`msedge --screenshot`ではクリックなどの操作ができず、開いた直後の画面しか撮れません。この記事では、アプリのコピーに「状態を作るスクリプト」を差し込み、サーバーなしで操作後の画面を撮る方法を紹介します。
+
+**この記事の前提**
+
+- 対象：ビルドなしで動く静的Webアプリ（HTML・CSS・JavaScript のファイルだけ）を作っていて、画面の確認を自動で撮りたい人
+- 必要なもの：Windows の Microsoft Edge（Chromium 版）と、Git Bash などの bash（`cygpath` を使います）
+- 動かす場所：`inject.js` はアプリのコピーの中、撮影のコマンドは bash
+- 確認した時期：2026年12月（Edge 159）。ヘッドレスの細かい動きは版で変わることがあります
+
+<Term>ヘッドレス</Term>は、画面を出さずにブラウザを動かす使い方のことです。Edge も Chrome と同じく `--headless=new` で起動できます。
+
+<figure>
+  <img src="/articles/vanillajs/edge-headless-inject-state-screenshot/before-after.png" alt="同じアプリを撮影した2枚の比較。左はそのまま撮影した最初のタブだけの画面、右はinject.jsでタブ切り替え・画像の読み込み・区切り線のドラッグをした後の画面" />
+  <figcaption>左は --screenshot だけで撮った画面、右は inject.js で状態を作ってから撮った画面です。URL のパラメータを変えるだけで、撮りたい状態を選べます（Edge 159 のヘッドレスで撮影）。</figcaption>
+</figure>
 
 ## 方法
 
@@ -17,7 +32,11 @@ date: "2026-11-25"
 2. `inject.js`でURLのパラメータを読み、画面の状態を作る（タブの切り替え、ファイルの投入、ドラッグ）
 3. Edgeで`file:///`のURLを開いて撮影する
 
+本体を変えずにコピーへ差し込むのは、テスト用のコードを本番に残さないためです。
+
 ## 状態を作るスクリプト
+
+`switchTab`、`file-input`、`resize-handle`は、対象のアプリにある関数名と要素のIDです。自分のアプリに合わせて書き換えます。
 
 ~~~js
 // inject.js（コピー側だけに入れる）
@@ -47,9 +66,20 @@ window.addEventListener("load", () => setTimeout(async () => {
 }, 300));
 ~~~
 
+ファイルの投入は、`DataTransfer`で作ったファイルの一覧を`input.files`に入れ、`change`イベントを送る形です。利用者がファイルを選んだときと同じ処理が、アプリ側で動きます。
+
 ## 撮影のコマンド
 
+次の例は、アプリが `./app` フォルダにあり、`inject.js` と `sample.png` が今いるフォルダにある前提です。bash（Git Bash）でそのまま実行できます。
+
 ~~~bash
+# 作業用の一時フォルダにアプリをコピーし、コピー側だけに inject.js を差し込む
+WORK=$(mktemp -d)
+cp -r ./app "$WORK/webcopy"
+cp inject.js sample.png "$WORK/webcopy/"
+sed -i 's#</body>#<script src="inject.js"></script>\n</body>#' "$WORK/webcopy/index.html"
+mkdir -p "$WORK/shots"
+
 E="/c/Program Files (x86)/Microsoft/Edge/Application/msedge.exe"
 WIN=$(cygpath -m "$WORK/webcopy/index.html")
 
@@ -60,15 +90,34 @@ WIN=$(cygpath -m "$WORK/webcopy/index.html")
   "file:///$WIN?tab=creator&img=1&drag=180"
 ~~~
 
-`fetch()`でローカルの画像を読むため、`--allow-file-access-from-files`を付けます。DOMの状態を数値で確かめたいときは、`--dump-dom`で出力し、`inject.js`で測った値を`<pre id="measure">`に書き出して取り出します。
+成功すると、`… bytes written to file …/shots/creator.png` のような行が出て、作成タブを開き、画像を読み込み、区切り線を180pxドラッグした後の画面が保存されます。`cygpath -m` は、bash のパス（`/c/...`）を Edge が読める `C:/...` の形に直すコマンドです。
+
+`fetch()`でローカルの画像を読むため、`--allow-file-access-from-files`を付けます。この環境（Edge 159）では、付けないと `fetch` が `Failed to fetch` で失敗しました。
+
+DOMの状態を数値で確かめたいときは、`--screenshot`の代わりに`--dump-dom`を付けて、描画後のHTMLを出力します。`inject.js`で測った値を`<pre id="measure">`に書き出しておけば、出力の中から取り出せます。
+
+### 試し用の小さなアプリ
+
+手元にちょうどよいアプリがないときは、次の小さなアプリで試せます。上の図はこのアプリを撮ったものです。`app` フォルダに `index.html`、`style.css`、`app.js` を置きます。
+
+<CopyCode language="html" filename="app/index.html" src="/articles/vanillajs/edge-headless-inject-state-screenshot/sample/app/index.html" />
+
+<CopyCode language="javascript" filename="app/app.js" src="/articles/vanillajs/edge-headless-inject-state-screenshot/sample/app/app.js" />
+
+`style.css` は [style.css](/articles/vanillajs/edge-headless-inject-state-screenshot/sample/app/style.css)、読み込ませる画像は [sample.png](/articles/vanillajs/edge-headless-inject-state-screenshot/sample/sample.png) を使えます。
 
 ## つまずきどころ
 
-- **`--virtual-time-budget`を付ける**：付けないと、`setTimeout`や画像の読み込みを待たずに撮影されます
+- **`--virtual-time-budget`を付ける**：付けないと、`setTimeout`や画像の読み込みを待たずに撮影されます。この値は、ページの中の時間を早送りで進める上限（ミリ秒）です
 - **撮影ごとに`--user-data-dir`を分ける**：同じフォルダを使うと、前の撮影の<Term>localStorage</Term>（区切りの位置など）が引き継がれ、結果がぶれます
-- **スマホ幅は実際の幅を測る**：`--window-size=390,844`を指定しても、実際の表示幅（`innerWidth`）は約492pxになりました。画像は390pxで切り取られるので、右端がはみ出しているように見えることがあります。`--dump-dom`で`innerWidth`と要素の幅を測って確かめます
-- **`setPointerCapture()`はtry/catchで囲む**：合成したPointerEventに対して呼ぶと`NotFoundError`になります。アプリ側を`try { ... } catch {}`にしておくと、テストでも本番でも安全です
-- **Web Workerは動かないことがある**：通常の`<script>`なら`file://`でも動きますが、<Term>Web Worker</Term>は動かないことがあります。この方法はレイアウトの確認に使います
+- **スマホ幅は実際の幅を測る**：この環境では、`--window-size=390,844`を指定しても、実際の表示幅（`innerWidth`）は約492pxになりました。画像は390pxで切り取られるので、右端がはみ出しているように見えることがあります。`--dump-dom`で`innerWidth`と要素の幅を測って確かめます
+- **`setPointerCapture()`はtry/catchで囲む**：合成したPointerEventに対して呼ぶと、`NotFoundError`になることがあります。この環境では、`pointerId`が1（マウス）なら通り、それ以外の番号では`NotFoundError`になりました。アプリ側を`try { ... } catch {}`にしておくと、テストでも本番でも安全です
+- **Web Workerは`file://`では制限がある**：通常の`<script>`なら`file://`でも動きますが、<Term>Web Worker</Term>は`--allow-file-access-from-files`がないと`SecurityError`で作れませんでした（この環境で確認）。Worker を多く使うアプリでは、この方法はレイアウトの確認にとどめます
+
+## 使う場面／使わない場面
+
+- **使う場面**：ビルドなしの静的アプリで、レイアウトを直すたびに「タブ・読み込み・ドラッグの後」の見た目をまとめて撮りたいとき。サーバーを立てられない環境でも使えます
+- **使わない場面**：クリックの順番や待ち時間が複雑な操作、ログインや通信を含む画面の確認。その場合は、DevTools Protocol や Playwright などでブラウザを細かく操作する方が確実です
 
 ## 関連記事
 

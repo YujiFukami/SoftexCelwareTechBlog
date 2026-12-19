@@ -5,13 +5,33 @@ slug: "ribbon-xml-zip-edit-macro-disabled-vbproject"
 tags: ["VSTO", "C#", "リボン", "customUI", "VBA", "UI Automation"]
 description: "Custom UI Editorを使わずに、マクロ付きブックやアドインのリボン（customUI）をアドインから書き換える方法です。System.IO.Packagingでの読み書き、扱わない部品を消さないXMLの編集、マクロを止めて開いたブックのVBProjectの取り方、imageMsoの絵を透明度付きで取る方法をまとめます。"
 date: "2026-12-03"
+updated: "2026-12-19"
 ---
 
-マクロ付きブックやアドイン（`.xlsm`、`.xlam`）のリボン（customUI）を、Custom UI Editorを使わずに、<Term>VSTO</Term>アドインから書き換える機能を作ったときの記録です。あわせて、閉じているブックのマクロの一覧を、マクロを動かさずに読む方法も整理します。
+マクロ付きブックやアドイン（`.xlsm`、`.xlam`）のリボンの定義（customUI と呼ばれるXML）は、ふつうは Custom UI Editor などの専用ツールで編集します。この記事では、それを<Term>VSTO</Term>アドインの中から書き換える方法をまとめます。あわせて、閉じているブックのマクロの一覧を、マクロを動かさずに読む方法と、作るときに出会った落とし穴も整理します。
+
+**この記事の前提**
+
+- 対象：リボンの編集やマクロの一覧など、ほかのブックを扱う機能をVSTOアドインで作る人
+- 必要なもの：Visual Studio、.NET Framework 4.8 の VSTO（Excel）プロジェクト、Windows版のExcel（Microsoft 365）
+- 動かす場所：VSTOアドインの C# のコード。1節のコードだけは Excel が無くても動きます
+- 確認した時期：2026年12月。3節・4節は、この環境で確かめた動きです
+
+## 0. xlsm の中身と customUI の場所
+
+`.xlsm`や`.xlam`は、中身がzipの形式です。リボンの定義は、その中の1つのXMLファイルで、パッケージの「関係（Relationship）」という目録からたどります。
+
+~~~text
+sample.xlsm（zip）
+├─ [Content_Types].xml        … 中の各ファイルの種類の一覧
+├─ _rels/.rels                … ルートの関係。ここに customUI への関係がある
+├─ customUI/customUI14.xml    … リボンの定義（無いブックもある）
+└─ xl/workbook.xml ほか        … ブック本体
+~~~
 
 ## 1. customUIをzipとして読み書きする（Excel不要）
 
-`System.IO.Packaging`（参照は`WindowsBase`、NuGet不要、.NET Framework 4.8）を使います。
+`System.IO.Packaging`（参照は`WindowsBase`、NuGet不要、.NET Framework 4.8）を使います。zipを自分で開くより、関係や`[Content_Types].xml`の扱いを任せられるので安全です。
 
 部品の場所は固定の値で決めず、パッケージのルートの関係（Relationship）から探します。
 
@@ -22,24 +42,94 @@ date: "2026-12-03"
 
 両方ある場合は、customUI14を使います。Excel 2010以降はcustomUI14だけを読むためです。どちらもなければ、`/customUI/customUI14.xml`を作り、関係を追加します。`[Content_Types].xml`は、Packagingが直します。
 
+読み書きをまとめたクラスです。参照に`WindowsBase`と`System.Xml.Linq`を追加して使います。
+
 ~~~csharp
-using (var pkg = Package.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+using System;
+using System.IO;
+using System.IO.Packaging;
+using System.Linq;
+using System.Text;
+using System.Xml.Linq;
+
+public static class CustomUiFile
 {
-    var rel = pkg.GetRelationshipsByType(RelType14).FirstOrDefault();
-    var uri = PackUriHelper.ResolvePartUri(new Uri("/", UriKind.Relative), rel.TargetUri);
-    using (var s = pkg.GetPart(uri).GetStream(FileMode.Create, FileAccess.Write))
+    const string RelType14 = "http://schemas.microsoft.com/office/2007/relationships/ui/extensibility";
+    const string RelType12 = "http://schemas.microsoft.com/office/2006/relationships/ui/extensibility";
+
+    // 読む。Excelで開いているファイルでも読めるように、共有を許して開く。customUI が無ければ null
+    public static XDocument Read(string path)
     {
-        // UTF-8で書く
+        using (var fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite))
+        using (var pkg = Package.Open(fs, FileMode.Open, FileAccess.Read))
+        {
+            var rel = pkg.GetRelationshipsByType(RelType14).FirstOrDefault()
+                   ?? pkg.GetRelationshipsByType(RelType12).FirstOrDefault();
+            if (rel == null) return null;
+
+            var uri = PackUriHelper.ResolvePartUri(new Uri("/", UriKind.Relative), rel.TargetUri);
+            using (var s = pkg.GetPart(uri).GetStream(FileMode.Open, FileAccess.Read))
+            {
+                return XDocument.Load(s);
+            }
+        }
+    }
+
+    // 書く。Excelでファイルを閉じてから呼ぶ。customUI14 が無ければ作る
+    public static void Write(string path, XDocument doc)
+    {
+        File.Copy(path, path + ".bak", true);   // 元のファイルの写しを残す
+
+        using (var pkg = Package.Open(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None))
+        {
+            PackagePart part;
+            var rel = pkg.GetRelationshipsByType(RelType14).FirstOrDefault();
+            if (rel != null)
+            {
+                var uri = PackUriHelper.ResolvePartUri(new Uri("/", UriKind.Relative), rel.TargetUri);
+                part = pkg.GetPart(uri);
+            }
+            else
+            {
+                var uri = new Uri("/customUI/customUI14.xml", UriKind.Relative);
+                part = pkg.PartExists(uri) ? pkg.GetPart(uri) : pkg.CreatePart(uri, "application/xml");
+                pkg.CreateRelationship(uri, TargetMode.Internal, RelType14);
+            }
+
+            using (var s = part.GetStream(FileMode.Create, FileAccess.Write))
+            using (var w = new StreamWriter(s, new UTF8Encoding(false)))
+            {
+                doc.Save(w);
+            }
+        }
     }
 }
 ~~~
 
-- Excelが開いているファイルを読むときは、`new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite)`を`Package.Open`に渡す。だめなら一時フォルダに写して読む
-- 書くときは、Excelでファイルを閉じてから書く。開いていると`IOException`になる。書く前に元のファイルの写しを残す
+使い方の例です。リボンに「サンプル」タブを足して保存し、読み直して確かめます。
+
+~~~csharp
+XNamespace ns = "http://schemas.microsoft.com/office/2009/07/customui";
+var doc = new XDocument(new XElement(ns + "customUI",
+    new XElement(ns + "ribbon", new XElement(ns + "tabs",
+        new XElement(ns + "tab", new XAttribute("id", "tabSample"), new XAttribute("label", "サンプル & テスト"),
+            new XElement(ns + "group", new XAttribute("id", "grpSample"), new XAttribute("label", "グループ"),
+                new XElement(ns + "button", new XAttribute("id", "btnHello"), new XAttribute("label", "実行"),
+                    new XAttribute("imageMso", "HappyFace"), new XAttribute("onAction", "OnHello"))))))));
+
+CustomUiFile.Write(@"C:\work\sample.xlsm", doc);
+Console.WriteLine(CustomUiFile.Read(@"C:\work\sample.xlsm"));
+~~~
+
+この環境では、customUI の無い新しい`.xlsm`に書き込み、読み直すと`label="サンプル &amp; テスト"`のように`&`がエスケープされた XML が返り、そのブックはExcelで問題なく開けました。
+
+- Excelが開いているファイルを読むときは、`FileShare.ReadWrite`で開いた`FileStream`を`Package.Open`に渡す（上の`Read`）。それでも開けなければ、一時フォルダに写して読む
+- 書くときは、Excelでファイルを閉じてから書く。開いていると`IOException`になる。書く前に元のファイルの写しを残す（上の`Write`の`.bak`）
+- 2007形式の customUI だけがあるブックに`Write`すると、customUI14 が新しく足されます。Excel 2010以降は customUI14 だけを読むので、元の定義を引き継ぐなら、先に`Read`で読んだ内容を渡します
 
 ## 2. XMLは元の要素を包んで編集する
 
-表形式に分解して組み立て直すと、メニュー、組み込みのタブ、Backstageなど、扱わない部品が消えてしまいます。以前作ったExcelのツールの弱点でした。
+XMLを表形式（タブ・グループ・ボタンの一覧）に分解して、保存のときに組み立て直す作りにすると、メニュー、組み込みのタブ、Backstage（ファイルタブの画面）など、表に載せない部品が消えてしまいます。
 
 部品ごとに元の`XElement`を包むクラスにして、属性を直接書き換えます。並べ替えは、`Remove`してから`AddBeforeSelf`か`AddAfterSelf`で行います。こうすると、扱わない部品は手付かずで残ります。
 
@@ -48,13 +138,13 @@ using (var pkg = Package.Open(path, FileMode.Open, FileAccess.ReadWrite, FileSha
 
 ## 3. マクロを止めて開いたブックは、VBE.VBProjectsに出てこない
 
-マクロを動かさずに読むため、次の設定でブックを開きます。
+マクロを動かさずに読むため、次の設定でブックを開きます。VBAのコードを読むには、Excelの「トラスト センター → マクロの設定 → VBA プロジェクト オブジェクト モデルへのアクセスを信頼する」がオンになっている必要があります。
 
 - `Application.EnableEvents = False`
 - `Application.AutomationSecurity = 3`（マクロを無効にする）
 - `Workbooks.Open`で、読み取り専用、外部参照を更新しない
 
-ただし、この開き方だと、そのブックは**`Application.VBE.VBProjects`を列挙しても出てきませんでした**。**`Workbook.VBProject`からなら届き**、コードの読み取りも、モジュールの追加もできます。
+ただし、この環境では、この開き方をしたブックは**`Application.VBE.VBProjects`を列挙しても出てきませんでした**。**`Workbook.VBProject`からなら届き**、コードの読み取りも、モジュールの追加もできます。
 
 終わったら、`EnableEvents`と`AutomationSecurity`を、finallyで必ず元に戻します。`Workbook_Open`が動かないことは、マーカーファイルを書くイベントを入れて確かめました。
 
@@ -63,16 +153,18 @@ using (var pkg = Package.Open(path, FileMode.Open, FileAccess.ReadWrite, FileSha
 `Application.CommandBars.GetImageMso(name, 32, 32)`が返す絵の`Handle`は、32ビットのDIBセクションです。`Image.FromHbitmap`を使うと、透明度が消えてしまいます。次の手順で画素をそのまま写すと、透明度が残ります。
 
 1. `GetObject(hbmp, sizeof(DIBSECTION))`で画素の場所を取る
-2. **上下は入れ替えない**。ヘッダーの値からは下から上の並びに見えるが、実際は上から順に並んでいた（入れ替えると絵が逆さになった）
+2. **上下は入れ替えない**。ヘッダーの値からは下から上の並びに見えるが、この環境では実際は上から順に並んでいた（入れ替えると絵が逆さになった）
 3. `BitmapSource.Create(..., PixelFormats.Bgra32, ...)`で作る。画素は透明度を色に掛け合わせていない形式なので、`Pbgra32`にすると薄く崩れる
 
-ほかにも、次の点に気づきました。
+ほかにも、次の点があります。
 
 - **線の色の塗り直し**：返ってくる絵の線の多くは、目印の灰色(212,212,212)です。実際のリボンでは、ここを文字の色に塗り直して描いています。この灰色の画素だけを濃い灰色にすると、実物と同じ見え方になります
 - **名前に合う絵がない場合**：オレンジの丸が返ります（Microsoft 365）
 - **大量の一覧**：9,000個以上の絵は、行ごとに仮想化した一覧で表示し、見えた分だけ取得して覚えておくと軽く動きます
 
 ## 5. UI AutomationでVSTOの画面を試すときのコツ
+
+<Term>UI Automation</Term>（Windowsの画面の部品を、プログラムから探して操作する仕組み）で、VSTOの画面を自動で試すときの注意点です。
 
 - Excelに属するWPFのウィンドウは、`AutomationElement.RootElement`の子の一覧に出ないことがある。`EnumWindows`で題名から探して`AutomationElement.FromHandle`に渡す。探す対象は、試験用のExcelのプロセスに絞る
 - MessageBoxのボタンが`Pane`として見えることがある。そのときはクラス名が`Button`のものを探し、`BM_CLICK`を送る
@@ -87,7 +179,14 @@ VSTOからWPFの`Window`をモードレスで開くと、キーボードの入�
 
 もう1つの落とし穴として、TreeViewの項目のHeaderを別の項目に付け替えると、「既に別の要素の論理子です」という例外が出ます。これが日本語入力の途中で起きると、Excelごと落ちました。Headerは元の項目から外してから付け替え、入力のたびに動く処理はtryで囲みます。
 
-UI Automationの`SetValue`で試すとキーボードを通らないので、この不具合を見逃しました。本物のキー入力（SendInput）でも試します。
+UI Automationの`SetValue`で文字を入れる試験は、キーボードを通らないため、この種の不具合を見逃します。本物のキー入力（SendInput）でも試します。
+
+## 使う場面・向かない場面
+
+- **向く**：多くのブックやアドインのリボンを、決まった手順でまとめて直したいとき。アドインの機能として、利用者にリボンを編集させたいとき
+- **向く**：マクロを動かさずに、ほかのブックのVBAを読み取りたいとき（棚卸しや移行の前の調査など）
+- **向かない**：1冊だけ手で直す場合。Office RibbonX Editor などの専用ツールの方が早く、間違いも少なくなります
+- **向かない**：「VBA プロジェクト オブジェクト モデルへのアクセスを信頼する」をオンにできない環境。3節の方法は使えません
 
 ## 関連記事
 

@@ -5,42 +5,72 @@ slug: "electron-builder-wincodesign-symlink"
 tags: ["Electron", "electron-builder", "Windows", "ビルド", "トラブルシュート"]
 description: "electron-builderでWindows向けにビルドすると、winCodeSignの展開で「Cannot create symbolic link」と出て失敗する原因と対処です。macOS用のフォルダを除いて自分で展開し、キャッシュに置くと解決します。"
 date: "2026-11-25"
+updated: "2026-12-19"
 ---
 
-<Term>Electron</Term>アプリを`electron-builder --win`でビルドすると、途中で次のエラーが出て、4回の再試行の後に失敗することがありました。exeファイル自体は作られますが、ビルドは失敗（exit 1）になります。
+<Term>Electron</Term>アプリを`electron-builder --win`でビルドすると、途中で次のエラーが出て失敗することがあります。この環境では、4回の再試行の後に止まりました。exeファイル自体は作られますが、ビルドは失敗（exit 1）になります。
 
 ~~~text
 ERROR: Cannot create symbolic link : クライアントは要求された特権を保有していません。
   : ...\electron-builder\Cache\winCodeSign\867438263\darwin\10.12\lib\libcrypto.dylib
 ~~~
 
+この記事では、原因と、管理者の権限を使わずに直す手順（キャッシュを手で用意する方法）をまとめます。
+
+**この記事の前提**
+
+- 対象：WindowsのPCで、electron-builderを使ってElectronアプリのWindows版をビルドしている人
+- 必要なもの：プロジェクトに入っているelectron-builder（`node_modules\7zip-bin`も一緒に入ります）。管理者の権限は要りません
+- 動かす場所：PowerShell。プロジェクトのフォルダ（`package.json`がある所）で実行します
+- 確認した時期：2026年11月。electron-builder 25.1.8、Windows 11で確かめた結果です。同じ症状は[GitHubのissue #8149](https://github.com/electron-userland/electron-builder/issues/8149)にも報告されています
+
 ## 原因
 
-exeファイルにバージョン情報を書き込むツール（rcedit）は、winCodeSignという圧縮ファイルに入っています。これを展開するとき、中にある**macOS用のシンボリックリンク**を作ろうとして失敗しています。Windowsでは、管理者の権限か開発者モードがないと、シンボリックリンクを作れません。
+electron-builderは、exeファイルにバージョン情報やアイコンを書き込むとき、rceditというツールを使います。rceditは、winCodeSignという圧縮ファイル（.7z）に入っていて、初回のビルドでダウンロードされ、ユーザーのキャッシュのフォルダに展開されます。
+
+winCodeSignには、Windows用だけでなくmacOS用のファイル（`darwin`フォルダ）も入っています。その中に**シンボリックリンク**（別のファイルを指す、ショートカットのようなファイル）があり、展開のときにこれを作ろうとして失敗しています。Windowsでは、管理者の権限か開発者モードがないと、シンボリックリンクを作れません。
+
+Windows向けのビルドでは、macOS用のファイルは使いません。そのため、`darwin`フォルダだけを除いて展開すれば、ビルドに必要なものはそろいます。
 
 ## 対処：macOS用のフォルダを除いて自分で展開する
 
-winCodeSignを、macOS用のフォルダ（`darwin`）を除いて展開し、electron-builderが探すフォルダ名（`winCodeSign-2.6.0`）で置いておきます。
+winCodeSignを、macOS用のフォルダ（`darwin`）を除いて展開し、electron-builderが探すフォルダ名（`winCodeSign-2.6.0`）で置いておきます。electron-builderは、このフォルダがすでにあれば、ダウンロードと展開を飛ばして中身を使います。
+
+一度ビルドを失敗させて、キャッシュのフォルダに`.7z`ファイル（`867438263.7z`のような数字の名前）が残っている状態で、プロジェクトのフォルダから次を実行します。
 
 ~~~powershell
-$c   = "$env:LOCALAPPDATA\electron-builder\Cache\winCodeSign"
-$dst = "$c\winCodeSign-2.6.0"
+$c        = "$env:LOCALAPPDATA\electron-builder\Cache\winCodeSign"
+$dst      = "$c\winCodeSign-2.6.0"
+$sevenZip = ".\node_modules\7zip-bin\win\x64\7za.exe"
 
 # 失敗時に残った .7z（数字の名前）のどれか1つを使う
-& ".\node_modules\7zip-bin\win\x64\7za.exe" x -bd "-xr!darwin" "$c\867438263.7z" "-o$dst"
+$archive = Get-ChildItem $c -Filter *.7z | Select-Object -First 1
+if (-not $archive) { throw "winCodeSign の .7z が見つかりません。一度ビルドを実行してから試してください" }
+
+# darwin フォルダを除いて展開する
+& $sevenZip x -bd "-xr!darwin" $archive.FullName "-o$dst"
+if ($LASTEXITCODE -ne 0) { throw "展開に失敗しました（7za の終了コード $LASTEXITCODE）" }
 
 # 失敗の残り（数字の名前のフォルダと .7z）を片付ける
 Get-ChildItem $c -Directory | Where-Object Name -match '^\d+$' | Remove-Item -Recurse -Force
 Get-ChildItem $c -Filter *.7z | Remove-Item -Force
 ~~~
 
-もう一度`npx electron-builder --win dir`を実行すると、成功しました。exeのバージョン情報も書き込まれます。electron-builder 25.1.8、Windows 11で確認しました。
+展開が終わると、`winCodeSign-2.6.0`の中に`windows-10`や`rcedit-x64.exe`などができています。
+
+そのあと、もう一度`npx electron-builder --win dir`を実行します（`dir`は、インストーラーを作らずにフォルダの形で出力する指定で、確かめるのに早い方法です）。この環境では、エラーが出ずに終了コード0で終わり、exeのバージョン情報も書き込まれました。exeを右クリックして「プロパティ」→「詳細」を開くと、`package.json`のバージョンが入っていることを確かめられます。
 
 ## ポイント
 
-- コマンドラインで`-c.win.signAndEditExecutable=false`を渡す方法は、設定のチェックで失敗しました（`"false"`という文字列として扱われるため）。キャッシュを直すほうが確実です
-- 一度直せば、そのPCでは以後発生しません。キャッシュを消すと再発します
+- この環境では、コマンドラインで`-c.win.signAndEditExecutable=false`を渡す方法は、設定のチェックで失敗しました（`"false"`という文字列として扱われたため）。また、この設定はexeへの書き込みそのものを止めるので、バージョン情報も入らなくなります。キャッシュを直すほうが確実です
+- 一度直せば、そのPCでは以後発生しませんでした。キャッシュのフォルダを消すと再発します
 - 開発者モードをオンにするか、管理者のターミナルでビルドしても回避できます
+- electron-builderの版が変わると、winCodeSignの版（フォルダ名の`2.6.0`）も変わることがあります。エラーの表示や、キャッシュのフォルダの中を見て、名前を合わせます
+
+## 使う場面／使わない場面
+
+- **使う場面**：会社のPCなどで、開発者モードをオンにできず、管理者の権限も使えないとき。キャッシュを1回直すだけで済みます
+- **使わない場面**：開発者モードをオンにしてよいPCなら、そのほうが簡単です。また、毎回まっさらな環境で動くビルド用のサーバー（CI）では、キャッシュが残らないので、この手順を毎回の処理に入れるか、管理者の権限で動かす設定にします
 
 ## 関連記事
 

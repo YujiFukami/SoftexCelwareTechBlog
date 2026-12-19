@@ -5,6 +5,7 @@ slug: "wix-blog-rest-api-python-auto-post"
 tags: ["Wix", "REST API", "Python", "ブログ自動投稿", "Markdown", "SEO", "業務自動化"]
 description: "Markdown原稿をPythonでWix Blog REST APIへ送り、下書き作成、画像アップロード、SEO設定まで自動化するための構成、必要なID、Ricos変換、ハマりどころを整理します。"
 date: "2026-07-02"
+updated: "2026-12-19"
 image: "/articles/wix/wix-blog-rest-api-python-auto-post/workflow.svg"
 ---
 
@@ -13,6 +14,13 @@ image: "/articles/wix/wix-blog-rest-api-python-auto-post/workflow.svg"
 記事のネタや原稿を<Term>Markdown</Term>で管理している場合は、<Term>Python</Term>スクリプトから<Term>REST API</Term>を呼び出し、Wix Blogへ下書きとして登録する運用にできます。
 
 この記事では、Markdown原稿をWixブログへ自動投稿するための構成、必要な準備、画像アップロード、本文形式の変換、実装時にハマりやすい点を整理します。
+
+**この記事の前提**
+
+- 対象：Wixでブログを運用していて、Markdownで書いた原稿をWixへ下書きとして登録したい人
+- 必要なもの：Wix Blog を入れたWixサイト、そのサイトのAPIキーを作れる権限、Python 3 と `requests` ライブラリ（`pip install requests`）
+- 動かす場所：手元のパソコン（Windows を想定）。Python スクリプトから Wix の REST API を呼びます
+- 確認した時期：2026年12月。APIの項目名は公式リファレンスで確認しました。Wix の API は項目の追加や変更があるので、使う前にリファレンスも見てください
 
 <figure>
   <a href="/articles/wix/wix-blog-rest-api-python-auto-post/workflow.svg" target="_blank" rel="noreferrer">
@@ -84,13 +92,40 @@ Wix APIを呼ぶときは、`Authorization` と `wix-site-id` をヘッダーへ
 
 <CopyCode language="python" filename="retry_client.py" src="/articles/wix/wix-blog-rest-api-python-auto-post/retry_client.py" />
 
-ここで扱う `API_KEY`、`SITE_ID` は、<Term>環境変数</Term>や `.env` などから読み込む想定です。記事内のように変数名だけを載せ、実値は公開しないようにします。
+`API_KEY`、`SITE_ID` は、<Term>環境変数</Term> `WIX_API_KEY`、`WIX_SITE_ID` から読み込みます。記事内のように変数名だけを載せ、実値はコードにも公開の場所にも書かないようにします。
+
+なお、下書きを作るAPIは、同じ内容で呼んでも毎回新しい下書きを作ります（公式リファレンスにそう書かれています）。`504` のように「Wix 側では作れていたのに返事だけ届かなかった」可能性があるエラーのあとに再送すると、同じ下書きが2件できることがあります。リトライしたあとは、Wix の画面で重複がないかを確かめます。
+
+## まず最小の下書きを1件作る
+
+いきなりMarkdownの変換まで作ると、どこで失敗したのかが分かりにくくなります。最初は、見出しと段落が1つずつの下書きを作るだけのスクリプトで、APIキーと各IDが正しいかを確かめます。
+
+<CopyCode language="python" filename="post_draft_minimal.py" src="/articles/wix/wix-blog-rest-api-python-auto-post/post_draft_minimal.py" />
+
+このファイルを、`retry_client.py`（上のコード）と `upload_local_file.py`（後の「画像はMedia Managerへアップロードする」のコード）と同じフォルダに置きます。PowerShell なら、次のように環境変数を入れてから実行します（値は架空の例です）。
+
+```powershell
+$env:WIX_API_KEY   = "（作ったAPIキー）"
+$env:WIX_SITE_ID   = "12345678-aaaa-bbbb-cccc-1234567890ab"
+$env:WIX_MEMBER_ID = "87654321-dddd-eeee-ffff-ba0987654321"
+python post_draft_minimal.py            # カバー画像なし
+python post_draft_minimal.py cover.png  # カバー画像あり
+```
+
+成功すると、次のように表示され、Wix のブログ管理画面の「下書き」に記事が1件増えます。
+
+```text
+下書きを作りました: （作られた下書きのID）
+公開後のURL（予定）: https://（サイトのURL）/post/（記事のスラッグ）
+```
+
+`401` や `403` が返るときはAPIキーとその権限、`Missing post owner information` が返るときは `WIX_MEMBER_ID` を見直します。この記事のコードは、Wix のAPIの代わりに偽の応答を返す仕組みで、呼び出しの順番とリトライの動きを確かめています（2026年12月）。
 
 ## Markdownをそのまま送れるわけではない
 
 Wix Blog APIの本文は、Markdown文字列をそのまま渡す形式ではありません。
 
-本文はRicosと呼ばれるリッチコンテンツ<Term>JSON</Term>の構造で渡します。つまり、Markdown原稿をそのまま送るのではなく、見出し、段落、箇条書き、引用、コードブロック、画像などをWix用のノード構造へ変換する必要があります。
+本文はRicos（Wix の文章エディターが使うデータの形）と呼ばれるリッチコンテンツ<Term>JSON</Term>の構造で渡します。つまり、Markdown原稿をそのまま送るのではなく、見出し、段落、箇条書き、引用、コードブロック、画像などをWix用のノード構造へ変換する必要があります。
 
 ```text
 Markdown
@@ -103,6 +138,21 @@ Wix richContent
   PARAGRAPH node
   BULLETED_LIST node
 ```
+
+たとえば「## はじめに」という見出しは、次のようなノード（文書の部品）になります。見出しの文字そのものは、中の `TEXT` ノードに入ります。
+
+```json
+{
+  "type": "HEADING",
+  "id": "a1b2c3d4",
+  "headingData": { "level": 2 },
+  "nodes": [
+    { "type": "TEXT", "id": "", "textData": { "text": "はじめに", "decorations": [] } }
+  ]
+}
+```
+
+太字やリンクは、`decorations` に `BOLD` や `LINK` を入れて表します。
 
 実装では、Markdownパーサーで構文を読み取り、`PARAGRAPH`、`HEADING`、`BULLETED_LIST`、`ORDERED_LIST`、`BLOCKQUOTE`、`CODE_BLOCK`、`IMAGE` などのノードへ変換します。
 
@@ -117,7 +167,7 @@ Wix richContent
 1. `generate-upload-url` でアップロード先URLを発行する
 2. そのURLへ画像バイナリを `PUT` する
 
-アップロード後に返ってくるメディアIDを、記事本文の画像ノードや `heroImage` に指定します。
+アップロード後に返ってくるメディアIDを、記事本文の画像ノードや `heroImage` に指定します。なお、アップロードの返事が来た時点では、Wix 側の処理がまだ終わっていないことがあります（公式の説明より）。すぐに使って画像が出ないときは、少し待ってから下書きを確かめます。
 
 <CopyCode language="python" filename="upload_local_file.py" src="/articles/wix/wix-blog-rest-api-python-auto-post/upload_local_file.py" />
 
@@ -125,9 +175,11 @@ Wix richContent
 
 ## draftPostペイロードの骨子
 
-下書き作成では、`draftPost` にタイトル、本文、著者ID、抜粋、URLスラッグ、SEOデータ、カバー画像、カテゴリ、タグなどを渡します。
+下書き作成では、`draftPost` にタイトル、本文、著者ID、抜粋、URLスラッグ、SEOデータ、カバー画像、カテゴリ、タグなどを渡します。次のコードは、渡せる項目をまとめた**抜粋**です。`title`、`ricos_content`、`hero_image`、`category_ids` などの変数は、原稿のMarkdownを読み取った結果から作る前提で、その部分は省いています。
 
 <CopyCode language="python" filename="draft_payload.py" src="/articles/wix/wix-blog-rest-api-python-auto-post/draft_payload.py" />
+
+`heroImage` は記事ページの上部に出る画像です。記事の一覧などで使うカバー画像には、別に `media`（Post cover media）という項目があり、指定しないと本文の最初の画像がカバーとして使われます（公式リファレンスより）。
 
 `memberId` がないと、`Missing post owner information` のようなエラーになることがあります。固定の著者で運用する場合は、一度取得したIDを `WIX_MEMBER_ID` として環境変数に持たせると、毎回問い合わせずに済みます。
 
@@ -195,6 +247,11 @@ PythonでWixへ下書き登録する
 APIキー、サイトID、著者ID、ローカルパス、未公開URL、顧客情報などは、記事本文やGitHubへ出さないようにします。
 
 特に、<Term>生成AI</Term>で原稿を作る場合は、公開前チェックを固定手順にしておくことが重要です。公開前の確認観点は、[技術記事を公開する前のリスクチェックリスト](/articles/codex/publication-risk-checklist)にも整理しています。
+
+## 使う場面／使わない場面
+
+- **使う場面**：原稿をMarkdownでためていて、Wix への入力作業（本文・画像・タグ・SEO）を毎回手で行っているとき。週に何本も記事を出す運用ほど効果があります
+- **使わない場面**：月に1〜2本しか書かない、または記事ごとにレイアウトを凝るときは、エディターで書く方が早く確実です。Ricos への変換を作って保つ手間の方が大きくなります。自動で公開まで進める使い方も、確認の手順を固めるまでは避けます
 
 ## まとめ
 

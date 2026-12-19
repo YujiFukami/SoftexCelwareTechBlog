@@ -5,41 +5,125 @@ slug: "screen-recording-material-karte"
 tags: ["HyperFrames", "Whisper", "OCR", "FFmpeg", "PowerShell", "動画制作"]
 description: "数百本ある長い操作録画を、動画づくりのたびに最初から見直さないための下調べの仕組みです。文字起こし、場面の切り替わりのコマ、WindowsのOCR、機密の候補一覧を手元だけで作り、AIが1枚のカルテにまとめます。"
 date: "2026-11-11"
+updated: "2026-12-19"
 ---
 
-お客様向けの説明録画（5〜40分）が数百本あり、紹介動画を作るたびに、録画を最初から見て使う場面と隠すべき所を探していました。録画にはお客様の情報が含まれるので、外部のサービスには送れません。
+納品時の操作説明など、5〜40分の長い操作録画が数百本たまっていると、紹介動画を作るたびに録画を最初から見て、使う場面と隠すべき所を探すことになります。しかも録画にはお客様の情報が映っているので、録画そのものを外部のサービスに送って調べてもらうことはできません。
 
-そこで、録画1本ごとに手元だけで下調べをして、「素材カルテ」を作る仕組みにしました。動画を作るときはカルテから始め、必要な区間だけ録画を開きます。
+そこで、録画1本ごとに手元のパソコンだけで下調べをして、「素材カルテ」を作っておく方法を紹介します。素材カルテは、病院のカルテのように「この録画には何が映っていて、どこが使えて、どこを隠すか」を1枚にまとめた下調べのメモです。動画を作るときはカルテから始め、必要な区間だけ録画を開きます。
+
+**この記事の前提**
+
+- 対象：長い画面録画をたくさん抱えていて、そこから短い紹介動画や説明動画を繰り返し作る人
+- 必要なもの：Windows 10/11（日本語のOCRが入っているもの）、<Term>FFmpeg</Term>、Python 3とfaster-whisper、Windows PowerShell 5.1
+- 動かす場所：すべて手元のパソコン。Pythonのスクリプトと<Term>PowerShell</Term>のスクリプトとして動かします
+- 確認した時期：2026年11〜12月。目安の時間は、ある1台のパソコンで測ったものです
+
+この記事のコードは、仕組みの中の主要な部品です。カルテの書式や、AIへの指示文は省いています。
 
 ## カルテの材料
 
 | 作るもの | 道具 | 目安（CPU） |
 |---|---|---|
-| 時刻付きの文字起こし | faster-whisper（small、日本語、int8） | 録画の長さの約1/4 |
-| 場面の切り替わりのコマ（最大40枚）と一覧画像 | <Term>FFmpeg</Term> | 1本10秒〜1分半 |
+| 時刻付きの文字起こし | faster-whisper（音声を文字にするWhisperを速く動かす版。small、日本語、int8） | 録画の長さの約1/4 |
+| 場面の切り替わりのコマ（最大40枚）と一覧画像 | FFmpeg | 1本10秒〜1分半 |
 | コマごとの画面の文字 | Windowsの日本語<Term>OCR</Term> | 1本5〜15秒 |
 | 機密の候補の一覧 | 画面の文字を正規表現で検索 | すぐ |
 
-これらを読んだAIが、見どころの時刻、機能の流れ、隠すもの、向いている動画の型、話し手の言い回し、文字起こしの読み替えを1枚にまとめます。10本（計3.4時間）の下調べは、CPUで約47分でした。
+これらを読んだAIが、見どころの時刻、機能の流れ、隠すもの、向いている動画の型、話し手の言い回し、文字起こしの読み替えを1枚にまとめます。ある環境では、10本（計3.4時間）の下調べがCPUで約47分でした（2026年11月）。
+
+<figure>
+  <img src="/articles/hyperframes/screen-recording-material-karte/karte-flow.png" alt="長い操作録画から、文字起こし、場面の切り替わりのコマ、コマごとの画面の文字、機密の候補の一覧の4つを手元のパソコンで作り、AIがそれを読んで素材カルテにまとめる流れの図" />
+  <figcaption>録画から材料を作るところまでは、手元のパソコンの中だけで行います。画面の文字はコマから読み取り、機密の候補はその文字から探します。まとめに使うAIがクラウドのサービスなら、材料の文字はそこへ送られます。</figcaption>
+</figure>
+
+まとめにクラウドのAIを使う場合、録画そのものは送りませんが、文字起こしや画面の文字は送ることになります。お客様の情報をそのサービスで扱ってよいか（契約や社内の決まり）を、先に確かめておきます。
+
 
 ## 場面の切り替わりは、しきい値を極端に下げる
 
-画面録画は変化が小さく、`gt(scene,0.12)`では5分で1件しか拾えませんでした。`0.004`まで下げて全候補を出し、スコアの高い順に「5秒以上離れたもの」を選びます。90秒以上切り替わりがない所には途中のコマを足して、全体を覆います。
+FFmpegの`select='gt(scene,しきい値)'`は、前のコマとの違い（0〜1の`scene`の値）がしきい値を超えたコマだけを拾います。動画の場面転換によく使われる`0.1`前後の値では、画面録画はほとんど拾えません。画面録画は、ボタンを押して一部が変わるだけのように、コマ同士の違いがとても小さいからです。ある録画では、`gt(scene,0.12)`で5分間に1件しか拾えませんでした。
+
+そこで`0.004`まで下げて候補をすべて出し、スコアの高い順に「すでに選んだコマから5秒以上離れたもの」を選びます。90秒以上切り替わりがない所には途中のコマを足して、録画の全体を覆います。
+
+次のスクリプトは、この選び方でコマをPNGに書き出す例です（一覧画像づくりは省いています）。`python pick_scenes.py 録画.mp4 出力フォルダ`のように実行します。
 
 ~~~python
-# 作業フォルダに移って相対パスで書く（metadata=print:file= は日本語のパスを扱いにくい）
-run(["ffmpeg", "-v", "error", "-i", src, "-an", "-vf",
-     "fps=1,scale=640:-2,select='gt(scene,0.004)',metadata=print:file=scenes.txt",
-     "-f", "null", "-"], cwd=out)
+import re
+import subprocess
+import sys
+from pathlib import Path
+
+MAX_FRAMES = 40   # 拾うコマの上限
+MIN_GAP = 5       # 選んだコマどうしを何秒以上離すか
+FILL_GAP = 90     # 切り替わりがこれ以上ない区間には、途中のコマを足す
+
+
+def run(args, cwd):
+    subprocess.run(args, cwd=cwd, check=True)
+
+
+def scene_scores(src: Path, out: Path):
+    """1秒に1コマずつ、前のコマとの違い（scene の値）を scenes.txt に書き出して読む"""
+    # 作業フォルダに移って相対パスで書く（metadata=print:file= は日本語のパスを扱いにくい）
+    run(["ffmpeg", "-v", "error", "-i", str(src.resolve()), "-an", "-vf",
+         "fps=1,scale=640:-2,select='gt(scene,0.004)',metadata=print:file=scenes.txt",
+         "-f", "null", "-"], cwd=out)
+    scores, t = [], None
+    for line in (out / "scenes.txt").read_text(encoding="utf-8").splitlines():
+        if m := re.search(r"pts_time:([\d.]+)", line):
+            t = float(m.group(1))
+        elif m := re.search(r"lavfi\.scene_score=([\d.]+)", line):
+            scores.append((t, float(m.group(1))))
+    return scores
+
+
+def video_length(src: Path) -> float:
+    r = subprocess.run(["ffprobe", "-v", "error", "-show_entries", "format=duration",
+                        "-of", "csv=p=0", str(src)], capture_output=True, text=True, check=True)
+    return float(r.stdout)
+
+
+def pick_times(scores, length):
+    chosen = []
+    for t, _ in sorted(scores, key=lambda x: -x[1]):        # 違いが大きい順に
+        if len(chosen) >= MAX_FRAMES:
+            break
+        if all(abs(t - c) >= MIN_GAP for c in chosen):      # 近すぎるものは捨てる
+            chosen.append(t)
+    edges = [0.0] + sorted(chosen) + [length]
+    filled = []
+    for a, b in zip(edges, edges[1:]):                      # 長い空白に途中のコマを足す
+        filled.append(a)
+        n = int((b - a) // FILL_GAP)
+        filled += [a + (b - a) * k / (n + 1) for k in range(1, n + 1)]
+    return sorted(set(round(t, 1) for t in filled))
+
+
+if __name__ == "__main__":
+    src = Path(sys.argv[1])
+    out = Path(sys.argv[2])
+    out.mkdir(parents=True, exist_ok=True)
+    times = pick_times(scene_scores(src, out), video_length(src))
+    for i, t in enumerate(times):
+        run(["ffmpeg", "-v", "error", "-y", "-ss", f"{t}", "-i", str(src.resolve()),
+             "-frames:v", "1", f"frame_{i:02d}_{int(t):05d}s.png"], cwd=out)
+    print(f"{len(times)} コマ:", ", ".join(f"{int(t // 60)}:{int(t % 60):02d}" for t in times))
 ~~~
 
-コマは、OCR用の原寸PNGと、時刻を焼き込んだ一覧用の縮小JPGを1回のFFmpegで作ります。一覧は`tile=5xN`でつなぎます。
+60秒、120秒、180秒、300秒の時点で画面が変わる6分の録画で試すと、`6 コマ: 0:00, 1:00, 2:00, 3:00, 4:00, 5:00`と表示され、出力フォルダにコマのPNGと`scenes.txt`ができます。4:00は、3:00から5:00まで切り替わりがない区間に足した途中のコマです。
+
+実際の仕組みでは、コマを1枚ずつ取り出す代わりに、OCR用の原寸PNGと、時刻を焼き込んだ一覧用の縮小JPGを1回のFFmpegで作っています。一覧は、FFmpegの`tile=5xN`（コマを横5枚ずつ並べて1枚にする指定）でつなぎます。
 
 ## WindowsのOCRをPowerShell 5.1から呼ぶ
 
-Windowsに組み込まれた日本語OCRは、追加のインストールなしで使えます。<Term>PowerShell</Term>では、WinRTの型を1つずつ読み込む必要があります。
+日本語版のWindowsには日本語のOCRが組み込まれていて、追加のインストールなしで使えます。ただし、OCRはWindowsアプリ向けの部品（WinRT）として用意されているので、PowerShellから使うには、使う型を1つずつ読み込む必要があります。また、WinRTの関数は結果をあとで返す形（非同期）なので、`Await`という小さな関数で結果が出るまで待ちます。
+
+次の内容を`ocr.ps1`という名前で、UTF-8（BOM付き）で保存し、`powershell -ExecutionPolicy Bypass -File ocr.ps1 -Path コマ.png`のように実行します。
 
 ~~~powershell
+param([Parameter(Mandatory)][string]$Path)
+
 Add-Type -AssemblyName System.Runtime.WindowsRuntime
 $null = [Windows.Storage.StorageFile, Windows.Storage, ContentType = WindowsRuntime]
 $null = [Windows.Media.Ocr.OcrEngine, Windows.Foundation, ContentType = WindowsRuntime]
@@ -58,17 +142,67 @@ function Await($op, [type]$t) {
 
 $engine = [Windows.Media.Ocr.OcrEngine]::TryCreateFromLanguage(
   (New-Object Windows.Globalization.Language 'ja'))
+if ($null -eq $engine) { throw '日本語のOCRが使えません（言語パックを確認）' }
+
+# 画像を開いて、OCRに渡せる形（SoftwareBitmap）にする
+$file    = Await ([Windows.Storage.StorageFile]::GetFileFromPathAsync((Resolve-Path $Path).Path)) ([Windows.Storage.StorageFile])
+$stream  = Await ($file.OpenAsync([Windows.Storage.FileAccessMode]::Read)) ([Windows.Storage.Streams.IRandomAccessStream])
+$decoder = Await ([Windows.Graphics.Imaging.BitmapDecoder]::CreateAsync($stream)) ([Windows.Graphics.Imaging.BitmapDecoder])
+$bitmap  = Await ($decoder.GetSoftwareBitmapAsync()) ([Windows.Graphics.Imaging.SoftwareBitmap])
+$result  = Await ($engine.RecognizeAsync($bitmap)) ([Windows.Media.Ocr.OcrResult])
+$stream.Dispose()
+
+# 日本語の文字に挟まれた空白を詰めて、1行ずつ出す
+$jp = '[\p{IsHiragana}\p{IsKatakana}\p{IsCJKUnifiedIdeographs}ー、。：]'
+foreach ($line in $result.Lines) {
+  $line.Text -replace "(?<=$jp)\s+(?=$jp)", ''
+}
 ~~~
 
-`Windows.Globalization.Language`の読み込みを忘れると、`New-Object`が型を見つけられません。結果の日本語は文字の間に空白が入るので、日本語の文字に挟まれた空白を正規表現で詰めます。
+`Windows.Globalization.Language`の読み込みを忘れると、`New-Object`が型を見つけられません。結果の日本語は「設 定 画 面」のように文字の間に空白が入るので、日本語の文字に挟まれた空白を正規表現で詰めます。
+
+「設定画面：通知の送信先」「メール：sample@example.com」などを表示した画面のPNGで試すと、次のように1行ずつ出ました（2026年12月、Windows 11）。
+
+~~~text
+設定画面 : 通知の送信先
+メ - 丿レ : sample@example.com
+保存先 : C : \ data \ 報告書 \ 2026 年度
+~~~
+
+メールアドレスやパスは読めていますが、「メール」が「メ - 丿レ」になるような読み違いもあります。OCRの結果は、あくまで機密を探すための手がかりとして使います。
 
 ## GPUが使えないときはCPUへ切り替える
 
-faster-whisperは、`cuda`を指定しても必要なライブラリがないと、最初の推論で失敗します。1秒の無音で試し、失敗したらCPUのsmallモデルに切り替えます。
+faster-whisperは、GPU（`cuda`）を指定しても、NVIDIAの計算用ライブラリ（cuBLASなど）が入っていないと、モデルの読み込みは通り、最初の推論で初めて失敗します。そこで、1秒の無音で一度だけ推論してみて、失敗したらCPUのsmallモデルに切り替えます。
+
+~~~python
+import numpy as np
+from faster_whisper import WhisperModel
+
+
+def load_model():
+    """GPUで試し、失敗したらCPUのsmallモデルに切り替える"""
+    try:
+        model = WhisperModel("small", device="cuda", compute_type="float16")
+        # 1秒の無音で一度だけ推論してみる（必要なライブラリが無いと、ここで失敗する）
+        segments, _ = model.transcribe(np.zeros(16000, dtype=np.float32), language="ja")
+        list(segments)
+        return model, "cuda"
+    except Exception as e:
+        print("GPUが使えないので、CPUに切り替えます:", e)
+        return WhisperModel("small", device="cpu", compute_type="int8"), "cpu"
+
+
+if __name__ == "__main__":
+    model, device = load_model()
+    print("使う装置:", device)
+~~~
+
+GPUはあるがライブラリが入っていないパソコンで試すと、`GPUが使えないので、CPUに切り替えます: Library cublas64_12.dll is not found or cannot be loaded`と表示されたあと、`使う装置: cpu`となりました（2026年12月）。
 
 ## つまずきどころ
 
-- **OCRは表の中の小さい氏名を取りこぼす**：URL、メール、パス、ファイル名は拾えても、名簿の端の列の実名は拾えませんでした。機密の確認は「OCRの候補」と「名簿や一覧のコマの目視」の二段にします
+- **OCRは表の中の小さい氏名を取りこぼす**：試した録画では、URL、メール、パス、ファイル名は拾えても、名簿の端の列にある小さな氏名は拾えませんでした。機密の確認は「OCRの候補」と「名簿や一覧のコマの目視」の二段にします
 - **機密の候補は雑音が多い**：「区」「市」などで大量に拾うので、同じ文字列は「最初に出た時刻＋ほかに何コマ」にまとめて表示します
 - **導入手順の区間は使わない**：Webアプリの説明録画では、導入の手順でメールアドレスやURLが必ず映ります
 - **冒頭と末尾に注意**：相手とのメッセージ画面、金額、相手の名前の読み上げが入りやすい区間です
@@ -76,6 +210,11 @@ faster-whisperは、`cuda`を指定しても必要なライブラリがないと
 - **AIが読む量を減らす**：長い文字起こしは、30〜90秒ごとにまとめて表示する小さなスクリプトを挟みます
 
 カルテや材料にはお客様の情報が含まれるので、クラウドの同期フォルダには置かずに管理します。
+
+## 使う場面／使わない場面
+
+- **使う場面**：同じ種類の長い録画が何十本もあり、そこから何度も動画を作るとき。下調べを1回すませておけば、2本目以降の動画づくりが速くなります
+- **使わない場面**：録画が数本しかない、または1回しか使わないとき。カルテを作る手間の方が大きいので、録画を直接見て選ぶ方が早く済みます。機密の確認をOCRだけに任せるのも避け、最後は必ず人の目で確かめます
 
 ## 関連記事
 

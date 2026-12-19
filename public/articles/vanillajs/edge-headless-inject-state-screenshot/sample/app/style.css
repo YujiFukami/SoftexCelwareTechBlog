@@ -1,0 +1,8 @@
+body{margin:0;font:16px sans-serif}
+nav{display:flex;gap:4px;padding:8px;background:#eef}
+nav button.on{background:#335;color:#fff}
+.tab{padding:8px}
+#top{height:120px;background:#f4f4f4;overflow:hidden}
+#top img{max-height:100%}
+#resize-handle{height:8px;background:#999;cursor:row-resize}
+#bottom{height:200px;background:#ffe}

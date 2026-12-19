@@ -5,6 +5,7 @@ slug: "beforeunload-dirty-form"
 tags: ["GAS", "Webアプリ", "beforeunload", "フォーム", "スマホ対応"]
 description: "GAS Webアプリのスマートフォン入力フォームで、再読み込みや戻る操作による入力途中の消失を防ぐため、beforeunloadと送信状態フラグを使う方法を解説します。"
 date: "2026-05-20"
+updated: "2026-12-19"
 ---
 
 ## はじめに
@@ -13,7 +14,14 @@ GAS Webアプリでスマートフォン向けの入力フォームを作る場�
 
 写真、選択肢、テキストを複数登録する業務フォームでは、入力途中の消失はかなりストレスになります。
 
-ブラウザ標準の<Term>beforeunload</Term>イベントを使うと、入力途中の状態でページを離れようとしたときに確認ダイアログを出せます。
+ブラウザ標準の<Term>beforeunload</Term>イベントを使うと、入力途中の状態でページを離れようとしたときに「このサイトを離れますか？」のような確認ダイアログを出せます。この記事では、入力したかどうかと送信中かどうかの2つの印（フラグ）を使い、必要なときだけ確認を出す方法を紹介します。
+
+**この記事の前提**
+
+- 対象：Google Apps Script（GAS）で、`doGet`で入力画面を返すWebアプリを作っている人
+- 必要な知識：GASのWebアプリの公開（デプロイ）と、`google.script.run`でサーバー側の関数を呼ぶ基本
+- 動かす場所：コードはWebアプリの画面のHTML（`Index.html`など）の中に書きます。サーバー側（`コード.gs`）は送信を受け取る関数だけです
+- 確認した時期：2026年12月。確認ダイアログの出方はブラウザや端末によって変わります
 
 ## 使う場面
 
@@ -23,6 +31,8 @@ GAS Webアプリでスマートフォン向けの入力フォームを作る場�
 - GAS Webアプリで業務用フォームを作る
 
 [写真付き現場報告書作成Webアプリ](/cases/gas-photo-report-webapp)のように、現場でスマートフォン入力するアプリでは入れておきたい防御策です。
+
+反対に、入力欄が1〜2個しかない検索画面や、入力するとすぐ自動保存される画面では、確認が出るとかえって邪魔になります。
 
 ## 基本実装
 
@@ -53,7 +63,11 @@ GAS Webアプリでスマートフォン向けの入力フォームを作る場�
 </script>
 ```
 
-`event.returnValue = ''`を設定すると、ブラウザ標準の確認ダイアログが出ます。確認文言はブラウザ側で固定されるため、任意の日本語メッセージにはできません。
+確認ダイアログを出す合図は`event.preventDefault()`です。今の主なブラウザ（Chromeなら119以降）は、これで確認を出します。`event.returnValue`の行は、古いブラウザ向けの書き方です。MDNでは、古いブラウザ向けには空でない値（`true`など）を入れる例になっているので、古い端末まで気にする場合は`event.returnValue = true;`にしておくとより確実です。
+
+確認文言はブラウザ側で固定されるため、任意の日本語メッセージにはできません。
+
+また、ブラウザは「利用者が一度もページを触っていない」ときには確認を出しません。入力フォームでは、文字を打った時点でページに触れているので、通常は問題になりません。
 
 ## 送信処理との組み合わせ
 
@@ -81,6 +95,122 @@ GAS Webアプリでスマートフォン向けの入力フォームを作る場�
 
 送信成功時は`isDirty = false`に戻します。送信失敗時は、入力内容を再送できるように`isDirty`を残しておくのが自然です。
 
+2つのフラグと、ページを離れようとしたときの動きをまとめると次のようになります。
+
+| 場面 | `isDirty` | `isSubmitting` | ページを離れようとすると |
+| --- | --- | --- | --- |
+| 開いた直後 | false | false | そのまま離れる |
+| 入力の途中 | true | false | 確認ダイアログが出る |
+| 送信中 | true | true | そのまま離れる |
+| 送信に成功した後 | false | false | そのまま離れる |
+| 送信に失敗した後 | true | false | 確認ダイアログが出る（入力内容が残っているため） |
+
+## そのまま動く例
+
+上の2つを1つの画面にまとめた例です。GASのエディタで、`コード.gs`と`Index.html`の2つのファイルを用意し、それぞれ次の内容を貼り付けます。
+
+```js
+// コード.gs
+function doGet() {
+  return HtmlService.createHtmlOutputFromFile('Index')
+    .setTitle('入力フォームの試作')
+    .addMetaTag('viewport', 'width=device-width, initial-scale=1');
+}
+
+// 画面から送られた内容を受け取る（試作なのでログに出すだけ）
+function saveReport(payload) {
+  console.log(JSON.stringify(payload));
+  return '受け付けました：' + payload.title;
+}
+```
+
+```html
+<!-- Index.html -->
+<!DOCTYPE html>
+<html>
+  <head>
+    <base target="_top">
+    <meta charset="utf-8">
+  </head>
+  <body>
+    <label>件名 <input id="title" type="text"></label><br>
+    <label>内容 <textarea id="body"></textarea></label><br>
+    <button id="send" type="button">送信</button>
+    <p id="result"></p>
+
+    <script>
+      const state = {
+        isDirty: false,
+        isSubmitting: false,
+      };
+
+      window.addEventListener('beforeunload', confirmBeforeUnload);
+
+      document.addEventListener('input', markDirty);
+      document.addEventListener('change', markDirty);
+
+      function confirmBeforeUnload(event) {
+        if (!state.isDirty || state.isSubmitting) return;
+
+        event.preventDefault();
+        event.returnValue = '';
+      }
+
+      function markDirty() {
+        state.isDirty = true;
+      }
+
+      function submitForm(payload) {
+        state.isSubmitting = true;
+
+        google.script.run
+          .withSuccessHandler(function(result) {
+            state.isDirty = false;
+            state.isSubmitting = false;
+            renderSuccess(result);
+          })
+          .withFailureHandler(function(err) {
+            state.isSubmitting = false;
+            renderError(err);
+          })
+          .saveReport(payload);
+      }
+
+      function renderSuccess(result) {
+        document.getElementById('result').textContent = result;
+        document.getElementById('title').value = '';
+        document.getElementById('body').value = '';
+        document.getElementById('send').disabled = false;
+      }
+
+      function renderError(err) {
+        document.getElementById('result').textContent =
+          '送信できませんでした。入力内容はそのままです：' + err.message;
+        document.getElementById('send').disabled = false;
+      }
+
+      document.getElementById('send').addEventListener('click', function() {
+        this.disabled = true;
+        submitForm({
+          title: document.getElementById('title').value,
+          body: document.getElementById('body').value,
+        });
+      });
+    </script>
+  </body>
+</html>
+```
+
+「デプロイ」→「新しいデプロイ」でWebアプリとして公開し、表示されたURLを開いて試します。
+
+1. 何も入力せずに再読み込みする → 確認は出ずに読み込み直される
+2. 件名に文字を入れてから再読み込みする → 確認ダイアログが出る
+3. 「送信」を押し、「受け付けました：…」と出てから再読み込みする → 確認は出ない
+
+画面側の動き（フラグの切り替わりと、確認を出すかどうか）は、`google.script.run`を差し替えたヘッドレスのChromeで、上の表のとおりになることを確かめました（2026年12月）。
+
+GASのWebアプリは、Googleのページの中に埋め込まれた枠（iframe）の中に表示されます。埋め込まれた枠からの確認ダイアログは、ブラウザによって扱いが違うことがあるため、公開したURLを実際に使う端末とブラウザで開いて確かめてください。
+
 ## localStorageとの使い分け
 
 `beforeunload`は、離脱前に注意を出すための仕組みです。入力内容そのものを復元する機能ではありません。
@@ -91,11 +221,16 @@ GAS Webアプリでスマートフォン向けの入力フォームを作る場�
 
 ## 注意点
 
-- iOSやAndroidのブラウザでは、状況によって確認ダイアログが出ないことがある
+- iOSやAndroidのブラウザでは、状況によって確認ダイアログが出ないことがある（たとえば、別のアプリに切り替えてから、アプリの一覧でブラウザごと閉じた場合は、イベント自体が起きません）
 - カメラアプリやファイル選択UIへの遷移は完全には制御できない
 - 確認文言はブラウザ側で固定される
 - 送信中に確認が出ると利用者が混乱するため、`isSubmitting`で抑制する
-- 完全な保護が必要な場合は、下書き保存と組み合わせる
+- 完全な保護が必要な場合は、下書き保存と組み合わせる。保存のきっかけには、画面が隠れたときに起きる`visibilitychange`イベントの方が、`beforeunload`より確実に起きます
+
+## 使う場面／使わない場面
+
+- **使う場面**：入力に数分以上かかるフォームで、誤操作による消失を「一声かけて」防ぎたいとき
+- **使わない場面**：入力内容を確実に守る必要があるときに、これだけに頼ること。スマホでは確認が出ない場面があるため、下書きの自動保存（localStorageやサーバーへの一時保存）を主役にし、`beforeunload`は補助にします
 
 ## 関連記事
 

@@ -316,7 +316,7 @@ End Function
 
 この環境（Microsoft 365、2026年12月）でこの表をテスト用の受け口へ送ったところ、本文は`2026/02/01⇥サンプル担当者A⇥9:00⇥12:30⇥通常⇥`（⇥はタブ）の形で、日本語も化けずに届きました。
 
-時刻のセルを特別に扱っているのは、時刻だけの書式のセルでは`.Value`が日付型ではなく小数（9:00なら0.375）で返り、そのまま送ると`0.375`になってしまうためです。`24:00`の扱いは[Excelの時刻セルはDate型として扱い24:00を壊さず送る](/articles/vba/excel-time-cell-date-24hour)も参考にしてください。
+時刻のセルを特別に扱っているのは、時刻だけの書式のセルでは`.Value`が日付型ではなく小数（9:00なら0.375）で返り、そのまま送ると`0.375`になってしまうためです。`24:00`の扱いは[Excel VBAで時刻セルを文字列にするとき24:00を壊さない](/articles/vba/excel-time-cell-date-24hour)も参考にしてください。
 
 ## 注意点
 
@@ -335,7 +335,7 @@ End Function
 
 - [GASでGoogleスプレッドシートを簡易DB化し外部WebアプリからCRUDする構成](/articles/gas/spreadsheet-db-api-external-webapp)
 - [GASでシートに書くトークンは書式なしテキストに固定する](/articles/gas/gas-sheet-token-plain-text)
-- [Excelの時刻セルはDate型として扱い24:00を壊さず送る](/articles/vba/excel-time-cell-date-24hour)
+- [Excel VBAで時刻セルを文字列にするとき24:00を壊さない](/articles/vba/excel-time-cell-date-24hour)
 - [VBAのUTF-8エンコード・デコードをADODB.Streamで行う](/articles/vba/utf8bytes-utf8decode)
 
 ## まとめ

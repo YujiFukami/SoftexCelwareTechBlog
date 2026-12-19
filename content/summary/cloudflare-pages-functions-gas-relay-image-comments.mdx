@@ -10,11 +10,25 @@ updated: "2026-12-19"
 
 お客様にログインさせずに、ページごとの秘密のリンクだけでコメントしてもらい、画像の「この辺」を枠や矢印、吹き出しで指してもらいたい、という要望から作った仕組みです。データは<Term>GAS</Term>とスプレッドシートに置き、GASのURLや呼び出し用のトークンを画面側に見せないため、間にCloudflare Pages Functionsを置いて中継します。
 
+Pages Functions は、<Term>Cloudflare Pages</Term>に置いたサイトに、サーバー側で動く小さな関数（API）を足せる仕組みです。この記事では、構成の考え方、リンクの鍵の作り方、書き込みの持ち方、独自ドメインのつなぎ方、試し方をまとめます。
+
+**この記事の前提**
+
+- 対象：お客様にログインさせずに、画面の写真などへコメントをもらう仕組みを、GASとスプレッドシートで安く作りたい人
+- 必要なもの：Cloudflare のアカウントと Node.js（`npx wrangler` を使います）、GASのWebアプリを作れるGoogleアカウント
+- 動かす場所：画面と中継の関数は Cloudflare Pages、データの読み書きは GAS（スプレッドシート）
+- 確認した時期：2026年11〜12月（wrangler 4.169）。料金や無料の枠、wrangler の動きは変わることがあります
+
+<figure>
+  <img src="/articles/summary/cloudflare-pages-functions-gas-relay-image-comments/relay-structure.png" alt="お客様のブラウザ、Cloudflare Pages Functions、GASとスプレッドシートの3つを矢印でつないだ構成図。ブラウザはPagesのアドレスと鍵だけを知り、GASのURLとトークンはCloudflare側に置く" />
+  <figcaption>お客様のブラウザは Pages の関数とだけ話し、関数がトークンを付けて GAS へ中継します。スプレッドシートには鍵のハッシュだけを保存します。</figcaption>
+</figure>
+
 ## 置き場所の選び方
 
 Vercelの無料のHobbyプランは、2026年11月時点の公式のガイドラインで、個人的な非商用の利用に限られています。お客様の仕事に使う道具には、有料のProプランが必要です。
 
-そこで、<Term>Cloudflare Pages</Term>とPages Functionsを使いました。構成は、Vercelで作った「素のHTMLとAPI関数でGASを中継する」形のまま移せます。利用条件や無料の枠は変わることがあるので、使う前に公式の情報で確認してください。
+そこで、Cloudflare PagesとPages Functionsを使いました。構成は、Vercelで作った「素のHTMLとAPI関数でGASを中継する」形のまま移せます。利用条件や無料の枠は変わることがあるので、使う前に公式の情報で確認してください。
 
 ## 構成
 
@@ -24,13 +38,68 @@ Vercelの無料のHobbyプランは、2026年11月時点の公式のガイドラ
 
 `/p/<鍵>`で画面を返すのは`functions/p/[[key]].js`で、`env.ASSETS.fetch(new URL("/page", request.url))`を返します。`page.html`は`/page`で配信されます（`/page.html`を取ると308で転送され、回り道になります）。
 
-- 静的ファイルの守りのヘッダーは`public/_headers`に書く。ただし**関数の返事には効かない**ので、関数でも同じヘッダー（CSP、noindex、no-referrer）を付ける
+- 静的ファイルのセキュリティ用のヘッダーは`public/_headers`に書く。ただし**関数の返事には効かない**ので、関数でも同じヘッダー（<Term>CSP</Term>、noindex、no-referrer）を付ける
 - 無料の枠では、関数1回あたりのCPU時間に上限があるが、**GASの応答を待つ時間はCPU時間に数えない**
 - `caches.default`でGASの応答を15秒キャッシュし、コメントを受け付けたらキャッシュを消す
 
+中継の関数は、最小の形なら次のようになります。キャッシュと入力の細かい検査は省いています。`GAS_API_URL`と`GAS_API_TOKEN`は、Cloudflare の画面（またはローカルで試すときの`--binding`）で環境変数として設定します。
+
+~~~js
+// functions/api/comment.js：画面からのコメントを GAS へ中継する（最小の形）
+import { hashLinkKey } from '../../lib/link-key.js';
+
+const SECURITY_HEADERS = {
+  'Content-Type': 'application/json; charset=utf-8',
+  'Content-Security-Policy': "default-src 'none'",
+  'X-Robots-Tag': 'noindex',
+  'Referrer-Policy': 'no-referrer',
+};
+
+export async function onRequestPost({ request, env }) {
+  const input = await request.json().catch(() => null);
+  if (!input || typeof input.key !== 'string' || typeof input.text !== 'string') {
+    return new Response('{"ok":false,"error":"bad request"}', { status: 400, headers: SECURITY_HEADERS });
+  }
+
+  // GAS の URL とトークンは環境変数から読む。画面側には一度も出さない
+  const res = await fetch(env.GAS_API_URL, {
+    method: 'POST',
+    headers: { 'Content-Type': 'text/plain;charset=utf-8' },
+    body: JSON.stringify({
+      token: env.GAS_API_TOKEN,
+      action: 'addComment',
+      keyHash: await hashLinkKey(input.key), // GAS には鍵ではなくハッシュを渡す
+      text: input.text.slice(0, 2000),
+    }),
+  });
+
+  return new Response(await res.text(), { status: res.ok ? 200 : 502, headers: SECURITY_HEADERS });
+}
+~~~
+
+`/api/comment`に`{"key":"…","text":"ここを変えたい"}`を POST すると、関数がトークンと鍵のハッシュを付けて GAS へ送り、GAS の返事をそのまま返します。GAS 側では、`token`が正しいかを確かめてから、`keyHash`でページの行を探します。`hashLinkKey`は次の節のコードです。
+
 ## リンクの鍵はハッシュだけを保存する
 
-リンクの鍵は関数で作ります。`crypto.getRandomValues`で24バイトを作り、base64urlで32文字にします。GAS（スプレッドシート）には**ハッシュだけ**を保存し、鍵そのものは作った時の返事に1回だけ載せます。作り直すと、前のリンクは無効になります。
+リンクの鍵は関数で作ります。`crypto.getRandomValues`で24バイトを作り、base64url（URLに使える文字だけのbase64）で32文字にします。GAS（スプレッドシート）には**ハッシュだけ**を保存し、鍵そのものは作った時の返事に1回だけ載せます。作り直すと、前のリンクは無効になります。
+
+ハッシュだけを保存しておけば、スプレッドシートの中身が見られても、そこからリンクを作り直すことはできません。
+
+~~~js
+// lib/link-key.js：リンクの鍵を作り、保存用のハッシュにする
+export function newLinkKey() {
+  const bytes = crypto.getRandomValues(new Uint8Array(24)); // 24バイトの乱数
+  const base64 = btoa(String.fromCharCode(...bytes));       // 24バイトなら32文字、= は付かない
+  return base64.replace(/\+/g, '-').replace(/\//g, '_');    // URL に使える base64url にする
+}
+
+export async function hashLinkKey(key) {
+  const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(key));
+  return [...new Uint8Array(digest)].map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+~~~
+
+`newLinkKey()`は`zPdr5YKTe4lmqlKon1d3LeY-0iusX2SW`のような32文字を返し、`hashLinkKey()`は64文字の16進数を返します。パスワードの保存では、わざと遅いハッシュ（bcrypt など）を使いますが、この鍵は人が決めた言葉ではなく24バイトの乱数なので、総当たりで当てるのは現実的ではありません。そのため、速い SHA-256 で足ります（ここでは例として SHA-256 を使っています）。
 
 ## 書き込みは絵ではなく小さなJSONで持つ
 
@@ -73,7 +142,7 @@ npx wrangler pages deploy public --project-name my-project --branch main --commi
 
 ## 試し方
 
-1. 偽のGAS（Node.jsの`vm`で本物の`.gs`を読み込む）をHTTPで立てる
+1. 偽のGAS（本物のGASの代わりに手元で動かすサーバー。Node.jsの`vm`で本物の`.gs`を読み込む）をHTTPで立てる
 2. `npx wrangler pages dev public --binding GAS_API_URL=http://127.0.0.1:xxxx/exec --binding GAS_API_TOKEN=...`で、Cloudflareの本物の実行環境で関数を動かしてAPIを試す
 3. 普段の確認は、Node.jsのHTTPサーバーで`functions/*.js`を同じ呼ばれ方で動かし（`env.ASSETS.fetch`も真似る）、ヘッドレスのChromeで操作して撮る
 
@@ -82,6 +151,11 @@ npx wrangler pages deploy public --project-name my-project --branch main --commi
 - **確認ダイアログで止まる**：DevTools Protocolでクリックした先で`confirm()`が出ると、`Runtime.evaluate`が返らず、試しが止まりました。`Page.javascriptDialogOpening`を受けて`Page.handleJavaScriptDialog`で応答し、出た文を記録します
 - **セレクタの当たり方**：`#lb .lbtop .tb:last-child`のような指定は、入れ子の別の箱の「最後の子」に先に当たり、隠れていた「全部消す」ボタンを押していました。ボタンには専用のクラスを付けて指定します
 - **偽のGASのキャッシュ**：試しの途中でキャッシュを全部消すと、管理者のログイン状態を表すトークン（GASのキャッシュに置いていたもの）まで消えました。消すのは、送りすぎを数えるための回数のカウンターのキーだけにします
+
+## 使う場面／使わない場面
+
+- **使う場面**：相手にアカウントを作ってもらえない、少人数のお客様からの確認・コメント集め。データ量が少なく、GASとスプレッドシートで足りるとき
+- **使わない場面**：リンクを知っている人なら誰でも書き込めるので、本人確認が要る内容や秘密度の高い資料には向きません。その場合はログインのある仕組みにします。また、コメントが多く同時に書き込まれる場合は、GASの実行時間や同時実行の上限にかかりやすいので、データベース（Supabase など）を使う版が向きます
 
 ## 関連記事
 

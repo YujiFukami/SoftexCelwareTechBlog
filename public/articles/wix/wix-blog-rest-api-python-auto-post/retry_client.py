@@ -1,8 +1,11 @@
+import os
 import time
+
 import requests
 
-API_KEY = "set from environment"
-SITE_ID = "set from environment"
+# 実値は環境変数に入れておき、コードには書かない
+API_KEY = os.environ["WIX_API_KEY"]
+SITE_ID = os.environ["WIX_SITE_ID"]
 
 RETRY_STATUS = {429, 502, 503, 504}
 

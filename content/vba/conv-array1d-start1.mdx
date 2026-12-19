@@ -5,13 +5,21 @@ slug: "conv-array1d-start1"
 tags: ["Excel VBA", "汎用プロシージャ", "配列", "Variant", "Split"]
 description: "Splitなどで作られる0始まりの一次元配列を、VBAの処理で扱いやすい1始まり配列へ変換する汎用関数を解説します。"
 date: "2026-05-28"
+updated: "2026-12-19"
 ---
 
 ## 概要
 
-`ConvArray1D_Start1`は、0始まりの一次元<Term>配列</Term>を、1始まりの一次元配列へ変換する関数です。
+`ConvArray1D_Start1`は、0始まりの一次元<Term>配列</Term>を、1始まりの一次元配列へ変換する関数です。戻り値は、同じ値を同じ順番で並べ、番号（添字）だけを1から振り直した配列です。
 
-`Split`で作った配列は0始まりになります。一方、Excelのセル範囲から値を扱う処理や、今回の入力規則リスト切替処理では、1始まり配列にそろえると扱いやすくなります。
+`Split`で作った配列は0始まりになります。一方、Excelのセル範囲から取り出した配列（`Range.Value`）は1始まりです。入力規則リストの候補のように、セルの値と`Split`の結果を混ぜて扱う処理では、1始まり配列にそろえると「何番目か」の数え方を統一できます。
+
+**この記事の前提**
+
+- 対象：`Split`の結果と、セル範囲から取った配列を一緒に扱うExcel VBAのマクロを書いている人
+- 必要なもの：Windows版のExcel（マクロ有効ブック .xlsm）
+- 動かす場所：VBE（Alt＋F11）の<Term>標準モジュール</Term>に、実装コードと使用例を貼ります。結果は<Term>イミディエイトウィンドウ</Term>（Ctrl＋G）に出ます
+- 確認した時期：2026年12月（Microsoft 365 のExcel）
 
 ## 使う場面
 
@@ -20,15 +28,49 @@ date: "2026-05-28"
 - 配列の添字ルールを統一して、後続処理を単純にしたい
 - 1始まり前提の共通関数へ配列を渡したい
 
+向かない場面もあります。
+
+- 空の文字列を`Split`した結果（要素が0個の配列）は、そのまま渡すとエラーになります。先に要素があるかを確かめます（注意点を参照）
+- 0始まりのまま`For I = 0 To UBound(...)`で回すだけなら、変換は要りません。変換すると配列を1回まるごと写すので、大きな配列を何度も変換するのは無駄になります
+- `LBound`が0でも1でもない配列（`Dim a(5 To 7)`など）は扱えません
+
 ## 使用例
 
-```vba
-Dim values As Variant
-values = Split("未対応,対応中,完了", ",")
+次の`Sample_ConvArray1D_Start1`を、実装コードと同じ標準モジュールに貼り、カーソルをSubの中に置いてF5で実行します。
 
-values = ConvArray1D_Start1(values)
-MsgBox values(1)
+```vba
+Sub Sample_ConvArray1D_Start1()
+    Dim values As Variant
+    values = Split("未対応,対応中,完了", ",")
+    Debug.Print "変換前：", LBound(values), UBound(values)   ' 0  2
+
+    values = ConvArray1D_Start1(values)
+    Debug.Print "変換後：", LBound(values), UBound(values)   ' 1  3
+
+    Dim I As Long
+    For I = 1 To UBound(values)
+        Debug.Print I, values(I)
+    Next
+End Sub
 ```
+
+イミディエイトウィンドウに、次のように出れば成功です（表示の例です。間隔は実際と少し違います）。
+
+```text
+変換前：       0             2
+変換後：       1             3
+ 1            未対応
+ 2            対応中
+ 3            完了
+```
+
+変換の前後で、値と番号の対応は次のように変わります。
+
+| 値 | 変換前の番号 | 変換後の番号 |
+| --- | --- | --- |
+| 未対応 | 0 | 1 |
+| 対応中 | 1 | 2 |
+| 完了 | 2 | 3 |
 
 ## コピー可能な実装コード
 
@@ -40,13 +82,7 @@ MsgBox values(1)
 
 すでに`LBound(Array1D, 1) = 1`なら、変換の必要はありません。そのまま元の配列を返します。
 
-0始まりの場合は、`ReDim Output(1 To N + 1)`で1始まりの出力配列を作り、`Array1D(I - 1)`を`Output(I)`へ移します。オブジェクト配列も扱えるように、`IsObject`の場合は`Set`で代入しています。
-
-## 関連記事
-
-- [入力規則リストを取得するGetCellValidation](/articles/vba/get-cell-validation)
-- [一次元配列から値の位置を取得するGetNumFromArray1D](/articles/vba/get-num-from-array1d)
-- [入力規則リストを矢印ボタンで切り替えるEventShowMoveSpinButton_Value](/articles/vba/event-show-move-spin-button-value)
+0始まりの場合は、`ReDim Output(1 To N + 1)`で1始まりの出力配列を作り、`Array1D(I - 1)`を`Output(I)`へ移します。`N`は元の配列の最後の番号（`UBound`）なので、要素の数は`N + 1`個です。オブジェクト配列も扱えるように、`IsObject`の場合は`Set`で代入しています。
 
 ## 注意点
 
@@ -55,7 +91,30 @@ MsgBox values(1)
 - `Split`の結果を扱うときに特に便利です。
 - 配列の添字を変換すると、元の添字番号とは意味が変わるため、呼び出し側の前提をそろえて使います。
 - `IsArray1D`も同じモジュール内、または同じブック内に必要です。
+- 空の文字列を`Split`すると、`LBound`が0、`UBound`が-1の「要素が0個の配列」になります。これを渡すと、`ReDim Output(1 To 0)`のところで実行時エラー9（インデックスが有効範囲にありません）になります（2026年12月に確認）。呼び出す前に、次のように確かめます。
+
+```vba
+Sub Sample_EmptyCheck()
+    Dim text As String: text = ""   ' 例：候補の文字列が空だった場合
+    Dim values As Variant
+    values = Split(text, ",")
+    If UBound(values) < LBound(values) Then
+        MsgBox "候補がありません", vbExclamation
+        Exit Sub
+    End If
+    values = ConvArray1D_Start1(values)
+End Sub
+```
+
+- `LBound`が0でも1でもない配列（`Dim a(5 To 7)`など）を渡しても、実行時エラー9になります。この関数は「0始まり」と「1始まり」の配列を前提にしています。
+- 二次元配列を渡すと、`IsArray1D`がメッセージを出して`Stop`で止まります。止まったら、呼び出し側で渡している配列を見直します。
 
 ## 軽いまとめ
 
 `ConvArray1D_Start1`は、配列の開始番号をそろえるための地味ですが便利な部品です。入力規則リストや候補リストを複数の関数で受け渡すときに、1始まりへ統一しておくと後続処理が読みやすくなります。
+
+## 関連記事
+
+- [入力規則リストを取得するGetCellValidation](/articles/vba/get-cell-validation)
+- [一次元配列から値の位置を取得するGetNumFromArray1D](/articles/vba/get-num-from-array1d)
+- [入力規則リストを矢印ボタンで切り替えるEventShowMoveSpinButton_Value](/articles/vba/event-show-move-spin-button-value)

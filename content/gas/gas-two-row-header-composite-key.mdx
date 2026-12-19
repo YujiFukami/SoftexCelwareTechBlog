@@ -5,6 +5,7 @@ slug: "gas-two-row-header-composite-key"
 tags: ["GAS", "Googleスプレッドシート", "ヘッダー", "コンポジットキー", "結合セル", "DB設計"]
 description: "GASで2段ヘッダーのスプレッドシートをDBのように扱うとき、氏名や住所などの重複見出しをグループ名と項目名のコンポジットキーで一意に扱う方法を解説します。"
 date: "2026-06-20"
+updated: "2026-12-19"
 ---
 
 <Term>Google Apps Script</Term>で<Term>Googleスプレッドシート</Term>を簡易DBのように使う場合、ヘッダー名から列番号を探して値を書き込む実装はよく使います。
@@ -20,9 +21,16 @@ date: "2026-06-20"
 
 2段目だけを見ると、`氏名`、`郵便番号`、`住所`、`電話` が重複しています。
 
-この状態で `headers.indexOf('氏名')` のように探すと、常に最初の `氏名` が見つかります。発送先の氏名へ書き込みたいのに、注文者の氏名列へ入ってしまう、という事故が起きます。
+この状態で、2段目を `headers` という配列に読み、`headers.indexOf('氏名')` のように探すと、常に最初の `氏名` が見つかります。上の例では、A列を0番目と数えて、いつも `1`（B列＝注文者の氏名）が返ります。発送先の氏名へ書き込みたいのに、注文者の氏名列へ入ってしまう、という事故が起きます。
 
-この記事では、1段目のグループ見出しと2段目の項目名を組み合わせ、`注文者情報|氏名` のような<Term>コンポジットキー</Term>で列を一意に扱う方法をまとめます。
+この記事では、1段目のグループ見出しと2段目の項目名を組み合わせ、`注文者情報|氏名` のような<Term>コンポジットキー</Term>（2つ以上の値をつないで作る、重ならない目印）で列を一意に扱う方法をまとめます。
+
+**この記事の前提**
+
+- 対象：GASでスプレッドシートを簡易DBとして読み書きしていて、見出しが2段になっているシートを扱う人
+- 必要なもの：Googleアカウントと、対象のスプレッドシートの編集権限
+- 動かす場所：スプレッドシートの「拡張機能 → Apps Script」で開くエディタ（スプレッドシートに付いたスクリプト）
+- 確認した時期：2026年12月
 
 ## 2段ヘッダーで起きる問題
 
@@ -55,9 +63,9 @@ date: "2026-06-20"
 
 ## ヘッダーを読み取る関数
 
-結合セルは、結合範囲の左上セルにしか値が入りません。
+結合セルは、結合範囲の左上セルにしか値が入りません。たとえば B1:E1 を結合して「注文者情報」と書くと、GASから読めるのは B1 だけで、C1〜E1 は空欄です。
 
-そのため、1段目のグループ名は、左から右へ読みながら前方補完します。
+そのため、1段目のグループ名は、左から右へ読みながら前方補完します（空欄なら、直前に見つかったグループ名を引き継ぐ）。
 
 ```javascript
 var DB_GROUP_ROW = 1;
@@ -116,25 +124,7 @@ function buildDbRow_(keys, dataByKey) {
 }
 ```
 
-使う側では、次のように書けます。
-
-```javascript
-var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName('データベース');
-var keys = getDbCompositeHeaders_(sheet);
-
-var data = {};
-data['注文者情報|氏名'] = orderer.name;
-data['注文者情報|郵便番号'] = orderer.zip;
-data['発送先情報|氏名'] = shipping.name;
-data['発送先情報|郵便番号'] = shipping.zip;
-
-var nextRow = 3;
-sheet.getRange(nextRow, 1, 1, keys.length).setValues([
-  buildDbRow_(keys, data)
-]);
-```
-
-この形にすると、発送先の `氏名` が注文者側の `氏名` に入ることを防げます。
+`dataByKey` に無いキーの列は空欄になります。書きたい項目だけを入れれば、残りの列はシートの列順のまま空欄で埋まります。
 
 ## 必須ヘッダーを先に確認する
 
@@ -180,13 +170,74 @@ function rowToObject_(keys, values) {
 }
 ```
 
-これで、読み出した行も次のように扱えます。
+これで、読み出した行も `record['発送先情報|氏名']` のように、見出しの名前で扱えます。
+
+## 使用例：試し用のシートで書いて読む
+
+ここまでの関数（`DB_GROUP_ROW` などの定数、`normalizeHeader_`、`getDbCompositeHeaders_`、`buildDbRow_`、`assertHeaders_`、`rowToObject_`）と、次のコードを同じプロジェクトに貼ります。値はすべて架空です。
 
 ```javascript
-var record = rowToObject_(keys, rowValues);
-var ordererName = record['注文者情報|氏名'];
-var shippingName = record['発送先情報|氏名'];
+// 試し用：2段ヘッダーのシートを作る（最初に1回だけ実行）
+function setupSampleSheet() {
+  var ss = SpreadsheetApp.getActiveSpreadsheet();
+  var sheet = ss.getSheetByName('データベース') || ss.insertSheet('データベース');
+  sheet.clear();
+  sheet.getRange(1, 1, 2, 9).setValues([
+    ['注文管理', '注文者情報', '', '', '', '発送先情報', '', '', ''],
+    ['注文番号', '氏名', '郵便番号', '住所', '電話', '氏名', '郵便番号', '住所', '電話']
+  ]);
+  sheet.getRange(1, 2, 1, 4).merge(); // B1:E1 を結合
+  sheet.getRange(1, 6, 1, 4).merge(); // F1:I1 を結合
+}
+
+// 1件追記する
+function sampleAppendOrder() {
+  var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName('データベース');
+  var keys = getDbCompositeHeaders_(sheet);
+  assertHeaders_(keys, [
+    '注文管理|注文番号',
+    '注文者情報|氏名',
+    '発送先情報|氏名'
+  ], 'データベース');
+
+  var data = {};
+  data['注文管理|注文番号'] = 'A-0001';
+  data['注文者情報|氏名'] = '山田 太郎';
+  data['注文者情報|郵便番号'] = '100-0001';
+  data['発送先情報|氏名'] = '佐藤 花子';
+  data['発送先情報|郵便番号'] = '530-0001';
+
+  // 試し用のシートには数式の列がないので、最終行の次に書く（データは3行目から）
+  var nextRow = Math.max(sheet.getLastRow() + 1, 3);
+  sheet.getRange(nextRow, 1, 1, keys.length).setValues([
+    buildDbRow_(keys, data)
+  ]);
+}
+
+// 3行目を読み出して、ログに出す
+function sampleReadOrder() {
+  var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName('データベース');
+  var keys = getDbCompositeHeaders_(sheet);
+  var rowValues = sheet.getRange(3, 1, 1, keys.length).getValues()[0];
+
+  var record = rowToObject_(keys, rowValues);
+  Logger.log('注文者: ' + record['注文者情報|氏名']);
+  Logger.log('発送先: ' + record['発送先情報|氏名']);
+}
 ```
+
+動かす順番は次の通りです。
+
+1. `setupSampleSheet` を実行する。「データベース」シートに、1段目が結合された2段ヘッダーができる
+2. `sampleAppendOrder` を実行する。3行目の B列に「山田 太郎」、F列に「佐藤 花子」が入れば成功
+3. `sampleReadOrder` を実行する。実行ログに次のように出る
+
+```text
+注文者: 山田 太郎
+発送先: 佐藤 花子
+```
+
+2段目の `氏名` だけで探していたら、2人とも B列に書かれていたところです。コンポジットキーで探すので、発送先の `氏名` が注文者側の `氏名` に入ることを防げます。初回は、スプレッドシートへのアクセスの許可を求める画面が出ます。
 
 ## 追記位置は別問題として扱う
 
@@ -205,6 +256,13 @@ var shippingName = record['発送先情報|氏名'];
 - `normalizeHeader_()` で表記揺れを吸収しすぎると、別項目まで同一扱いする可能性がある
 - データ開始行は、ヘッダーが2行あるなら通常3行目以降にする
 - 結合セルを使う場合でも、GASが読む値は左上セルだけだと理解しておく
+
+## 使う場面・向かない場面
+
+- **向く**：人が見やすいように2段ヘッダーにしたシートを、GASから列の名前で読み書きしたいとき
+- **向く**：列の追加や並べ替えがあっても、コードの列番号を直したくないとき
+- **向かない**：GASからしか読み書きしないシート。見出しを1段にして `注文者_氏名` のような重ならない名前にする方が簡単です
+- **向かない**：件数が多く、検索や同時書き込みが多いデータ。スプレッドシートではなく、データベースのサービスを検討します
 
 ## 関連記事
 

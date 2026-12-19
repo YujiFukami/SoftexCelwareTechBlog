@@ -1,0 +1,27 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head><meta charset="utf-8"><title>添付欄のテストページ</title></head>
+<body>
+  <h1>問い合わせフォーム（テスト用）</h1>
+  <textarea placeholder="本文（ここにドロップしても何も変わらない）"></textarea>
+
+  <div id="attach-area" style="margin-top:16px;padding:12px;border:1px solid #ccc">
+    <p>添付ファイル（3件まで）</p>
+    <input type="file"><br>
+    <input type="file"><br>
+    <input type="file">
+  </div>
+  <p id="names">選択中：なし</p>
+
+  <script>
+    // サイト側の処理の代わり：change を受けて、選ばれたファイル名を表示する
+    document.getElementById('attach-area').addEventListener('change', () => {
+      const names = [...document.querySelectorAll('#attach-area input[type="file"]')]
+        .map((input) => input.files[0] && input.files[0].name)
+        .filter(Boolean);
+      document.getElementById('names').textContent = '選択中：' + (names.join('、') || 'なし');
+    });
+  </script>
+  <script src="content.js"></script>
+</body>
+</html>

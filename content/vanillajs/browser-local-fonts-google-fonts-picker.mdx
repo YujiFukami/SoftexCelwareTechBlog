@@ -5,15 +5,27 @@ slug: "browser-local-fonts-google-fonts-picker"
 tags: ["JavaScript", "フォント", "Canvas", "Google Fonts", "Local Font Access API"]
 description: "教科書体や行書体など、利用者のパソコンに入っているフォントをWebアプリのCanvasの文字に使う方法です。入っているかの判定、Local Font Access APIによる一覧の取得、名前での指定の3段構えと、Google Fontsを選んだときだけ読み込む方法を説明します。"
 date: "2026-12-03"
+updated: "2026-12-19"
 ---
 
-教科書体、行書体、ポップ体など、利用者のパソコンに入っているフォントを、Webアプリの`<canvas>`の文字に使いたいことがあります。ただし、ブラウザは「入っているフォントの一覧」を通常は教えてくれません。Google Fontsの種類も増やしたいと考えました。
+教科書体、行書体、ポップ体など、利用者のパソコンに入っているフォントを、Webアプリの`<canvas>`の文字に使いたいことがあります。ただし、ブラウザは「入っているフォントの一覧」を通常は教えてくれません。あわせて、Google Fontsから選べるフォントも増やしたい、という場面を想定します。
+
+この記事では、「候補を判定して出す」「許可をもらって全部出す」「名前で指定する」の3段構えでフォントを選べるようにし、Google Fontsは選ばれたときだけ読み込む方法を、そのまま動く例と一緒に紹介します。
+
+**この記事の前提**
+
+- 対象：Canvasに文字を描くWebアプリ（年賀状、名札、プリントの作成など）で、フォントを選べるようにしたい人
+- 必要な知識：HTMLとJavaScriptの基本、Canvas 2Dの`fillText()`
+- 動かす場所：ブラウザ。パソコンのフォントを全部取得する機能はChromeとEdgeだけで、HTTPSか`localhost`のページで動きます
+- 確認した時期：2026年12月、Windows 11のChromeで確認しました
 
 ## 3段構えで選べるようにする
 
 1. **候補の一覧と、入っているかの判定**：英語のフォント名と日本語の表示名を対で持ち、Canvasの`measureText`で文字の幅を比べて、入っているものだけを表示する
-2. **すべて表示**：`window.queryLocalFonts()`（ChromeとEdge）で、入っているフォントをすべて取得する。利用者の許可が必要で、HTTPSかlocalhostでのみ使える。結果は重複を除いて<Term>localStorage</Term>に保存し、次回も一覧に出す
+2. **すべて表示**：`window.queryLocalFonts()`（ChromeとEdge）で、入っているフォントをすべて取得する。利用者の許可が必要で、HTTPSか`localhost`でのみ使える。結果は重複を除いて<Term>localStorage</Term>に保存し、次回も一覧に出す
 3. **名前で指定**：入力欄にフォント名を入れて使う。判定で見つからなければ「代わりのフォントで表示されます」と伝える（指定自体は行う）
+
+1段目だけでも多くの人には足ります。2段目は「候補にないフォントも使いたい」人のため、3段目は2段目が使えないブラウザ（FirefoxやSafari）のための逃げ道です。
 
 ## 入っているかの判定
 
@@ -39,6 +51,8 @@ const SYSTEM_FONTS = [
 const available = SYSTEM_FONTS.filter(([name]) => fontAvailable(name));
 ~~~
 
+なぜ幅で分かるかというと、指定したフォントが無いとき、ブラウザは後ろに書いた`monospace`などの代わりのフォントで描くからです。代わりのフォントだけで測った幅と同じなら「入っていない」、違えば「入っている」と判断できます。たまたま幅が同じになる組み合わせを避けるため、3種類の代わりのフォントで試し、どれか1つでも幅が変われば「入っている」とみなします。
+
 ## すべてのフォントを取得する
 
 ~~~js
@@ -54,6 +68,10 @@ async function showAllFonts() {
 }
 ~~~
 
+これは抜粋です。`msg`（メッセージの表示）、`save`（localStorageへの保存）、`rebuildSelect`（選択欄の作り直し）は、下の「そのまま動く例」に入っています。
+
+`queryLocalFonts()`は、ボタンを押したときなど、利用者の操作の中で呼びます。ページを開いた直後に自動で呼ぶと、許可を求める前にエラーになります。戻り値は書体（太字・斜体など）ごとの一覧なので、`family`（フォントの名前）で重複を除いています。
+
 ## Google Fontsは選んだときだけ読み込む
 
 ~~~js
@@ -61,14 +79,163 @@ link.href = `https://fonts.googleapis.com/css2?family=${family.replace(/ /g, "+"
 await document.fonts.load(`700 40px "${family}"`, "漢字");
 ~~~
 
-`document.fonts.load`で読み込みを待ってから、Canvasに描きます。
+`document.fonts.load`で読み込みを待ってから、Canvasに描きます。Canvasは、フォントがまだ届いていないと代わりのフォントで描いてしまい、あとから描き直されません。そのため「読み込みが終わるのを待ってから描く」順番が大切です。
+
+## そのまま動く例
+
+次の内容を`font-picker.html`という名前で保存し、同じフォルダで`python -m http.server 8000`などを実行して、`http://localhost:8000/font-picker.html`をChromeで開きます。
+
+~~~html
+<!doctype html>
+<html lang="ja">
+<head><meta charset="utf-8"><title>フォント選択の試作</title></head>
+<body>
+  <select id="font"></select>
+  <button id="all">すべて表示</button>
+  <input id="name" placeholder="フォント名を入力">
+  <button id="use">この名前で使う</button>
+  <p id="msg"></p>
+  <canvas id="cv" width="640" height="160"></canvas>
+<script>
+// 1. 候補（英語名, 日本語の表示名）と、入っているかの判定
+const SYSTEM_FONTS = [
+  ["UD Digi Kyokasho N", "UD デジタル 教科書体 N"],
+  ["HGGyoshotai", "HG行書体"],
+  ["HGSoeiKakupoptai", "HG創英角ポップ体"],
+  ["BIZ UDGothic", "BIZ UDゴシック"],
+];
+// Google Fonts の候補（名前, 実在する太さ）
+const GOOGLE_FONTS = [
+  ["Zen Maru Gothic", "400;700"],
+  ["Yuji Syuku", "400"],
+];
+const SAVE_KEY = "localFontFamilies";
+
+function fontAvailable(name) {
+  const c = document.createElement("canvas").getContext("2d");
+  const txt = "mmmmmmmmmmlliあ漢字WwQ@";
+  return ["monospace", "serif", "sans-serif"].some((base) => {
+    c.font = `72px ${base}`;
+    const w0 = c.measureText(txt).width;
+    c.font = `72px "${name}", ${base}`;
+    return c.measureText(txt).width !== w0;
+  });
+}
+
+const sel = document.getElementById("font");
+const msg = (t) => { document.getElementById("msg").textContent = t; };
+
+function addOption(group, value, label) {
+  const o = document.createElement("option");
+  o.value = value;
+  o.textContent = label;
+  group.appendChild(o);
+}
+
+function rebuildSelect() {
+  sel.innerHTML = "";
+  const g1 = document.createElement("optgroup");
+  g1.label = "このパソコンのフォント";
+  SYSTEM_FONTS.filter(([n]) => fontAvailable(n)).forEach(([n, label]) => addOption(g1, "local:" + n, label));
+  const saved = JSON.parse(localStorage.getItem(SAVE_KEY) || "[]");
+  saved.forEach((n) => addOption(g1, "local:" + n, n));
+  const g2 = document.createElement("optgroup");
+  g2.label = "Google Fonts";
+  GOOGLE_FONTS.forEach(([n]) => addOption(g2, "google:" + n, n));
+  sel.append(g1, g2);
+}
+
+// 2. すべて表示（ボタンを押したときだけ呼ぶ。ChromeとEdgeのみ）
+async function showAllFonts() {
+  if (typeof window.queryLocalFonts !== "function") return msg("このブラウザでは使えません");
+  try {
+    const families = [...new Set((await window.queryLocalFonts()).map((f) => f.family))];
+    localStorage.setItem(SAVE_KEY, JSON.stringify(families));
+    rebuildSelect();
+    msg(`${families.length} 個のフォントを追加しました`);
+  } catch (e) {
+    msg("許可されなかった可能性があります");
+  }
+}
+
+// Google Fonts は選んだときだけ読み込む
+async function loadGoogleFont(family, weights) {
+  const id = "gf-" + family.replace(/ /g, "-");
+  if (!document.getElementById(id)) {
+    const link = document.createElement("link");
+    link.id = id;
+    link.rel = "stylesheet";
+    link.href = `https://fonts.googleapis.com/css2?family=${family.replace(/ /g, "+")}:wght@${weights}&display=swap`;
+    document.head.appendChild(link);
+    await new Promise((ok, ng) => { link.onload = ok; link.onerror = ng; });
+  }
+  await document.fonts.load(`400 40px "${family}"`, "漢字");
+}
+
+function draw(family) {
+  const ctx = document.getElementById("cv").getContext("2d");
+  ctx.clearRect(0, 0, 640, 160);
+  ctx.font = `48px "${family}", sans-serif`;
+  ctx.fillText("永字八法 あいう ABC", 20, 100);
+}
+
+async function onSelect() {
+  const [kind, family] = sel.value.split(/:(.+)/);
+  if (kind === "google") {
+    try {
+      await loadGoogleFont(family, GOOGLE_FONTS.find(([n]) => n === family)[1]);
+    } catch (e) {
+      return msg("Google Fonts を読み込めませんでした");
+    }
+  }
+  msg("");
+  draw(family);
+}
+
+// 3. 名前で指定（見つからなくても指定はする）
+function useByName() {
+  const name = document.getElementById("name").value.trim();
+  if (!name) return;
+  msg(fontAvailable(name) ? "" : `「${name}」が見つかりません。代わりのフォントで表示されます`);
+  draw(name);
+}
+
+sel.addEventListener("change", onSelect);
+document.getElementById("all").addEventListener("click", showAllFonts);
+document.getElementById("use").addEventListener("click", useByName);
+rebuildSelect();
+onSelect();
+</script>
+</body>
+</html>
+~~~
+
+うまく動けば、次のようになります。
+
+- 選択欄に、そのパソコンに入っている候補のフォントと、Google Fontsの2つが並ぶ
+- 選ぶと、下のCanvasに「永字八法 あいう ABC」がそのフォントで描かれる
+- 「すべて表示」を押すと許可を求められ、許可するとパソコンのフォントがすべて選択欄に加わる（次に開いたときも残る）
+- 入っていない名前を入力して「この名前で使う」を押すと、「見つかりません。代わりのフォントで表示されます」と出る
 
 ## つまずきどころ
 
-- **Windowsのフォントは英語名で指定する**：日本語名ではなく英語名で指定します。英語名は、PowerShellで`(New-Object System.Drawing.Text.InstalledFontCollection).Families | % Name`を実行すると一覧できます
+- **Windowsのフォントは英語名で指定すると確実**：CSSやCanvasのフォント名は英語名を基本にします。2026年12月にWindows 11のChromeで試したところ、「HG行書体」のような日本語名でも見つかりましたが、ブラウザやOSの設定によって扱いが変わる可能性があるため、候補の一覧は英語名で持ち、日本語名は表示用にしています。英語名と日本語名は、PowerShellで次を実行すると並べて一覧できます
+
+  ~~~powershell
+  Add-Type -AssemblyName System.Drawing
+  (New-Object System.Drawing.Text.InstalledFontCollection).Families | % { $_.GetName(1033) + " / " + $_.Name }
+  ~~~
+
+  `$_.Name`だけだと、日本語版のWindowsでは日本語名が出ます。`GetName(1033)`（1033は英語（米国）を表す番号）で英語名を取り出します。Windows PowerShell 5.1では、先に`Add-Type`で読み込まないと「型が見つかりません」というエラーになります
+- **書体の違いで名前が変わる**：同じ教科書体でも、「UD Digi Kyokasho N」は見つかり、「UD Digi Kyokasho N-R」は見つからない、のように、太さの付いた名前では一致しないことがあります。判定で見つからない名前は、上のPowerShellの一覧で正確な名前を確かめます
 - **市販のフォント**：入っていないパソコンでは使えません。名前で指定できるようにしておき、見つからないときは知らせます
-- **Google Fontsの太さ**：URLの`wght@`に、そのフォントにない太さを入れると、CSSの取得が400エラーになります。フォントごとに実在する太さを持たせ、事前にすべてのURLが200を返すかを確かめます
+- **Google Fontsの太さ**：URLの`wght@`に、そのフォントにない太さを入れると、CSSの取得が400エラーになることがあります（2026年12月の確認では、太さが400だけのフォントに700を指定すると400エラーでした）。フォントごとに実在する太さを持たせ、事前にすべてのURLが200を返すかを確かめます
 - **自動テスト**：ヘッドレスのブラウザでは`queryLocalFonts`の許可が出ないので、許可されなかったときの経路（メッセージの表示）だけを自動でテストします
+
+## 使う場面／使わない場面
+
+- **使う場面**：教材やプリント、名札など、利用者が自分のパソコンで作って、自分で印刷・保存するもの。手持ちのフォントを使えることがそのまま価値になります
+- **使わない場面**：作ったものを別の人のパソコンやスマホで表示するとき。相手のパソコンにそのフォントが無いと、別のフォントで表示されます。この場合は、Google Fontsのような配信できるフォントに絞るか、文字を画像やPDFにして渡します
 
 ## 関連記事
 

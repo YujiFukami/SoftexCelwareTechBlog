@@ -5,54 +5,182 @@ slug: "page-break-thick-border"
 tags: ["Excel VBA", "印刷", "改ページ", "罫線", "HPageBreaks"]
 description: "表が次のページに続くとき、改ページの位置に太線がないと枠が開いたように見えます。HPageBreaksから改ページの行を読み、前後の行の両方に太線を引く方法と、改ページ位置が古いまま返ってくる問題の対処を説明します。"
 date: "2026-11-25"
+updated: "2026-12-19"
 ---
 
 「すべての列を1ページに印刷」の設定にすると、縦方向の改ページは<Term>Excel</Term>が決めます。表の途中で切れると、前のページの最後と次のページの最初に太線がなく、枠が開いたように見えます。
 
-<Term>VBA</Term>で改ページの位置を読み、そこに太線を引く方法です。
+この記事では、<Term>VBA</Term>で改ページの位置を読み、その前後の行に太線を引く方法を紹介します。改ページの位置が古いまま返ってくる問題の避け方もまとめます。
+
+**この記事の前提**
+
+- 対象：VBAで帳票や一覧表を作り直して印刷している人で、表が複数ページにまたがるもの
+- 必要なもの：Windows版のExcel（Microsoft 365で確認）
+- 動かす場所：標準モジュールに貼り、印刷する表のあるシートを選んだ状態で実行します
+- 確認した時期：2026年12月
+
+## 太線がないと、どう見えるか
+
+表の外枠だけを太線にしていると、ページの切れ目は細線のままです。さらに、罫線はセルごとに持つため、前のページの最後の行（R-1行）の「下」だけを太線にしても、次のページの最初の行（R行）の「上」は細線のまま印刷されます。
+
+<figure>
+  <img src="/articles/vba/page-break-thick-border/border-compare.png" alt="改ページの前後を3通りで比べた画像。太線なしでは1ページ目の下が細線、R-1行の下だけ太線では2ページ目の最初が細線、両方に引くとどちらのページも太線になる" />
+  <figcaption>同じ表をPDFに出力し、改ページの前後を切り出したものです。両方の行に太線を引いた③だけ、どちらのページでも枠が閉じて見えます。</figcaption>
+</figure>
+
+なお、この環境では、R-1行の下だけを太線にしたあとVBAで`Range("A41").Borders(xlEdgeTop).Weight`を読むと太線（`xlMedium`）が返りました。それでも印刷では②のように細線でした。VBAで読んだ値ではなく、印刷プレビューかPDFで確かめます。
 
 ## 手順
 
 1. 表を作り直す処理（罫線を毎回すべて引き直す）の最後で、`HPageBreaks`から改ページの行を読む
-2. 改ページの行Rが表の明細の範囲内なら、その表の列だけ、「R-1行の下」と「R行の上」の**両方**を太線にする
+2. 改ページの行Rが表の範囲内なら、その表の列だけ、「R-1行の下」と「R行の上」の**両方**を太線にする
 3. 太線を消す専用の処理は作らない。作り直すときに罫線をすべて引き直すので、前の太線はそこで消える
 
-罫線はセルごとに持つので、「R-1行の下」だけを太線にしても、次のページの最初の行の上には印刷されません。両方に引く必要があります。
+`HPageBreaks(i).Location`は、改ページの**すぐ下の行**（次のページの最初の行）のセルを返します。そのため、行Rの上と、1つ上の行R-1の下が、ページの切れ目になります。
 
 2ページ目以降の見出しは、`PageSetup.PrintTitleRows`で繰り返します。ただし、表が左右に並ぶシートで表の見出しまで繰り返すと、続きのページに別の表の見出しが出て紛らわしくなります。その場合は表題の行だけにします。
 
-## 改ページの行を読むコード
+## コード（そのまま試せる形）
+
+標準モジュールに貼り、空のシートを選んでから`Sample_PageBreakBorder`を実行します。架空の表（A1:D121）を作り、罫線を引き直し、改ページの位置に太線を引きます。
 
 ~~~vb
-Sheet_印刷.Activate
-Lng_表示 = ActiveWindow.View
-ActiveWindow.View = xlPageBreakPreview
+Option Explicit
 
-On Error Resume Next
-Lng_ページ = Sheet_印刷.PageSetup.Pages.Count  'ページ割りを計算し直させる
-For I = 1 To Sheet_印刷.HPageBreaks.Count
-    Row_改 = 0
-    Row_改 = Sheet_印刷.HPageBreaks(I).Location.Row
-    If Row_改 > 0 Then List.Add Row_改
-Next
-On Error GoTo 0
+' 改ページ（横方向の区切り）の行番号を Collection で返す
+Public Function GetHPageBreakRows(ByVal ws As Worksheet) As Collection
+    Dim col As New Collection
+    Dim wsBack As Worksheet
+    Dim lngView As Long
+    Dim lngPages As Long
+    Dim i As Long
+    Dim rowBreak As Long
 
-ActiveWindow.View = Lng_表示
-Sheet_元.Activate
+    Set wsBack = ActiveSheet
+    ws.Activate
+    lngView = ActiveWindow.View
+    ActiveWindow.View = xlPageBreakPreview      ' 標準の表示のままだと古い値のことがある
+
+    On Error Resume Next
+    lngPages = ws.PageSetup.Pages.Count         ' ページ割りを計算し直させる
+    For i = 1 To ws.HPageBreaks.Count
+        rowBreak = 0
+        rowBreak = ws.HPageBreaks(i).Location.Row
+        If rowBreak > 0 Then col.Add rowBreak
+    Next
+    On Error GoTo 0
+
+    ActiveWindow.View = lngView
+    wsBack.Activate
+    Set GetHPageBreakRows = col
+End Function
+
+' 表 tbl の中に改ページがあれば、その前後の行に太線を引く
+Public Sub DrawPageBreakBorders(ByVal tbl As Range)
+    Dim ws As Worksheet
+    Dim v As Variant
+    Dim rowBreak As Long
+    Dim firstRow As Long, lastRow As Long
+    Dim firstCol As Long, lastCol As Long
+
+    Set ws = tbl.Worksheet
+    firstRow = tbl.Row
+    lastRow = tbl.Row + tbl.Rows.Count - 1
+    firstCol = tbl.Column
+    lastCol = tbl.Column + tbl.Columns.Count - 1
+
+    For Each v In GetHPageBreakRows(ws)
+        rowBreak = v
+        If rowBreak > firstRow And rowBreak <= lastRow Then
+            ' 前のページの最後の行の「下」
+            With ws.Range(ws.Cells(rowBreak - 1, firstCol), ws.Cells(rowBreak - 1, lastCol)).Borders(xlEdgeBottom)
+                .LineStyle = xlContinuous
+                .Weight = xlMedium
+            End With
+            ' 次のページの最初の行の「上」
+            With ws.Range(ws.Cells(rowBreak, firstCol), ws.Cells(rowBreak, lastCol)).Borders(xlEdgeTop)
+                .LineStyle = xlContinuous
+                .Weight = xlMedium
+            End With
+        End If
+    Next
+End Sub
+
+' 試し用：架空の表を作り、細線を引き直してから、改ページ位置に太線を引く
+Public Sub Sample_PageBreakBorder()
+    Dim ws As Worksheet
+    Dim tbl As Range
+    Dim r As Long
+    Dim v As Variant
+
+    Set ws = ActiveSheet
+    ws.Cells.Clear
+    ws.ResetAllPageBreaks
+
+    ws.Range("A1:D1").Value = Array("No", "品名", "数量", "金額")
+    For r = 2 To 121
+        ws.Cells(r, 1).Value = r - 1
+        ws.Cells(r, 2).Value = "サンプル品 " & Format(r - 1, "000")
+        ws.Cells(r, 3).Value = (r Mod 7) + 1
+        ws.Cells(r, 4).Value = ((r Mod 7) + 1) * 1200
+    Next
+
+    ws.Columns("A:D").AutoFit
+    Set tbl = ws.Range("A1:D121")
+
+    ' 1. 罫線をすべて引き直す（前回の太線はここで消える）
+    tbl.Borders.LineStyle = xlNone
+    With tbl.Borders
+        .LineStyle = xlContinuous
+        .Weight = xlThin
+    End With
+    tbl.BorderAround xlContinuous, xlMedium
+
+    ' 2. すべての列を1ページに、見出し行を各ページで繰り返す
+    With ws.PageSetup
+        .PrintTitleRows = "$1:$1"
+        .Zoom = False
+        .FitToPagesWide = 1
+        .FitToPagesTall = False
+    End With
+
+    ' 3. 改ページの位置に太線を引く
+    DrawPageBreakBorders tbl
+
+    For Each v In GetHPageBreakRows(ws)
+        Debug.Print "改ページの行: " & v
+    Next
+End Sub
 ~~~
+
+成功すると、イミディエイトウィンドウ（Ctrl+G）に次のように出ます。行番号は、プリンターや余白で変わります。
+
+~~~text
+改ページの行: 41
+改ページの行: 80
+改ページの行: 119
+~~~
+
+印刷プレビュー（Ctrl+P）で、1ページ目の最後の行の下と、2ページ目の最初の明細行の上が、どちらも太線になっていれば成功です。自分の表で使うときは、`DrawPageBreakBorders`に表の範囲を渡すだけです（罫線を引き直した**あと**に呼びます）。
 
 ## 改ページの行を読むときの注意点
 
-- **標準の表示のままだと読めないことがある**：`HPageBreaks`が古い値や空のことがあります。シートを一時的に表示し、改ページプレビューにしてから読みます
+- **標準の表示のままだと読めないことがある**：`HPageBreaks`が古い値や空のことがあります。シートを一時的に表示し、改ページプレビューにしてから読みます。そのため`GetHPageBreakRows`は、シートを切り替えて最後に元へ戻しています
 - **余白を変えた直後は古い位置が返ることがある**：読む前に`PageSetup.Pages.Count`を参照すると、ページ割りが計算し直されます
 - **最後の改ページでエラーになることがある**：`Location`の取得がまれに失敗するので、1つずつ`On Error Resume Next`で囲みます
-- **手動の改ページは動かない**：シートに手動の改ページ（`Type = xlPageBreakManual`）が残っていると、その位置は余白や倍率を変えても動きません
+- **手動の改ページは動かない**：シートに手動の改ページ（`Type = xlPageBreakManual`）が残っていると、その位置は余白や倍率を変えても動きません。試し用のコードでは`ResetAllPageBreaks`で消しています
 
 ## 運用のポイント
 
 改ページの位置は、プリンターや、WindowsかMacかによって変わります。太線は「作った時点」の位置に引かれるので、印刷するPCが変わったら作り直します。
 
-最後のページに載る量は、左右の余白を変えるボタン（押すと表を作り直す）で、利用者が調整できるようにしました。
+最後のページに載る量を利用者が調整できるように、左右の余白を変えて表を作り直すボタンを付けておくと便利です。
+
+## 使う場面・向かない場面
+
+- **向く**：罫線を毎回引き直す帳票や一覧表で、印刷する人が決まっているもの
+- **向かない**：作ったあとに行を足したり、別のPCで印刷したりすることが多いブック。太線の位置が古くなるので、印刷の直前に作り直す運用が必要です
+- **代わりの手**：表の途中で切れること自体を避けたいなら、手動の改ページを入れて区切りの良い行でページを分けます
 
 ## 関連記事
 
