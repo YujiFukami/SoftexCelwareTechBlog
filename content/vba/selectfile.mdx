@@ -5,6 +5,7 @@ slug: "selectfile"
 tags: ["Excel VBA", "汎用プロシージャ", "FileDialog", "ファイル選択", "ParamArray"]
 description: "Excel VBAでファイル選択ダイアログを表示し、選んだファイルのフルパスを受け取る方法です。Application.FileDialogを使い、拡張子での絞り込みやキャンセル時の扱いをまとめた、コピーして使える汎用プロシージャを解説します。"
 date: "2026-05-20"
+updated: "2026-12-19"
 ---
 
 ## 概要
@@ -20,7 +21,7 @@ date: "2026-05-20"
 - `Application.FileDialog`の設定を毎回書かず、1行の呼び出しにまとめたい
 - 複数の拡張子を対象にしたファイル選択処理を共通化したい
 
-## 処理イメージ図
+## 処理の流れ
 
 `SelectFile`の処理は、次の流れです。
 
@@ -31,7 +32,7 @@ date: "2026-05-20"
 
 ## 使用例
 
-下の例では、ユーザーのドキュメントフォルダを最初に開き、Excelブックだけを選択対象にします。
+下の例では、ユーザーのドキュメントフォルダを最初に開き、Excelブックだけを選択対象にします。選んだブックを開くマクロとして、そのまま実行できます。
 
 <CopyCode language="vba" filename="使用例" src="/code-samples/vba/selectfile-usage.bas" />
 
@@ -43,7 +44,7 @@ date: "2026-05-20"
 
 ## 初心者向けコード解説
 
-`FolderPath As String`は、ダイアログで最初に開くフォルダです。`Caption As String`は、ダイアログ上部に表示するタイトルです。
+`ByRef FolderPath As String`は、ダイアログで最初に開くフォルダです。`ByRef Caption As String`は、ダイアログ上部に表示するタイトルです。
 
 `ParamArray Extensions() As Variant`は、拡張子を可変個数で受け取るための<Term>ParamArray</Term>です。`"xlsx", "xlsm"`のように複数指定できます。
 
@@ -63,7 +64,6 @@ date: "2026-05-20"
 - 複数ファイル選択には対応していません。戻るのは最初に選ばれた1ファイルのフルパスです。
 - `FolderPath`が存在しない場合、環境によっては意図したフォルダが開かないことがあります。
 - 空文字を拡張子として渡すと、フィルターを設定せず、すべてのファイルを対象にします。
-- 元コード内の古い公式ブログURLは、実装の出典メモとして残しています。記事本文はこのTech Blog内で使い方が分かるように整理しています。
 
 ## まとめ
 

@@ -5,6 +5,7 @@ slug: "formula-flow-precedents-dependents-overlay"
 tags: ["VSTO", "C#", "WinForms", "Excel", "GDI+", "UpdateLayeredWindow"]
 description: "Excel標準の参照元のトレースは矢印がブックに残り、値も番号も出ません。数式を自分で読んで参照のつながりを作り、透明度つきの重ね窓に番号・矢印・動く点線を描く方法と、作るときにはまった所をまとめます。"
 date: "2026-12-08"
+updated: "2026-12-19"
 ---
 
 Excelの［参照元のトレース］は便利ですが、矢印がシートに残り、どのセルがどの値で計算に効いているのかまでは分かりません。そこで、<Term>VSTO</Term>アドインで、選んだセルの参照元と参照先を、番号・矢印・動く点線でExcelの上に重ねて見せる機能を作りました。
@@ -12,6 +13,8 @@ Excelの［参照元のトレース］は便利ですが、矢印がシートに
 この記事では、参照のつながりの作り方、透明度つきの重ね窓、動く点線の描き方と、作るときにはまった所を説明します。公開ツール「[階層化フォーム](/tools/kaiso)」の「[数式の流れ](/tools/kaiso/features/formula-flow)」として使えるようにした機能です。
 
 ## 標準のトレースとの違い
+
+下の表の「一覧」は、アドインが別に開く小さな窓に出す、参照元・参照先のセルを番号つきで並べた表です。「作り方」は、選んだセルの値がどの値からどう計算されたかを、番号と値を入れた式の形で示す文です。
 
 | | 標準のトレース | 今回の重ね表示 |
 |---|---|---|
@@ -35,6 +38,7 @@ Excelの［参照元のトレース］は便利ですが、矢印がシートに
 | 参照先 | `Range.DirectDependents` | 全セルを自分で読むと重い（同じシートだけ） |
 | 名前 | シートの `Names`、次にブックの `Names` から `RefersToRange` | 定数や数式の名前は範囲でないので線にしない |
 
+- `Formula2` は動的配列に対応した版のExcel（Microsoft 365、Excel 2021以降）で使えるプロパティです。それより前の版では `Formula` を読みます。
 - `DirectPrecedents` と `DirectDependents` は、見つからないときに例外を投げます。try/catchで包みます。
 - 参照先は、並んだセルが1つの範囲（`E2:G2`）で返ります。20セルまではセル1つずつに分けると、先の先で範囲が重なって分かりにくくなるのを防げます。
 
@@ -50,6 +54,8 @@ Excelの［参照元のトレース］は便利ですが、矢印がシートに
 ## 透明度つきの重ね窓
 
 最初は、マゼンタを透明にする `TransparencyKey` の重ね窓を使いました。しかし、この方式でアンチエイリアス（ぼかし）を使うと、線のふちがピンクににじみます。矢印の曲線をきれいに描くため、1ピクセルずつ透明度を持てる `UpdateLayeredWindow` の窓に変えました。
+
+次のコードは抜粋です。`GetDC`・`UpdateLayeredWindow` などの Win32 関数の P/Invoke 宣言（`DllImport`）と、`SIZE`・`POINT`・`BLENDFUNCTION` の構造体の定義は省いています。
 
 ~~~csharp
 // CreateParams: WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE
@@ -110,7 +116,7 @@ if (gx >= gy) { /* 左右の辺どうしをつなぐ */ } else { /* 上下の辺
 
 ### DirectPrecedentsが選択の変更イベントを出す
 
-範囲に `DirectPrecedents` を聞くと、選択は変わらないのに `SheetSelectionChange` が来ます。選んだセルについていく作りだと、作り直すたびにまたイベントが来て、作り直しが止まらなくなりました。作っている間はフラグを立て、その間に来た `SheetSelectionChange` と `SheetChange` は無視します。
+作った環境（2026年12月に確認）では、範囲に `DirectPrecedents` を聞くと、選択は変わらないのに `SheetSelectionChange` が来ました（公式の資料には書かれていない動きです）。選んだセルについていく作りだと、作り直すたびにまたイベントが来て、作り直しが止まらなくなりました。作っている間はフラグを立て、その間に来た `SheetSelectionChange` と `SheetChange` は無視します。
 
 試験用に「作り直した回数」を外から見られるようにしておくと、こうした繰り返しにすぐ気づけます。
 
@@ -134,7 +140,7 @@ End Function
 
 ### そのほか
 
-- WinFormsの `CheckBox` は<Term>UI Automation</Term>のToggleに対応していません。子窓を `EnumChildWindows` で探して `BM_CLICK` を送ります。
+- この環境では、WinFormsの `CheckBox` を<Term>UI Automation</Term>のToggleで切り替えられませんでした。子窓を `EnumChildWindows` で探して `BM_CLICK` を送ります。
 - 1000行の数式から参照されるセルでも、参照先は範囲1つにまとまって返るので、数十msで済みました。
 
 ## ほかへの使い方

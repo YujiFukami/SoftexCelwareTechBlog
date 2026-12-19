@@ -5,12 +5,13 @@ slug: "getfilelistinzip"
 tags: ["Excel VBA", "汎用プロシージャ", "ZIP", "PowerShell", "ファイル一覧"]
 description: "VBAからPowerShellと.NETのZipArchiveを呼び出し、ZIPファイル内やZIP内ZIPのファイル一覧を二次元配列で取得する汎用プロシージャを解説します。"
 date: "2026-05-21"
+updated: "2026-12-19"
 image: "/articles/vba/getfilelistinzip/cover.png"
 ---
 
 ## 概要
 
-`GetFileListInZip`は、指定したフォルダ内のファイル一覧を取得し、その中に<Term>ZIPファイル</Term>があればZIP内部のファイル一覧まで展開せずに取得する<Term>Excel VBA</Term>向けの汎用プロシージャです。
+`GetFileListInZip`は、指定したフォルダ内（サブフォルダの中も含む）のファイル一覧を取得し、その中に<Term>ZIPファイル</Term>があればZIP内部のファイル一覧まで展開せずに取得する<Term>Excel VBA</Term>向けの汎用プロシージャです。
 
 VBAだけでZIPの中身を安定して読むのは少し面倒です。そこでこの実装では、VBAから一時的に<Term>PowerShell</Term>を呼び出し、<Term>.NET</Term>の`System.IO.Compression.ZipArchive`でZIPの内容を読み取ります。
 
@@ -62,11 +63,11 @@ VBA側で標準出力を直接受け取るのではなく、一時ファイル�
 
 ## 使用例
 
-下の例では、`C:\Test`配下のファイル一覧を取得し、ZIPの中身も含めてイミディエイトウィンドウへ出力します。
+下の例では、`C:\Test`配下（サブフォルダを含む）のファイル一覧を取得し、ZIPの中身も含めてイミディエイトウィンドウへ出力します。
 
 <CopyCode language="vba" filename="使用例" src="/articles/vba/getfilelistinzip/usage.bas" />
 
-戻り値が`Empty`の場合は、対象になるファイルが見つからなかった状態として扱えます。
+戻り値が`Empty`の場合は、対象になるファイルが見つからなかった状態として扱えます。フォルダパスが空文字のときや、フォルダが存在しないときは`Empty`ではなくエラーになります（注意点を参照）。
 
 ## サンプルブック
 
@@ -115,7 +116,9 @@ PowerShellから出した結果は`result.txt`へUTF-8で保存し、VBA側で�
 - ZIP内のファイルを実際に展開する処理ではありません。
 - ファイル数が非常に多いZIPでは、処理時間やメモリ使用量が増えます。
 - PowerShell実行が禁止されているPCでは利用できない場合があります。
-- 公開用コードでは、元素材の戻り値代入と思われる1行を`GetFileListInZip = Empty`へ補正しています。
+- サブフォルダの中も再帰的に調べます（PowerShellの`Get-ChildItem -Recurse`）。直下のファイルだけを対象にしたい場合は、この部分の変更が必要です。
+- フォルダパスが空文字のとき、指定したフォルダが存在しないとき、PowerShellの処理が失敗したときは、`Err.Raise`でエラーを発生させます。呼び出し側でエラー処理（`On Error`）を入れておくと、利用者に分かりやすいメッセージを出せます。
+- フォルダは存在するがファイルが1つもない場合は、エラーではなく`Empty`を返します。
 
 ## 軽いまとめ
 

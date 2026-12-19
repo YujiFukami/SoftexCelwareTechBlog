@@ -5,6 +5,7 @@ slug: "bat-ps1-encoding-line-ending"
 tags: ["PowerShell", "bat", "Windows", "文字コード", "改行コード"]
 description: "Windows PowerShell 5.1でps1の日本語が文字化けして構文エラーになる原因と、batファイルがLFの改行で誤動作する問題の対策です。ps1はUTF-8 BOM付き、batはASCIIとCRLFで保存するルールと、確認の方法をまとめます。"
 date: "2026-05-20"
+updated: "2026-12-19"
 ---
 
 ## はじめに
@@ -45,7 +46,7 @@ AIツールがBOMなしUTF-8で`.ps1`を保存すると、日本語の`「」`�
 ...は使用できません。
 ```
 
-対策は、`.ps1`の先頭にUTF-8 BOMを付けることです。
+対策は、`.ps1`の先頭にUTF-8 BOMを付けることです。次のコマンドは、Git BashやWSLなどのBash環境で実行します。
 
 ```bash
 printf '\xef\xbb\xbf' > tmp.ps1
@@ -73,7 +74,7 @@ cd /d "%~dp0"
 if errorlevel 1 pause
 ```
 
-生成後は、CRLFになっているか確認します。
+生成後は、CRLFになっているか確認します。ここでもGit BashやWSLで実行します。
 
 ```bash
 xxd run.bat | head -3
@@ -90,12 +91,14 @@ cd /d "%~dp0"
 if errorlevel 1 pause
 EOF
 
-sed -i 's/$/\r/' run.bat
+sed -i 's/\r*$/\r/' run.bat
 ```
+
+`sed -i 's/$/\r/'`と書く例もありますが、既にCRLFのファイルに実行すると行末のCRが2つになります。上のように、行末にあるCRをいったん外してから1つ付ける書き方にしておくと、LFでもCRLFでも同じ結果になります。
 
 ## powershell.exeはフルパスで呼ぶ
 
-ユーザー環境によっては、`powershell.exe`がPATHから見つからないことがあります。PowerShell 7を入れたあとにPATHが整理されている環境などでは、batからの起動で失敗することがあります。
+通常のWindowsでは`powershell.exe`はPATHに入っていますが、PATHが書き換えられたり制限されたりしている環境では、batからの起動で見つからないことがあります。どの環境でも確実に起動できるように、フルパスで呼びます。
 
 そのため、batランチャーでは次のように`%SystemRoot%`を使ってフルパス指定します。
 
@@ -103,7 +106,7 @@ sed -i 's/$/\r/' run.bat
 "%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -STA -ExecutionPolicy Bypass -NoProfile -File "MyScript.ps1"
 ```
 
-`-STA`は、Windows Formsやクリップボード操作など、STAが必要な処理を含むスクリプトで必要になることがあります。GUI系やクリップボード系のPowerShellツールでは付けておくと安全です。
+`-STA`は、スクリプトをSTA（シングルスレッドアパートメント）で動かす指定です。Windows Formsやクリップボード操作はSTAで動かす必要があります。Windows PowerShell 3.0以降（5.1を含む）は既定でSTAなので、5.1では付けなくても動きます。付けておくと、STAが必要なことが起動行から分かり、意図をはっきりさせられます。
 
 ## PowerShellから実行するときはドットスラッシュを付ける
 
@@ -159,7 +162,7 @@ Add-Type -AssemblyName System.Drawing
 - `.bat`はASCIIのみで書いているか
 - `.bat`の改行コードはCRLFになっているか
 - `powershell.exe`は`%SystemRoot%`からフルパス指定しているか
-- GUIやクリップボード操作がある場合、`-STA`を付けているか
+- GUIやクリップボード操作がある場合、STAで動くか（5.1は既定でSTA。`-STA`で明示してもよい）
 - エラー時に`pause`またはログで原因を確認できるか
 - 手順書にはPowerShellから実行する場合の`.\run.bat`を書いているか
 

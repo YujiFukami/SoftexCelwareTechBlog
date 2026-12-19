@@ -5,6 +5,7 @@ slug: "image-function-photo-pdf-report"
 tags: ["GAS", "Googleスプレッドシート", "PDF出力", "Drive", "IMAGE関数"]
 description: "GAS Webアプリでスマホ写真を受け取り、Drive保存とスプレッドシートのIMAGE関数を使って写真付き帳票PDFを安定して作る方法を解説します。"
 date: "2026-05-19"
+updated: "2026-12-19"
 ---
 
 ## はじめに
@@ -36,8 +37,10 @@ Exception: blob のサイズが大きすぎます。blob のサイズ上限は 2
 そこで、画像ファイルはDriveへ保存し、シート上では次のような数式で表示します。
 
 ```javascript
-=IMAGE("画像URL", 4, 高さ, 幅)
+=IMAGE("画像URL", 1)
 ```
+
+2つ目の引数はモードです。モード1は、縦横比を保ったままセルに収まるように縮小します。モード4は高さと幅を自分で指定するモードで、指定した大きさのとおりに描くため、写真と枠の縦横比が違うと写真が伸び縮みします。写真の縦横比を崩したくない帳票では、モード1を使うか、写真の元の大きさから比率を保った高さと幅を計算してモード4に渡します。
 
 この方式なら、帳票シートには画像の実体ではなく画像URLを参照する数式を入れるため、写真付きPDF出力の処理を組み立てやすくなります。
 
@@ -70,7 +73,7 @@ function saveImageFile_(parentFolder, blob, fileName) {
 
   return {
     fileId: file.getId(),
-    url: 'https://drive.google.com/uc?export=view&id=' + encodeURIComponent(file.getId()),
+    url: 'https://drive.google.com/thumbnail?id=' + encodeURIComponent(file.getId()) + '&sz=w1600',
   };
 }
 
@@ -81,19 +84,20 @@ function getOrCreateFolder_(parentFolder, folderName) {
 }
 ```
 
-機密写真を扱う場合は、`ANYONE_WITH_LINK`にしてよいかを必ず運用側で確認してください。リンクを知っている人が閲覧できる設定になるため、公開範囲の判断が必要です。
+機密写真を扱う場合は、`ANYONE_WITH_LINK`にしてよいかを必ず運用側で確認してください。リンクを知っている人が閲覧できる設定になるため、公開範囲の判断が必要です。Google Workspace で組織外へのリンク共有が管理者に禁止されている場合は、`setSharing`が失敗して例外になることがあります。
+
+画像URLには`uc?export=view&id=...`の形もありますが、2024年ごろのGoogle側の変更以降、この形では画像が表示されないという報告が多くあります。そのため、この記事では[thumbnail URL](/articles/gas/drive-image-thumbnail-url)にそろえています（2026年12月時点。thumbnail URLもGoogleが公式に説明している仕様ではないため、表示されなくなった場合は見直してください）。`sz=w1600`は画像の幅の上限で、PDFでの見え方に応じて調整します。
 
 ### セルへIMAGE関数を入れる
 
-次に、帳票テンプレートの写真枠へ`IMAGE`関数を入れます。結合セルがある場合でも、実際の表示範囲を取得して、高さと幅を計算します。
+次に、帳票テンプレートの写真枠へ`IMAGE`関数を入れます。結合セルがある場合は、結合範囲を取得して、その左上セルに数式を入れます。
 
 ```javascript
 function setImageFormulaIntoCell_(sheet, imageUrl, cellA1) {
   const cell = sheet.getRange(cellA1);
   const displayRange = getCellDisplayRange_(cell);
-  const width = getRangeWidth_(sheet, displayRange);
-  const height = getRangeHeight_(sheet, displayRange);
-  const formula = '=IMAGE("' + imageUrl + '", 4, ' + height + ', ' + width + ')';
+  // モード1: 縦横比を保ったまま、セル（結合セルなら結合範囲）に収まるように縮小する
+  const formula = '=IMAGE("' + imageUrl + '", 1)';
 
   displayRange.clearContent();
   displayRange.getCell(1, 1).setFormula(formula);
@@ -104,6 +108,20 @@ function setImageFormulaIntoCell_(sheet, imageUrl, cellA1) {
 function getCellDisplayRange_(cell) {
   const mergedRanges = cell.getMergedRanges();
   return mergedRanges.length > 0 ? mergedRanges[0] : cell;
+}
+```
+
+写真の元の大きさ（ピクセル数）が分かっている場合は、枠の大きさと比べて、縦横比を保った高さと幅を計算し、モード4で指定することもできます。枠の大きさは、列の幅と行の高さを足して求めます。
+
+```javascript
+// 写真の元の幅・高さ（px）から、枠に収まり縦横比を保つ大きさを計算する
+function buildFittedImageFormula_(sheet, imageUrl, displayRange, imageWidth, imageHeight) {
+  const boxWidth = getRangeWidth_(sheet, displayRange);
+  const boxHeight = getRangeHeight_(sheet, displayRange);
+  const scale = Math.min(boxWidth / imageWidth, boxHeight / imageHeight);
+  const width = Math.floor(imageWidth * scale);
+  const height = Math.floor(imageHeight * scale);
+  return '=IMAGE("' + imageUrl + '", 4, ' + height + ', ' + width + ')';
 }
 
 function getRangeWidth_(sheet, range) {
@@ -140,7 +158,7 @@ function waitForImageFormulaRender_() {
 
 ## 使用範囲だけPDF出力する
 
-スプレッドシートのPDFエクスポートURLを作り、<Term>UrlFetchApp</Term>で取得します。認証ヘッダーには`ScriptApp.getOAuthToken()`を付けます。
+スプレッドシートのPDFエクスポートURLを作り、<Term>UrlFetchApp</Term>で取得します。このURLと各パラメータは、Googleが公式に説明していない仕様です（2026年12月時点で広く使われている形）。将来変わる可能性があるため、出力結果は定期的に確認します。認証ヘッダーには`ScriptApp.getOAuthToken()`を付けます。
 
 ```javascript
 function exportRangeToPdf_(ss, sheet, folder, fileName, rangeA1) {
@@ -200,7 +218,9 @@ const SLOTS = [
 ## 注意点・ハマりポイント
 
 - `IMAGE`関数で表示する画像は、PDF出力処理からアクセスできる必要があります。
-- Drive画像を`ANYONE_WITH_LINK`にすると、リンクを知っている人は閲覧できます。機密写真では運用確認が必要です。
+- Drive画像を`ANYONE_WITH_LINK`にすると、リンクを知っている人は閲覧できます。機密写真では運用確認が必要です。組織のポリシーでリンク共有が禁止されていると、`setSharing`が例外になることがあります。
+- `IMAGE`関数のモード4は縦横比を保ちません。写真をゆがめたくない場合はモード1を使うか、比率を保った大きさを計算して渡します。
+- PDFエクスポートURLは公式に説明されていない仕様のため、将来変わる可能性があります。
 - `insertImage(blob)`は便利ですが、スマホ写真ではサイズ制限に当たりやすいです。
 - PDF出力前に`SpreadsheetApp.flush()`と待機を入れないと、PDF上で画像が抜けることがあります。
 - PDF出力範囲を広げすぎると、空白ページや大きな余白が出ます。

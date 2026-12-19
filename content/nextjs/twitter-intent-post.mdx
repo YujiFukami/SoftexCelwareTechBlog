@@ -5,6 +5,7 @@ slug: "twitter-intent-post"
 tags: ["Next.js", "X", "Twitter", "SNSシェア", "React"]
 description: "OAuth不要でXへのポストボタンを実装。Intent URLを使えばAPI設定なしでシェア機能が作れます。"
 date: "2026-04-15"
+updated: "2026-12-19"
 ---
 
 ## はじめに
@@ -39,11 +40,13 @@ const postToX = (message: string) => {
 
 `encodeURIComponent`で本文をURLエンコードし、Intent URLのパラメータとして渡しているだけです。これだけで、ユーザーのX画面にテキスト入力済みのポスト画面が開きます。
 
+Next.jsのApp Routerでは、`onClick`や`window`を使うコンポーネントはブラウザ側で動かす必要があります。ファイルの先頭に`'use client'`を書いたクライアントコンポーネントに置いてください。
+
 ### ボタンの使用例
 
 ```tsx
 <button onClick={() => postToX(
-  '今日の作業を記録しました！\n#らくログタスク\nhttps://rakulog.vercel.app'
+  '今日の作業を記録しました！\n#サンプル日報\nhttps://app.example.com'
 )}>
   Xでポスト
 </button>
@@ -77,20 +80,26 @@ Xのロゴアイコン（SVG）を直接埋め込んでいるので、外部リ�
 |-----------|------|--------|
 | `text` | ポスト本文 | `encodeURIComponent('Hello!')` |
 | `url` | 共有URL（本文とは別に指定） | `encodeURIComponent('https://...')` |
-| `hashtags` | ハッシュタグ（カンマ区切り、#は不要） | `hashtags=らくログ,作業日誌` |
-| `via` | ツイート元のアカウント名 | `via=myapp` |
+| `hashtags` | ハッシュタグ（カンマ区切り、#は不要） | `hashtags: 'サンプル日報,作業日誌'` |
+| `via` | 本文の末尾に「via @アカウント名」を付ける（@は不要） | `via: 'example_app'` |
 
-複数のパラメータを組み合わせる場合は、`&`でつなぎます。
+複数のパラメータを組み合わせる場合は、`URLSearchParams`で組み立てると、日本語のハッシュタグや改行もまとめてエンコードされます。
 
 ```typescript
-const url = `https://twitter.com/intent/tweet?text=${text}&hashtags=らくログ,作業日誌&via=myapp`
+const params = new URLSearchParams({
+  text: '今日の作業を記録しました！',
+  url: 'https://app.example.com',
+  hashtags: 'サンプル日報,作業日誌',
+  via: 'example_app',
+})
+const url = `https://twitter.com/intent/tweet?${params.toString()}`
 ```
 
 ## 注意点・ハマりポイント
 
-- **エンコードは必須です**。日本語、改行（`\n`）、URLなどは必ず`encodeURIComponent`で変換してください。変換しないと文字化けや意図しないパラメータの区切りが発生します
+- **エンコードは必須です**。日本語、改行（`\n`）、URLなどは必ず`encodeURIComponent`か`URLSearchParams`で変換してください。変換しないと文字化けや意図しないパラメータの区切りが発生します
 - **`window.open`はユーザー操作（クリック）のイベント内で呼ぶこと**。`useEffect`内など、ユーザー操作なしで呼び出すとポップアップブロッカーにブロックされます
-- ドメインは`twitter.com/intent/tweet`でも`x.com/intent/tweet`でも、どちらでも動作します
+- ドメインは`twitter.com/intent/tweet`でも`x.com/intent/tweet`でも使えます（2026年12月時点で確認。`twitter.com`は`x.com`へ転送されます）
 - 改行文字`\n`はエンコードされると`%0A`になり、Xのポスト画面では正しく改行として表示されます
 
 ## まとめ

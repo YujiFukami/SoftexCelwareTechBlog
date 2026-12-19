@@ -5,6 +5,7 @@ slug: "excel-vba-ai-readable-export"
 tags: ["Excel VBA", "AIコーディング", "コード解析", "Markdown", "JSON", "開発資産"]
 description: "Excel VBAのマクロブックを、AIが読みやすいsummary、risk_report、article_candidatesへ分離し、技術記事化や再利用判断につなげる流れを解説します。"
 date: "2026-05-16"
+updated: "2026-12-19"
 ---
 
 ## はじめに
@@ -63,9 +64,12 @@ Excel VBAブックは、最低限次の単位で分けると扱いやすくな�
 |---|---|---|
 | 標準モジュール | `Mod01_Sample.bas` | 汎用プロシージャ、集計、ファイル操作 |
 | クラス | `clsSample.cls` | 状態を持つ処理、イベント処理 |
-| UserForm | `frmSample.frm` | 入力補助UI、動的ボタン、フォーム制御 |
-| シート情報 | `Sheet1.md` | シート名、見出し、使われ方 |
+| UserForm | `frmSample.frm`（と `frmSample.frx`） | 入力補助UI、動的ボタン、フォーム制御 |
+| シートのコード | `Sheet1.cls` | シートのイベント処理 |
+| シート情報 | `Sheet1.md`（独自に作るメモ） | シート名、見出し、使われ方 |
 | 参照ライブラリ | `references.txt` | Scripting、MSForms、VBIDEなどの依存 |
+
+UserFormを書き出すと、コードとフォーム定義の `.frm` と一緒に、配置した部品のデータを持つバイナリの `.frx` ができます。`.frx` はテキストとして読めないため、解析では `.frm` だけを読みます。シートやThisWorkbookのコードは、書き出すと `.cls` になります。`Sheet1.md` はVBAの書き出し機能で出るファイルではなく、シート名や見出しを書き留めるために自分で作るメモです。
 
 この単位に分けると、「どの技術が含まれているか」「どこに公開リスクがあるか」「どの記事にできるか」を分けて判断できます。
 
@@ -123,7 +127,7 @@ Excel VBAのコードには、意図せず次の情報が入ることがあり�
 
 分離したコードを見て、技術トピック候補を抽出します。
 
-今回のサンプルでは、次のような候補が出ました。
+たとえばサンプルブックで試すと、次のような候補が出ます。
 
 - <Term>配列</Term>処理
 - UserForm UI
@@ -137,10 +141,10 @@ Excel VBAのコードには、意図せず次の情報が入ることがあり�
 
 ## 実装イメージ
 
-今回の初期プロトタイプでは、分離済みフォルダを読み取り、<Term>Markdown</Term>と<Term>JSON</Term>を出力する形にしました。
+筆者は、分離済みフォルダを読み取って<Term>Markdown</Term>と<Term>JSON</Term>を出力する解析スクリプトをPythonで自作して使っています（スクリプト自体は配布していません）。呼び出しのイメージは次のとおりです。
 
 ```powershell
-python .\Codex\tools\excel_vba_export_analyzer\analyze_vba_export.py `
+python .\analyze_vba_export.py `
   --input ".\exported-vba\SampleVbaWorkbook_分離" `
   --output ".\analysis-output\sample-workbook"
 ```
@@ -156,7 +160,7 @@ analysis-output/
     workbook_info.json
 ```
 
-ここでは、Excel本体やマクロを起動しません。既に分離済みの `.bas`、`.cls`、`.frm`、`.txt` を読むだけです。
+ここでは、Excel本体やマクロを起動しません。既に分離済みの `.bas`、`.cls`、`.frm`、`.txt` などのテキストを読むだけです。
 
 ## 記事化までの流れ
 

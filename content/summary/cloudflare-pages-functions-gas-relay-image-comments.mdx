@@ -5,10 +5,10 @@ slug: "cloudflare-pages-functions-gas-relay-image-comments"
 tags: ["Cloudflare Pages", "GAS", "SVG", "JavaScript", "セキュリティ", "テスト"]
 description: "お客様にログインさせず、ページごとの秘密のリンクだけで、画像に枠や矢印、吹き出しを書き込んでコメントしてもらう仕組みです。Cloudflare Pages FunctionsでGASを中継する構成、リンクの鍵の扱い、書き込みを割合の座標のJSONで持つ方法を説明します。"
 date: "2026-11-27"
-updated: "2026-12-01"
+updated: "2026-12-19"
 ---
 
-お客様にログインさせずに、ページごとの秘密のリンクだけでコメントしてもらい、画像の「この辺」を枠や矢印、吹き出しで指してもらいたい、という要望から作った仕組みです。
+お客様にログインさせずに、ページごとの秘密のリンクだけでコメントしてもらい、画像の「この辺」を枠や矢印、吹き出しで指してもらいたい、という要望から作った仕組みです。データは<Term>GAS</Term>とスプレッドシートに置き、GASのURLや呼び出し用のトークンを画面側に見せないため、間にCloudflare Pages Functionsを置いて中継します。
 
 ## 置き場所の選び方
 
@@ -53,9 +53,11 @@ Vercelの無料のHobbyプランは、2026年11月時点の公式のガイドラ
 
 ## 独自ドメインを外部のDNSでつなぐなら、従来の形のPagesに作る
 
-wrangler 4.169では、`wrangler pages project create`で作ったプロジェクトが、**Workers（静的アセット）として作られました**（URLは`*.workers.dev`）。Workersに独自ドメインを付けるには、**ドメインのDNS全体をCloudflareで管理していること**が条件です。DNSをWixなど他のサービスに置いたまま、CNAMEでつなぐことはできません。
+この環境（wrangler 4.169、2026年11月）では、`wrangler pages project create`で作ったプロジェクトが、**Workers（静的アセット）として作られました**（URLは`*.workers.dev`）。公式のコマンドの説明には書かれていない動きなので、版によって違う可能性があります。Workersに独自ドメインを付けるには、**ドメインのDNS全体をCloudflareで管理していること**が条件です。DNSをWixなど他のサービスに置いたまま、CNAMEでつなぐことはできません。
 
 従来の形のPagesなら、サブドメインは外部のDNSにCNAME（サブドメイン → `<プロジェクト>.pages.dev`）を1行足すだけでつながります。
+
+この環境では、次のように `--force` を付けると従来の形のPagesとして作られました。ただし、`--force` は2026年12月時点の公式のコマンドの説明に載っていない指定です。使う前に、お使いの版の `npx wrangler pages project create --help` で確かめ、作ったあとにURLが `*.pages.dev` になっているかを見てください。
 
 ~~~bash
 # 最初の1回だけ作る
@@ -79,10 +81,11 @@ npx wrangler pages deploy public --project-name my-project --branch main --commi
 
 - **確認ダイアログで止まる**：DevTools Protocolでクリックした先で`confirm()`が出ると、`Runtime.evaluate`が返らず、試しが止まりました。`Page.javascriptDialogOpening`を受けて`Page.handleJavaScriptDialog`で応答し、出た文を記録します
 - **セレクタの当たり方**：`#lb .lbtop .tb:last-child`のような指定は、入れ子の別の箱の「最後の子」に先に当たり、隠れていた「全部消す」ボタンを押していました。ボタンには専用のクラスを付けて指定します
-- **偽のGASのキャッシュ**：試しの途中でキャッシュを全部消すと、管理者の通行証まで消えました。消すのは回数の上限のキーだけにします
+- **偽のGASのキャッシュ**：試しの途中でキャッシュを全部消すと、管理者のログイン状態を表すトークン（GASのキャッシュに置いていたもの）まで消えました。消すのは、送りすぎを数えるための回数のカウンターのキーだけにします
 
 ## 関連記事
 
+- [Supabaseでログインなしの画面写真レビューページを作る](/articles/nextjs/supabase-anonymous-screenshot-review-comments)（同じ仕組みを Supabase で作った版）
 - [素のHTMLとVercelのAPI関数で、GASのスプレッドシートDBを中継する](/articles/nextjs/vercel-api-functions-gas-relay)
 - [GAS Webアプリのログイン：URLの振り分け、ハッシュ化したパスワード、通行証、ソフト削除](/articles/gas/gas-url-split-hashed-password-session)
 - [Cloudflare Workersでログイン不要のAI相談APIを公開するときの守り方](/articles/summary/cloudflare-workers-anonymous-ai-api)

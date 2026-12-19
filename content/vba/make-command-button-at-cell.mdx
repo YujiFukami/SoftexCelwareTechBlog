@@ -5,6 +5,7 @@ slug: "make-command-button-at-cell"
 tags: ["Excel VBA", "汎用プロシージャ", "フォームコントロール", "OnAction", "Shape"]
 description: "指定したセル範囲と同じ位置・サイズでフォームコントロールのボタンを作成し、クリック時に実行するマクロまで登録するExcel VBA汎用関数を解説します。"
 date: "2026-06-02"
+updated: "2026-12-19"
 image: "/articles/vba/make-command-button-at-cell/workflow.jpg"
 ---
 
@@ -75,6 +76,8 @@ Set Button = Sheet.Buttons.Add(Cell.Left, Cell.Top, Cell.Width, Cell.Height)
 
 `Button.OnAction = "'" & BookFullPath & "'!" & RegistMacro`では、マクロ名だけではなく、ブックのフルパス付きで実行先を登録しています。`MakeCommandButtonAtCell`を`xlam`などの外部アドイン側へ置いた場合でも、ボタンが押されたときに対象ブック側のマクロを呼び出しやすくするためです。
 
+フルパスは`Cell.Worksheet.Parent.FullName`（ボタンを置くシートのブックの`FullName`）から取っています。まだ一度も保存していない新規ブックでは、`FullName`にフォルダのパスは入らず、`Book1`のようなブック名だけになります。
+
 最後に`Button.ShapeRange.Name = ButtonName`でボタンの図形名を設定し、`Set MakeCommandButtonAtCell = Button`で作成したボタンを戻り値として返します。
 
 ## 注意点
@@ -83,7 +86,7 @@ Set Button = Sheet.Buttons.Add(Cell.Left, Cell.Top, Cell.Width, Cell.Height)
 - 同名の<Term>Shape</Term>が既に存在する場合は何も作成せずに終了するため、戻り値は`Nothing`になり得ます。戻り値を使う場合は`If Btn Is Nothing Then`で確認します。
 - `RegistMacro`には、実行したいプロシージャ名を正確に渡します。引数付きマクロを直接割り当てたい場合は、<Term>OnAction</Term>へ設定する文字列を別途調整します。
 - 保護シートではボタン作成に失敗する場合があります。事前にシート保護の状態を確認してください。
-- ブックのフルパスを<Term>OnAction</Term>へ含めるため、ブックを移動した後は登録先の見直しが必要になる場合があります。
+- ブックのフルパスを<Term>OnAction</Term>へ含めるため、ブックの移動や名前の変更、新規ブックの初回保存の後は、ボタンの登録先が意図どおりか確認してください（ボタンを右クリックして「マクロの登録」で確かめられます）。Excelが登録先を自動で書き換えるかどうかは、マクロがどのブックにあるかなどの条件で変わる場合があります。
 - マクロ有効ブックやアドインとして使う場合は、Excelのマクロセキュリティ設定も確認してください。
 
 ## 関連記事

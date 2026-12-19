@@ -1,12 +1,16 @@
-Dim FilePath As String
+Sub OpenSelectedBook()
 
-FilePath = SelectFile( _
-    Environ$("USERPROFILE") & "\Documents", _
-    "読み込むExcelブックを選択してください", _
-    "xlsx", "xlsm")
+    Dim FilePath As String
 
-If FilePath = "" Then
-    Exit Sub
-End If
+    FilePath = SelectFile( _
+        Environ$("USERPROFILE") & "\Documents", _
+        "読み込むExcelブックを選択してください", _
+        "xlsx", "xlsm")
 
-Workbooks.Open FilePath
+    If FilePath = "" Then
+        Exit Sub
+    End If
+
+    Workbooks.Open FilePath
+
+End Sub

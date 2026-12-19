@@ -5,6 +5,7 @@ slug: "google-sheets-url-patterns"
 tags: ["Googleスプレッドシート", "Google Apps Script", "Google Drive", "URL", "PDF出力", "CSV出力", "テンプレート配布"]
 description: "GoogleスプレッドシートのURLの末尾を/copy、/preview、/exportに変えると、コピー作成画面、プレビュー、PDF・Excel・CSVでの出力ができます。#gidやrangeで開くシートやセルを指定する方法と、権限の注意点もまとめます。"
 date: "2026-06-08"
+updated: "2026-12-19"
 image: "/articles/summary/google-sheets-url-patterns/cover.png"
 ---
 
@@ -34,6 +35,8 @@ https://docs.google.com/spreadsheets/d/スプレッドシートID/edit#gid=0
 | `スプレッドシートID` | ファイルを識別するID |
 | `/edit` | 編集画面を開く指定 |
 | `#gid=0` | 開くシートタブを指定するID |
+
+`gid=0`は、ファイルを作ったときに最初からあったシートのIDです。シートを並べ替えたり、最初のシートを消したりすると、先頭のシートが`gid=0`とは限りません。使いたいシートのgidは、そのシートを開いたときのURLで確かめます。
 
 この`/edit`や`#gid=`の部分を変えることで、コピー作成画面、プレビュー、PDF出力、CSV取得などに切り替えられます。
 
@@ -83,7 +86,20 @@ https://docs.google.com/spreadsheets/d/スプレッドシートID/export?format=
 
 帳票PDF、見積書、報告書、社内配布用ファイルなどを作るときに使います。<Term>Google Apps Script</Term>からPDFを取得する場合も、基本的にはこのエクスポートURLを組み立てて使います。
 
-よく使うPDF出力パラメータの例です。
+GASから取得するときは、`UrlFetchApp`でURLを開くだけでは、ログイン画面のHTMLが返ってきてPDFになりません。実行しているユーザーのトークンを`Authorization`ヘッダーに付けて取得します。
+
+```javascript
+function exportSheetAsPdf_(spreadsheetId, gid) {
+  const url = 'https://docs.google.com/spreadsheets/d/' + spreadsheetId +
+    '/export?format=pdf&gid=' + gid;
+  const response = UrlFetchApp.fetch(url, {
+    headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() },
+  });
+  return response.getBlob().setName('output.pdf');
+}
+```
+
+よく使うPDF出力パラメータの例です。なお、`/export`のURLやそのパラメータ（特に`size`、`portrait`、`fitw`、`gridlines`など）は、Googleが公式に説明している仕様ではありません。2026年12月時点で使えている値の例として扱い、将来変わる可能性がある前提で使います。
 
 ```text
 https://docs.google.com/spreadsheets/d/スプレッドシートID/export?format=pdf&gid=0&size=A4&portrait=true&fitw=true&gridlines=false
@@ -101,11 +117,19 @@ https://docs.google.com/spreadsheets/d/スプレッドシートID/export?format=
 
 ## CSVとして取得する
 
-データ連携用にCSVで取得したい場合は、`gviz/tq`形式のURLを使えます。
+データ連携用にCSVで取得したい場合は、`/export`の`format=csv`を使えます。CSVは1シートずつの出力なので、`gid`でシートを指定します。
+
+```text
+https://docs.google.com/spreadsheets/d/スプレッドシートID/export?format=csv&gid=0
+```
+
+`gviz/tq`形式のURLでもCSVを取得できます。
 
 ```text
 https://docs.google.com/spreadsheets/d/スプレッドシートID/gviz/tq?tqx=out:csv&gid=0
 ```
+
+ただし`gviz/tq`は、列ごとにデータの型を自動で判定します。数値と文字が混ざった列では、少数派の型の値が空になることがあります。シートの値をそのまま取りたい場合は、`/export?format=csv`の方が安全です。
 
 CSVは、<Term>Excel</Term>、Webアプリ、分析ツール、外部システムとの連携で使いやすい形式です。シートを簡易的なデータソースとして扱う場合にも利用できます。
 
@@ -144,7 +168,7 @@ URL変更でできるのは、主に「開き方」「表示方法」「出力�
 | コピー作成画面を開く | `/copy` |
 | プレビュー表示する | `/preview` |
 | PDFやExcelとして出力する | `/export?format=pdf` |
-| CSVとして取得する | `/gviz/tq?tqx=out:csv` |
+| CSVとして取得する | `/export?format=csv&gid=シートID` |
 | 開くシートを指定する | `#gid=` |
 | 開くセル位置を指定する | `range=` |
 
@@ -196,7 +220,7 @@ function getOutputFolder_() {
 | 編集画面を見せずに確認してもらう | `/preview` |
 | PDFで出力する | `/export?format=pdf` |
 | Excel形式で出力する | `/export?format=xlsx` |
-| CSVで取得する | `/gviz/tq?tqx=out:csv&gid=0` |
+| CSVで取得する | `/export?format=csv&gid=シートID` |
 | 特定シートを開く | `#gid=シートID` |
 | 特定セル付近を開く | `#gid=シートID&range=A1` |
 | 保存先フォルダまで制御する | GASとDriveAppを使う |
@@ -216,6 +240,6 @@ function getOutputFolder_() {
 
 Googleスプレッドシートは、URLの一部を変えるだけで使い方が広がります。
 
-配布なら`/copy`、確認なら`/preview`、PDFやExcel出力なら`/export`、CSV取得なら`gviz/tq`、シートやセル位置の指定なら`gid`と`range`を使います。
+配布なら`/copy`、確認なら`/preview`、PDFやExcel、CSVの出力なら`/export`、シートやセル位置の指定なら`gid`と`range`を使います。
 
 ただし、URL変更で制御できるのは開き方や出力方法までです。権限、保存先、ファイル管理まで含める場合は、Google Apps ScriptやDriveAppを使って処理として設計する方が安定します。

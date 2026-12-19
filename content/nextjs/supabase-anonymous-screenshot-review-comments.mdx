@@ -5,6 +5,7 @@ slug: "supabase-anonymous-screenshot-review-comments"
 tags: ["Supabase", "RLS", "RPC", "security definer", "React", "Vite", "SVG", "レビュー"]
 description: "お客様にログインなしで試作の画面写真へ枠・矢印・吹き出しを描いてコメントしてもらうページを、Supabaseの別スキーマと2つのRPCだけで作る方法をまとめます。書き込みの検査、送りすぎの制限、写真と書き込みがずれる原因も説明します。"
 date: "2026-12-15"
+updated: "2026-12-19"
 ---
 
 お客様に試作を触ってもらい、直してほしい所を伝えてもらいたい場面がありました。文だけで書いてもらうのは手間がかかりますし、外部のコメント機能はログインが要るものが多いです。
@@ -18,9 +19,9 @@ date: "2026-12-15"
 | `review` スキーマ | 回・写真・コメントの表。API に出さない |
 | `review_get(鍵)` | 回の写真と今までのコメントを返す |
 | `review_comment(鍵, 写真, 本文, 書き込み, 名前)` | コメントを1件足す |
-| 回を作る道具 | 担当者が CLI から呼ぶ。鍵を作ってリンクにする |
+| 回を作るスクリプト | 担当者が手元の CLI から流す SQL。鍵を作ってリンクにする |
 | 画面（React） | 写真の一覧と、拡大して描く窓 |
-| 取り出しの道具 | コメントを Markdown と、写真に重ねた HTML にする |
+| コメントを取り出すスクリプト | 担当者の手元で動かす。コメントを Markdown と、写真に重ねた HTML にする |
 
 お客様に渡すのは `review.html#鍵` のようなリンクだけです。ログインはありません。
 
@@ -66,8 +67,12 @@ begin
 end;
 $$;
 
+-- 関数は作った時点で、誰でも（PUBLIC）呼べる状態になっている。いったん全部外してから、anon にだけ開ける
+revoke execute on function public.review_get(text) from public, anon, authenticated;
 grant execute on function public.review_get(text) to anon;
 ~~~
+
+PostgreSQL では、関数の実行権限（EXECUTE）は、作った時点で既定で PUBLIC（すべてのロール）に付きます。さらに Supabase では、`public` スキーマに作った関数に anon と authenticated の実行権限も付く設定になっています。`grant ... to anon` を書くだけでは、ほかのロールからも呼べるままです。公開する関数も、中で使う補助の関数も、まず `revoke execute ... from public, anon, authenticated` で外してから、必要なロールにだけ grant します。`review_comment` も同じようにします。
 
 - 鍵は64文字のランダムな文字列です。DB には鍵のハッシュだけを残します。
 - 止めた回、期限が切れた回は、どちらも同じ `invalid_link` を返します。どちらの理由かを外に教えません。
@@ -92,13 +97,22 @@ grant execute on function public.review_get(text) to anon;
 | 数の範囲 | 座標は 0〜1、幅・高さは正 |
 | 数の上限 | 書き込みは30個まで、吹き出しの文字は200文字まで |
 | 写真 | その回の写真か。写真の無い全体のコメントには書き込みを付けない |
-| 送りすぎ | 10分に30件、全部で500件まで |
+| 送りすぎ | 1つの回（1本のリンク）ごとに、10分に30件、全部で500件まで |
 
 画面側では、枠を「左上の点と正の幅・高さ」にそろえてから送ります。右下から左上へドラッグすると、幅や高さが負になるためです。
 
-## 回を作るのは担当者の道具だけ
+## 回を作るのは担当者の手元からだけ
 
-回を作る関数 `review.create_round()` は anon にも authenticated にも開けません。担当者が手元から Supabase CLI で呼びます。
+回を作る関数 `review.create_round()` は anon にも authenticated にも開けません。理由は2つです。
+
+- `review` スキーマは Exposed schemas に入れていないので、API（PostgREST）からはこの関数に届きません。
+- それでも、関数の実行権限は既定で PUBLIC に付きます。DB に直接つながる経路が増えたときに備え、`review` の関数からは実行権限を外しておきます。
+
+~~~sql
+revoke execute on all functions in schema review from public, anon, authenticated;
+~~~
+
+担当者は手元から Supabase CLI で呼びます。`supabase db query` は SQL をつないだプロジェクトの DB で流すコマンドで、`--remote` を付けるとリンク済みのプロジェクトが相手になります。CLI は anon ではなく管理用のロールでつなぐので、上の revoke の影響を受けません。
 
 ~~~bash
 supabase db query --remote -f scripts/create-round.sql
@@ -167,7 +181,7 @@ export default defineConfig(({ mode }) => ({
 
 ### 無料の枠のプロジェクト数
 
-Supabase の無料の枠は、動いているプロジェクトがアカウントで2つまでです。埋まっているときは、開発用のプロジェクトの中に別スキーマを作るのが早いです。
+Supabase の無料の枠は、動いているプロジェクトが2つまでです（2026年12月時点。自分が Owner か Administrator の組織すべてを合わせて数え、一時停止中のプロジェクトは数えません）。埋まっているときは、開発用のプロジェクトの中に別スキーマを作るのが早いです。
 
 ## 関連記事
 

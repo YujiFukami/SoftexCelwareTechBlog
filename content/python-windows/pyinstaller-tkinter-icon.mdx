@@ -5,13 +5,14 @@ slug: "pyinstaller-tkinter-icon"
 tags: ["Python", "Windows", "PyInstaller", "tkinter", "アイコン"]
 description: "PyInstallerで作ったEXEのアイコンと、tkinterウィンドウ左上のアイコンを同じICOで統一する実装パターンです。"
 date: "2026-05-09"
+updated: "2026-12-19"
 ---
 
 ## はじめに
 
 Python/<Term query="tkinter">tkinter</Term>アプリをEXE化して配布すると、アイコン周りで見た目が崩れることがあります。
 
-エクスプローラー上のEXEは独自アイコンなのに、ウィンドウ左上だけ<Term>tkinter</Term>の既定アイコンになる。あるいは、タスクバーにピン留めしたときに汎用アイコンのまま表示される。こうした小さな違和感は、利用者から見ると「ちゃんとしたアプリに見えるか」に直結します。
+エクスプローラー上のEXEは独自アイコンなのに、ウィンドウ左上だけ<Term>tkinter</Term>の既定アイコンになる。あるいは、タスクバーにピン留めしたときに汎用アイコンのまま表示される。開発中に `python main.py` のように python.exe 経由で動かしている間は、タスクバーに出るのは Python 自体のアイコンです。EXE化してそのEXEを起動・ピン留めすれば、EXEに埋め込んだアイコンで表示されます。こうした小さな違和感は、利用者から見ると「ちゃんとしたアプリに見えるか」に直結します。
 
 <Term>PyInstaller</Term>のEXE埋め込みアイコンと、tkinterのウィンドウアイコンは別に設定する必要があります。この記事では、同じICOファイルを両方に使うための構成を整理します。
 

@@ -5,6 +5,7 @@ slug: "declbuilder-vba7-win64"
 tags: ["CodeAnalysis", "VBA", "Parser", "Preprocessor", "Declare"]
 description: "VBAの条件付きコンパイルで分岐したAPI宣言を、同じシンボルの1エントリとして扱うDeclBuilderパターンです。"
 date: "2026-05-09"
+updated: "2026-12-19"
 ---
 
 ## はじめに
@@ -14,16 +15,21 @@ VBAでは、32bit、64bit、VBA6互換のために、同じAPI宣言を `#If VBA
 ```vb
 #If VBA7 Then
     #If Win64 Then
-        Public Declare PtrSafe Sub Sleep Lib "kernel32" (ByVal ms As LongPtr)
+        Public Declare PtrSafe Function FindWindow Lib "user32" Alias "FindWindowA" _
+            (ByVal lpClassName As String, ByVal lpWindowName As String) As LongPtr
     #Else
-        Public Declare PtrSafe Sub Sleep Lib "kernel32" (ByVal ms As Long)
+        Public Declare PtrSafe Function FindWindow Lib "user32" Alias "FindWindowA" _
+            (ByVal lpClassName As String, ByVal lpWindowName As String) As Long
     #End If
 #Else
-    Public Declare Sub Sleep Lib "kernel32" (ByVal ms As Long)
+    Public Declare Function FindWindow Lib "user32" Alias "FindWindowA" _
+        (ByVal lpClassName As String, ByVal lpWindowName As String) As Long
 #End If
 ```
 
-これを単純にパースすると、同じ `Sleep` が3つの宣言として抽出されてしまいます。しかし実際には、環境ごとに本体が違うだけで、利用者から見れば1つのAPI宣言です。
+`FindWindow` はウィンドウのハンドルを返すため、64bit では戻り値を `LongPtr` にします。一方、`Sleep` のように引数がミリ秒の数値（`DWORD`）だけのAPIは、64bitでも `Long` のままで、変わるのは `PtrSafe` の有無だけです。
+
+これを単純にパースすると、同じ `FindWindow` が3つの宣言として抽出されてしまいます。しかし実際には、環境ごとに本体が違うだけで、利用者から見れば1つのAPI宣言です。
 
 この問題を解くのが、分岐ごとに見つかった宣言断片を、名前単位でまとめる `DeclBuilder` パターンです。
 
@@ -37,7 +43,7 @@ VBAでは、32bit、64bit、VBA6互換のために、同じAPI宣言を `#If VBA
 
 ## 実装パターン
 
-モデルは、代表コードと分岐別コードを分けて持ちます。
+モデルは、代表コードと分岐別コードを分けて持ちます。以下のコードは考え方を示す抜粋です。`DeclarationKind`、`AccessLevel`、`DeclBuilderEntry`（`VbDeclaration` と同じ項目を書き換え可能にした作業用クラス）、`BuildOne`、`Indent`（各行の先頭に字下げを付ける関数）などの定義は省略しています。
 
 ```csharp
 public sealed class VbDeclaration
@@ -46,12 +52,13 @@ public sealed class VbDeclaration
     public DeclarationKind Kind { get; }
     public AccessLevel Access { get; }
 
+    public string CodeNoBranch { get; }   // #If の外にある宣言
     public string CodeVba7Win64 { get; }
     public string CodeVba7Win32 { get; }
     public string CodeNotVba7 { get; }
 
     public string MergedCode { get; }
-    public string Code => CodeVba7Win64 ?? CodeVba7Win32 ?? CodeNotVba7;
+    public string Code => CodeNoBranch ?? CodeVba7Win64 ?? CodeVba7Win32 ?? CodeNotVba7;
 
     public int StartLine { get; }
     public int EndLine { get; }
@@ -66,7 +73,7 @@ public enum PreprocessorBranch
     Vba7Win64,
     Vba7Win32,
     NotVba7,
-    None
+    None      // #If の外
 }
 ```
 
@@ -89,7 +96,10 @@ public static IReadOnlyList<VbDeclaration> Build(
             {
                 Name = f.Name,
                 Kind = f.Kind,
-                Access = f.Access
+                Access = f.Access,
+                // 最初の断片の行番号で初期化する（0のままだと Math.Min が常に0になる）
+                StartLine = f.StartLine,
+                EndLine = f.EndLine
             };
             bag[f.Name] = entry;
         }
@@ -104,6 +114,9 @@ public static IReadOnlyList<VbDeclaration> Build(
                 break;
             case PreprocessorBranch.NotVba7:
                 entry.CodeNotVba7 = f.Code;
+                break;
+            case PreprocessorBranch.None:
+                entry.CodeNoBranch = f.Code;
                 break;
         }
 
@@ -122,31 +135,51 @@ public static IReadOnlyList<VbDeclaration> Build(
 ```csharp
 private static string BuildMergedCode(DeclBuilderEntry e)
 {
-    var sb = new StringBuilder();
-    bool hasVba7Branch = e.CodeVba7Win64 != null || e.CodeVba7Win32 != null;
+    // #If の外にある宣言は、そのまま返す
+    if (e.CodeNoBranch != null) return e.CodeNoBranch;
 
-    if (hasVba7Branch && e.CodeNotVba7 != null)
+    int branchCount = new[] { e.CodeVba7Win64, e.CodeVba7Win32, e.CodeNotVba7 }
+        .Count(c => c != null);
+
+    // 1分岐しかない宣言には #If を付けない
+    if (branchCount <= 1)
+        return e.CodeVba7Win64 ?? e.CodeVba7Win32 ?? e.CodeNotVba7;
+
+    var sb = new StringBuilder();
+
+    // Win64 と Win32 だけのとき: #If Win64 の分岐だけを出す
+    if (e.CodeNotVba7 == null)
     {
-        sb.AppendLine("#If VBA7 Then");
-        if (e.CodeVba7Win64 != null && e.CodeVba7Win32 != null)
-        {
-            sb.AppendLine("    #If Win64 Then");
-            sb.AppendLine(Indent(e.CodeVba7Win64, "        "));
-            sb.AppendLine("    #Else");
-            sb.AppendLine(Indent(e.CodeVba7Win32, "        "));
-            sb.AppendLine("    #End If");
-        }
-        else
-        {
-            sb.AppendLine(Indent(e.CodeVba7Win64 ?? e.CodeVba7Win32, "    "));
-        }
-        sb.AppendLine("#Else");
-        sb.AppendLine(Indent(e.CodeNotVba7, "    "));
-        sb.Append("#End If");
-        return sb.ToString();
+        AppendVba7Part(sb, e, "");
+        return sb.ToString().TrimEnd();
     }
 
-    return e.CodeVba7Win64 ?? e.CodeVba7Win32 ?? e.CodeNotVba7;
+    sb.AppendLine("#If VBA7 Then");
+    AppendVba7Part(sb, e, "    ");
+    sb.AppendLine("#Else");
+    sb.AppendLine(Indent(e.CodeNotVba7, "    "));
+    sb.Append("#End If");
+    return sb.ToString();
+}
+
+// VBA7 側（Win64 / Win32）のコードを書き出す
+private static void AppendVba7Part(StringBuilder sb, DeclBuilderEntry e, string indent)
+{
+    if (e.CodeVba7Win64 != null)
+    {
+        sb.AppendLine(indent + "#If Win64 Then");
+        sb.AppendLine(Indent(e.CodeVba7Win64, indent + "    "));
+        if (e.CodeVba7Win32 != null)
+        {
+            sb.AppendLine(indent + "#Else");
+            sb.AppendLine(Indent(e.CodeVba7Win32, indent + "    "));
+        }
+        sb.AppendLine(indent + "#End If");
+    }
+    else
+    {
+        sb.AppendLine(Indent(e.CodeVba7Win32, indent));
+    }
 }
 ```
 
@@ -162,7 +195,7 @@ private static string BuildMergedCode(DeclBuilderEntry e)
 
 ## 実際の活用事例
 
-VBA解析ツールでは、`Sleep` のようなWin32 API宣言が3件に分裂して表示される問題を、DeclBuilderで解消しました。呼び出し元の<Term>Resolver</Term>から見ると `Sleep` は1つの宣言になり、エクスポート時には元の `#If VBA7` 構造を保てます。
+VBA解析ツールでは、`FindWindow` のようなWin32 API宣言が3件に分裂して表示される問題を、DeclBuilderで解消しました。呼び出し元の<Term>Resolver</Term>から見ると `FindWindow` は1つの宣言になり、エクスポート時には元の `#If VBA7` 構造を保てます。
 
 ## まとめ
 

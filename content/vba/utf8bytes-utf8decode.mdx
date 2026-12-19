@@ -5,12 +5,14 @@ slug: "utf8bytes-utf8decode"
 tags: ["Excel VBA", "UTF-8", "ADODB.Stream", "Web API", "汎用プロシージャ"]
 description: "VBAから日本語を含むWeb API通信を行うために、StringをUTF-8バイト配列へ変換し、responseBodyを文字列へ戻す汎用プロシージャを紹介します。"
 date: "2026-07-09"
+updated: "2026-12-19"
 ---
 
 ## 概要
 
 `Utf8Bytes`と`Utf8Decode`は、<Term>Excel VBA</Term>から日本語を含む<Term>Web API</Term>通信を行うための汎用プロシージャです。
-VBAの文字列をそのままCOM通信へ渡すと文字化けすることがあるため、送信前に<Term>UTF-8</Term>バイト配列へ変換し、応答もUTF-8として復元します。
+VBAの文字列をそのまま通信用のCOMオブジェクトへ渡すと、どの文字コードで送られるかはオブジェクトの仕様やContent-Typeの指定に左右されます（たとえば`MSXML2`の`send`は、文字列をUTF-8で送ると説明されています）。また`responseText`は、応答ヘッダーの文字コード指定によって読み方が変わり、指定が無い・食い違う場合に文字化けすることがあります。
+そこで、送信前に自分で<Term>UTF-8</Term>バイト配列へ変換して送る中身をはっきり決め、応答も`responseBody`（バイト列）をUTF-8として復元します。
 
 ## 使う場面
 
@@ -21,13 +23,26 @@ VBAの文字列をそのままCOM通信へ渡すと文字化けすることが�
 
 ## 使用例
 
-```vba
-Dim payload As Variant
-Dim result As String
+次の例は、日本語を含む本文をPOSTして、応答を文字列で受け取るマクロです。送信先URLは架空の値なので、実際のAPIのURLに置き換えて使います。
 
-payload = Utf8Bytes("日本語を含む送信本文")
-http.send payload
-result = Utf8Decode(http.responseBody)
+```vba
+Sub PostJapaneseText()
+
+    Dim http As Object
+    Dim payload As Variant
+    Dim result As String
+
+    Set http = CreateObject("MSXML2.ServerXMLHTTP.6.0")
+    http.Open "POST", "https://api.example.com/endpoint", False
+    http.setRequestHeader "Content-Type", "text/plain; charset=utf-8"
+
+    payload = Utf8Bytes("日本語を含む送信本文")
+    http.send payload
+
+    result = Utf8Decode(http.responseBody)
+    MsgBox result
+
+End Sub
 ```
 
 `payload`は`Byte()`ではなく`Variant`で受けてからCOMへ渡します。
@@ -40,7 +55,7 @@ result = Utf8Decode(http.responseBody)
 ## 初心者向けコード解説
 
 `ADODB.Stream`は、バイナリとテキストの両方を扱えるCOMオブジェクトです。
-文字列をUTF-8へ変換する場合は、まずテキストモードで書き込みます。
+文字列をUTF-8へ変換する場合は、まずテキストモードで書き込みます（以下のコードは実装コードからの抜粋です）。
 
 ```vba
 stream.Type = adTypeText
@@ -73,7 +88,7 @@ Utf8Decode = stream.ReadText(adReadAll)
 
 ## 注意点
 
-- `.Read`や`.ReadText`には省略せず`-1`を渡す
+- `.Read`や`.ReadText`には`adReadAll`（`-1`、すべて読む）を渡しています。省略しても既定値は同じ`adReadAll`なので、読み取る量を明示するために書いているだけです
 - `Type`を切り替える前に`Position = 0`へ戻す
 - エンコード時はBOMを取り除く
 - デコード側の引数は`Byte()`ではなく`Variant`にする
