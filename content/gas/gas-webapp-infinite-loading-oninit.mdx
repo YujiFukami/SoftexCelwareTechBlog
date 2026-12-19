@@ -5,6 +5,7 @@ slug: "gas-webapp-infinite-loading-oninit"
 tags: ["GAS", "Webアプリ", "google.script.run", "ローディング", "エラーハンドリング"]
 description: "Google Apps ScriptのWebアプリでスピナーが止まらない原因を、onInitの例外、failure handler、finallyでのマスク解除に分けて解説します。"
 date: "2026-06-17"
+updated: "2026-12-19"
 ---
 
 ## はじめに
@@ -13,7 +14,14 @@ date: "2026-06-17"
 
 選択肢が空のまま、ボタンも反応せず、利用者から見ると「読み込み中で固まった」状態です。
 
-このとき、原因はサーバー処理の遅さではなく、`google.script.run`の成功後に実行する初期化関数で<Term>JavaScript</Term>例外が起きていることがあります。
+このとき、原因はサーバー処理の遅さではなく、`google.script.run`の成功後に実行する初期化関数で<Term>JavaScript</Term>例外が起きていることがあります。この記事では、その仕組みと、例外が起きても画面が固まらない初期化の書き方をまとめます。
+
+**この記事の前提**
+
+- 対象：GASのWebアプリで、`google.script.run`で初期データを受け取ってから画面を組み立てている人
+- 必要なもの：Googleアカウントと、ブラウザの開発者ツール（Chromeなら F12 で開けます）
+- 動かす場所：サーバー側のコードは Apps Script の`.gs`ファイル、`onInit`などは Webアプリの HTML ファイルの`<script>`の中
+- 確認した時期：2026年12月（ブラウザ側の動きは Chrome で確かめています）
 
 ## よくある原因
 
@@ -30,6 +38,8 @@ google.script.run
 ```
 
 問題は、`onInit`の途中で例外が起きると、後続の`hideMask()`まで到達しないことです。
+
+しかも、`withFailureHandler`が受け取るのは、サーバー側の`getInitialData()`が失敗したときだけです。成功したあとに呼ばれる`onInit`の中で起きた例外は、`withFailureHandler`には届きません。そのため、上のように失敗時の処理を書いていても、スピナーは残ったままになります。
 
 たとえば、増減ステッパー用の`.stepper`を処理する関数があり、別用途のボタンまで同じclassで囲んでしまうと、必要な属性がない要素に対して処理してしまいます。
 
@@ -118,6 +128,140 @@ function buildSteppers() {
 
 さらに安全にするなら、別用途のボタンは`.stepper`を使い回さず、`.rate-actions`のような専用classを付けます。見た目の都合でclassを共有すると、初期化処理の対象まで広がることがあります。
 
+## そのまま試せる例
+
+ここまでの部品をつないだ、貼ればそのまま動く形です。Apps Script のプロジェクトに、次の`コード.gs`と`index.html`を作ります。
+
+**コード.gs**
+
+```javascript
+function doGet() {
+  return HtmlService.createHtmlOutputFromFile('index').setTitle('注文フォーム');
+}
+
+function getInitialData() {
+  return { items: ['りんご', 'みかん', 'ぶどう'] };  // 架空の選択肢
+}
+```
+
+**index.html**
+
+```html
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+  #mask { position: fixed; inset: 0; background: rgba(255, 255, 255, .85);
+          display: flex; align-items: center; justify-content: center; font-size: 20px; }
+  #mask[hidden] { display: none; }
+  #toast { color: #b91c1c; }
+</style>
+</head>
+<body>
+  <div id="mask">読み込み中...</div>
+
+  <select id="item"></select>
+
+  <div class="stepper" data-target="qty" data-steps="-1,1">
+    <button type="button">-1</button>
+    <button type="button">+1</button>
+  </div>
+  <input id="qty" type="number" value="0">
+
+  <!-- 見た目をそろえるために .stepper を付けた、別用途のボタン（data-steps がない） -->
+  <div class="stepper"><button type="button" id="rate">評価する</button></div>
+
+  <p id="toast"></p>
+
+<script>
+function showMask(msg) {
+  var m = document.getElementById('mask');
+  m.textContent = msg;
+  m.hidden = false;
+}
+function hideMask() {
+  document.getElementById('mask').hidden = true;
+}
+function showToast(msg, isError) {
+  // textContent に入れるので、HTMLエスケープは要らない
+  var t = document.getElementById('toast');
+  t.textContent = msg;
+  t.style.color = isError ? '#b91c1c' : '#15803d';
+}
+
+function fillSelects(data) {
+  var sel = document.getElementById('item');
+  data.items.forEach(function(name) {
+    var opt = document.createElement('option');
+    opt.textContent = name;
+    sel.appendChild(opt);
+  });
+}
+
+function buildSteppers() {
+  document.querySelectorAll('.stepper').forEach(function(box) {
+    var target = box.getAttribute('data-target');
+    var stepsAttr = box.getAttribute('data-steps');
+    if (!target || !stepsAttr) {
+      return;  // ← この2行を消すと、別用途のボタンで null.split になる
+    }
+    var steps = stepsAttr.split(',').map(Number);
+    var input = document.getElementById(target);
+    box.querySelectorAll('button').forEach(function(btn, i) {
+      btn.addEventListener('click', function() {
+        input.value = Number(input.value || 0) + steps[i];
+      });
+    });
+  });
+}
+
+function bindEvents() {
+  document.getElementById('rate').addEventListener('click', function() {
+    showToast('評価ありがとうございます', false);
+  });
+}
+
+function onInit(data) {
+  try {
+    fillSelects(data);
+    buildSteppers();
+    bindEvents();
+  } catch (e) {
+    showToast('初期化エラー: ' + (e && e.message ? e.message : e), true);
+    console.error(e);
+  } finally {
+    hideMask();
+  }
+}
+
+function loadInitialData() {
+  showMask('読み込み中...');
+  google.script.run
+    .withSuccessHandler(onInit)
+    .withFailureHandler(function(err) {
+      hideMask();
+      showToast('読み込み失敗: ' + (err && err.message ? err.message : err), true);
+      console.error(err);
+    })
+    .getInitialData();
+}
+
+loadInitialData();
+</script>
+</body>
+</html>
+```
+
+動かし方と、うまくいったときの見え方です。
+
+1. 「デプロイ → テスト デプロイ」で表示される`/dev`のURLを開きます
+2. 一瞬「読み込み中...」が出てから消え、プルダウンに3つの果物が入り、`+1`で数量が増え、「評価する」でメッセージが出れば成功です
+3. 失敗のしかたも見ておくと理解が深まります。`buildSteppers`の`if (!target || !stepsAttr) { return; }`を消して保存し、開き直すと、「初期化エラー: Cannot read properties of null (reading 'split')」と出ます。`finally`があるのでスピナーは消えますが、例外より後の`bindEvents()`は動かないので、「評価する」は反応しません
+4. さらに`onInit`の`try`・`catch`・`finally`を外して`hideMask()`を最後に置くと、スピナーが消えなくなり、この記事の冒頭の症状を再現できます
+
+この例では、エラーメッセージを`textContent`で出しているので、HTMLエスケープは要りません。`innerHTML`で出す場合は、後の「注意点」を見てください。
+
 ## 切り分けの見方
 
 フォームHTMLすら表示されない場合は、`doGet`やHTMLテンプレートの生成で止まっている可能性があります。
@@ -133,6 +277,11 @@ function buildSteppers() {
 - 初期化処理の中で例外を握りつぶすだけにせず、`console.error`にも残す
 - スピナーを表示する関数と解除する関数は、画面全体で呼び方を統一する
 - `innerHTML`へエラーメッセージを出す場合は<Term>HTMLエスケープ</Term>を行い、<Term>XSS</Term>を避ける
+
+## この対策で足りない場面
+
+- **使う場面**：フォームは出るのにスピナーが止まらない、選択肢が空のまま、という「画面の組み立て」で止まる症状
+- **足りない場面**：フォームのHTMLすら出ない、`/exec`を開くと真っ白のまま、という症状は、ここで扱う初期化の例外ではありません。`doGet`やサーバー側の処理、またはGoogle側の遅れを疑います（[GAS Webアプリが時々止まる原因を、空の比べ物で切り分ける](/articles/gas/gas-webapp-intermittent-hang-control-comparison)）。`google.script.run`の応答がいつまでも返ってこない場合は、成功・失敗どちらの関数もなかなか呼ばれないので、一定時間で「時間がかかっています」と出す仕組みを別に用意します
 
 ## 関連記事
 

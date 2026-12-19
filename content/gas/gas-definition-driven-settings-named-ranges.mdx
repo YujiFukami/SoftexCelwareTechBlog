@@ -5,13 +5,25 @@ slug: "gas-definition-driven-settings-named-ranges"
 tags: ["GAS", "Google Apps Script", "Googleスプレッドシート", "設定管理", "名前付き範囲", "入力規則"]
 description: "設定項目の定義配列を唯一の正として、設定シートの行、名前付き範囲、プルダウン、説明列を安全に自動構築する設計を解説します。"
 date: "2026-09-24"
+updated: "2026-12-19"
 ---
 
 GASの業務アプリでは、Webhook URLやON/OFFスイッチなど、利用者が変更する値をスプレッドシートの設定シートへ置くことがあります。項目が増えるたびに手作業で行や名前付き範囲を追加すると、作り忘れや参照先のずれが起きます。
 
-解決策は、設定項目を定義配列へ集約し、シートをその定義から生成することです。シートを直接編集するのではなく、定義を更新してセットアップ関数を再実行します。
+解決策は、設定項目を定義配列（項目名・初期値・説明などを並べたJavaScriptの配列）へ集約し、シートをその定義から生成することです。シートの行や名前付き範囲を手で足すのではなく、定義を更新してセットアップ関数を再実行します。
+
+このとき、セットアップ関数は「冪等（べきとう）」にしておきます。冪等とは、何度実行しても同じ結果になることです。1回目は足りないものを作り、2回目以降は何も壊さず、足りない分だけを足します。
+
+**この記事の前提**
+
+- 対象：GASで作った業務ツールの設定（通知先のURL、ON/OFFなど）を、利用者にスプレッドシート上で変えてもらいたい人
+- 必要なもの：Googleアカウントと、設定を置くスプレッドシート
+- 動かす場所：スプレッドシートの「拡張機能 → Apps Script」で開くエディタ。セットアップ関数はエディタから実行します
+- 確認した時期：2026年12月
 
 ## 定義配列を唯一の正にする
+
+「唯一の正」とは、設定項目の一覧を正しく持っている場所を、この定義配列の1か所だけにする、という意味です。シートの行や名前付き範囲は、この配列から作られる「写し」として扱います。
 
 ```js
 const CONFIG_DEFINITIONS = [
@@ -69,23 +81,26 @@ valueCell.setValue(definition.defaultValue);
 
 ## 名前付き範囲はずれていたら張り直す
 
-`setNamedRange`は同名の名前付き範囲を上書きしません。既存範囲が別セルを指している場合は、いったん削除して正しいセルへ作り直します。
+利用者が行を並べ替えたり、名前付き範囲を手で編集したりすると、名前付き範囲が別のセルを指していることがあります。セットアップのたびに、指している先を確かめ、ずれていれば正しいセルへ付け替えます。
+
+同じ名前で`setNamedRange`をもう一度呼んだときの動き（上書きされるかどうか）は、公式の説明にははっきり書かれていません。そこで、無ければ`setNamedRange`で作り、既にあれば`NamedRange`の`setRange`で付け替える、と分けておくと確実です。
 
 ```js
-const current = existing[definition.name];
-if (current) {
+const target = sheet.getRange(row, CONFIG_VALUE_COLUMN);
+const current = existing[definition.name];  // 名前 → NamedRange の対応表から探す
+
+if (!current) {
+  spreadsheet.setNamedRange(definition.name, target);
+} else {
   const range = current.getRange();
-  const sameCell = range.getSheet().getName() === sheet.getName()
+  const sameCell = range.getSheet().getSheetId() === sheet.getSheetId()
     && range.getRow() === row
     && range.getColumn() === CONFIG_VALUE_COLUMN;
-  if (!sameCell) current.remove();
-}
-if (!current || !sameCell) {
-  spreadsheet.setNamedRange(definition.name, sheet.getRange(row, CONFIG_VALUE_COLUMN));
+  if (!sameCell) current.setRange(target);
 }
 ```
 
-実装では`sameCell`のスコープを整理し、削除後に必ず新しい範囲を作るようにします。名前付き範囲を手で直す運用にしないことがポイントです。
+名前付き範囲を手で直す運用にしないことがポイントです。
 
 ## 読み出しは二重のフォールバックにする
 
@@ -105,4 +120,199 @@ config[definition.key] = castConfigValue_(raw, definition);
 
 `SpreadsheetApp.getUi()`はスプレッドシート画面から実行した場合には使えますが、エディタやトリガーからの実行では例外になることがあります。セットアップの本体はUIに依存させず、結果をログへ残し、UI通知は`try/catch`で補助的に行います。
 
-定義配列を唯一の正にし、既存値を守る冪等なセットアップにすれば、開発中の項目追加と顧客環境への初回構築を同じ仕組みで扱えます。
+## 全体のコード（そのまま試せる形）
+
+ここまでの部品をつないだ全体です。新しいスプレッドシートの Apps Script エディタに貼り、`setupProject`を実行します。
+
+```js
+// ===== 設定項目の定義（ここだけを書き換える）=====
+const CONFIG_DEFINITIONS = [
+  {
+    key: 'discordWebhookUrl',
+    label: 'Discordチャンネルwebhook',
+    name: 'CFG_DISCORD_WEBHOOK_URL',
+    defaultValue: '',
+    type: 'text',
+    plainText: true,
+    note: '通知先チャンネルのWebhook URL。'
+  },
+  {
+    key: 'notifyEnabled',
+    label: '通知実行',
+    name: 'CFG_NOTIFY_ENABLED',
+    defaultValue: 'OFF',
+    type: 'list',
+    choices: ['ON', 'OFF'],
+    note: 'OFFの間は送信しない。'
+  }
+];
+
+const CONFIG_SHEET_NAME = '設定';
+const CONFIG_FIRST_ROW = 2;      // 1行目は見出し
+const CONFIG_LABEL_COLUMN = 2;   // B列：項目名
+const CONFIG_VALUE_COLUMN = 3;   // C列：値
+const CONFIG_NOTE_COLUMN = 4;    // D列：説明
+
+// ===== セットアップ（エディタから何度実行してもよい）=====
+function setupProject() {
+  const spreadsheet = getSpreadsheet_();
+  const messages = [];
+  const sheet = ensureConfigSheet_(spreadsheet, messages);
+  ensureConfigRows_(sheet, messages);
+  ensureNamedRanges_(spreadsheet, sheet, messages);
+  Logger.log(messages.length ? messages.join('\n') : '変更はありませんでした。');
+}
+
+function getSpreadsheet_() {
+  return SpreadsheetApp.getActiveSpreadsheet();
+}
+
+// 空白（全角も含む）を除き、小文字にそろえる
+function normalizeLabel_(label) {
+  return String(label).replace(/[\s\u3000]/g, '').toLowerCase();
+}
+
+function ensureConfigSheet_(spreadsheet, messages) {
+  let sheet = spreadsheet.getSheetByName(CONFIG_SHEET_NAME);
+  if (!sheet) {
+    sheet = spreadsheet.insertSheet(CONFIG_SHEET_NAME);
+    sheet.getRange(1, CONFIG_LABEL_COLUMN, 1, 3).setValues([['項目', '値', '説明']]);
+    messages.push('設定シートを作りました。');
+  }
+  return sheet;
+}
+
+// 正規化した項目名 → 行番号 の対応表
+function rowsByLabel_(sheet) {
+  const map = {};
+  const last = sheet.getLastRow();
+  if (last < CONFIG_FIRST_ROW) return map;
+  const labels = sheet.getRange(CONFIG_FIRST_ROW, CONFIG_LABEL_COLUMN, last - CONFIG_FIRST_ROW + 1, 1).getValues();
+  labels.forEach(function (r, i) {
+    if (r[0] !== '') map[normalizeLabel_(r[0])] = CONFIG_FIRST_ROW + i;
+  });
+  return map;
+}
+
+// 足りない行だけ足す。既にある行の値と説明は書き換えない
+function ensureConfigRows_(sheet, messages) {
+  const rows = rowsByLabel_(sheet);
+  CONFIG_DEFINITIONS.forEach(function (definition) {
+    let row = rows[normalizeLabel_(definition.label)];
+    if (!row) {
+      row = Math.max(sheet.getLastRow() + 1, CONFIG_FIRST_ROW);
+      sheet.getRange(row, CONFIG_LABEL_COLUMN).setValue(definition.label);
+      const valueCell = sheet.getRange(row, CONFIG_VALUE_COLUMN);
+      if (definition.plainText) valueCell.setNumberFormat('@');  // 値より先に書式
+      valueCell.setValue(definition.defaultValue);
+      sheet.getRange(row, CONFIG_NOTE_COLUMN).setValue(definition.note || '');
+      rows[normalizeLabel_(definition.label)] = row;
+      messages.push('行を追加しました：' + definition.label);
+    }
+    if (definition.type === 'list') {
+      const rule = SpreadsheetApp.newDataValidation()
+        .requireValueInList(definition.choices, true)
+        .build();
+      sheet.getRange(row, CONFIG_VALUE_COLUMN).setDataValidation(rule);
+    }
+  });
+}
+
+// 名前付き範囲が無ければ作り、別のセルを指していれば付け替える
+function ensureNamedRanges_(spreadsheet, sheet, messages) {
+  const rows = rowsByLabel_(sheet);
+  const existing = {};
+  spreadsheet.getNamedRanges().forEach(function (nr) { existing[nr.getName()] = nr; });
+
+  CONFIG_DEFINITIONS.forEach(function (definition) {
+    const row = rows[normalizeLabel_(definition.label)];
+    if (!row) return;
+    const target = sheet.getRange(row, CONFIG_VALUE_COLUMN);
+    const current = existing[definition.name];
+
+    if (!current) {
+      spreadsheet.setNamedRange(definition.name, target);
+      messages.push('名前付き範囲を作りました：' + definition.name);
+      return;
+    }
+
+    let sameCell = false;
+    try {
+      const range = current.getRange();
+      sameCell = range.getSheet().getSheetId() === sheet.getSheetId()
+        && range.getRow() === row
+        && range.getColumn() === CONFIG_VALUE_COLUMN
+        && range.getNumRows() === 1
+        && range.getNumColumns() === 1;
+    } catch (e) {
+      sameCell = false;  // 指す先のシートが消えているなど
+    }
+    if (!sameCell) {
+      current.setRange(target);
+      messages.push('名前付き範囲を付け替えました：' + definition.name);
+    }
+  });
+}
+
+// ===== 読み出し（通知の処理などから呼ぶ）=====
+function readConfig_() {
+  const spreadsheet = getSpreadsheet_();
+  const sheet = spreadsheet.getSheetByName(CONFIG_SHEET_NAME);
+  const byLabel = {};
+  if (sheet && sheet.getLastRow() >= CONFIG_FIRST_ROW) {
+    sheet.getRange(CONFIG_FIRST_ROW, CONFIG_LABEL_COLUMN, sheet.getLastRow() - CONFIG_FIRST_ROW + 1, 2)
+      .getValues()
+      .forEach(function (r) {
+        if (r[0] !== '') byLabel[normalizeLabel_(r[0])] = r[1];
+      });
+  }
+
+  const config = {};
+  CONFIG_DEFINITIONS.forEach(function (definition) {
+    let raw = byLabel[normalizeLabel_(definition.label)];
+    if (raw === undefined || raw === '') {
+      raw = readNamedRange_(spreadsheet, definition.name);
+    }
+    config[definition.key] = castConfigValue_(raw, definition);
+  });
+  return config;
+}
+
+function readNamedRange_(spreadsheet, name) {
+  try {
+    const range = spreadsheet.getRangeByName(name);
+    return range ? range.getValue() : '';
+  } catch (e) {
+    return '';
+  }
+}
+
+// ON/OFF の項目は表記ゆれを吸収して true / false にする
+function castConfigValue_(raw, definition) {
+  if (raw === undefined || raw === null || raw === '') raw = definition.defaultValue;
+  if (definition.type === 'list' && definition.choices.join(',') === 'ON,OFF') {
+    return ['on', 'true', '1', '有効', 'はい'].indexOf(String(raw).trim().toLowerCase()) >= 0;
+  }
+  return String(raw).trim();
+}
+
+// 動作確認用：設定の読み出し結果をログに出す
+function testReadConfig() {
+  Logger.log(JSON.stringify(readConfig_()));
+}
+```
+
+動かし方と、うまくいったときの見え方です。
+
+1. エディタで`setupProject`を選んで実行し、権限を許可します
+2. 「設定」シートができ、B列に項目名、C列に値、D列に説明が入ります。「通知実行」のC列はON/OFFのプルダウンになります。「データ → 名前付き範囲」を開くと、`CFG_DISCORD_WEBHOOK_URL`と`CFG_NOTIFY_ENABLED`がC列のセルを指しています
+3. もう一度`setupProject`を実行すると、ログに「変更はありませんでした。」と出ます。これが冪等になっている確認です
+4. C列の値を書き換えてから`testReadConfig`を実行すると、`{"discordWebhookUrl":"","notifyEnabled":true}`のように、読み出した設定がログに出ます
+5. 定義配列に項目を1つ足して`setupProject`を実行すると、その行だけが追加され、既に入れた値はそのまま残ります
+
+## 使う場面／使わない場面
+
+- **使う場面**：設定項目が増えていく業務ツールで、利用者にはシートで値を変えてもらい、開発側は項目の追加を確実にしたいとき。開発中の項目追加と、別のスプレッドシートへの初回構築を同じ関数で済ませたいとき
+- **使わない場面**：APIキーやパスワードのような秘密の値。シートは共有した人全員に見えてしまうので、スクリプトプロパティに置きます。この記事の例のWebhook URLも、知っている人ならだれでも投稿できるので、シートを共有する範囲には注意します。また、設定が2〜3個で今後も増えないなら、定義配列まで作らず、シートに直接置く方が簡単です
+
+定義配列を唯一の正にし、既存値を守る冪等なセットアップにすれば、開発中の項目追加と、別のスプレッドシートへの初回構築を同じ仕組みで扱えます。

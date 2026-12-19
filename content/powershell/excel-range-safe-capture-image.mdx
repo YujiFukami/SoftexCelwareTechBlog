@@ -5,6 +5,7 @@ slug: "excel-range-safe-capture-image"
 tags: ["PowerShell", "Excel", "COM", "System.Drawing", "openpyxl", "公開リスク"]
 description: "過去に作ったExcelツールの画面を実績紹介に使うとき、画面全体の撮影ではファイル名やシート名まで写り、xlsmを開くとマクロも動きます。マクロを止めて読み取り専用で開き、セル範囲だけをPNGにする方法と、仮のデータのシートを見分ける方法を説明します。"
 date: "2026-11-16"
+updated: "2026-12-19"
 ---
 
 過去に作った<Term>Excel</Term>ツールの実際の画面を、実績紹介のサムネイルに使いたいことがあります。ただし、次の問題があります。
@@ -13,15 +14,27 @@ date: "2026-11-16"
 - `.xlsm`を開くと、`Workbook_Open`などのマクロが動いてしまう
 - 納品したファイルには、お客様の実データ（実名、口座、取引先）が多く含まれる
 
-そこで、次の3段階で進めました。
+そこで、次の3段階で進めます。
 
 1. <Term>COM</Term>でExcelを読み取り専用、マクロ無効で開き、セル範囲だけを画像にする（保存せずに閉じる）
 2. 画像に残った個人情報は、<Term>System.Drawing</Term>でモザイクや白塗りにする
 3. 使う前に<Term>openpyxl</Term>で全シートを調べ、「仮のデータ」らしいシートだけを候補にする
 
+**この記事の前提**
+
+- 対象：手元のExcelファイルから、公開してよい部分だけを画像にしたい人
+- 必要なもの：Windows と、デスクトップ版のExcel（COMで動かすため）。3段階目だけ Python と openpyxl を使います
+- 動かす場所：1・2段階目は Windows PowerShell 5.1 のスクリプト（.ps1）、3段階目は Python のスクリプトとして、コマンドラインから実行します
+- 確認した時期：2026年12月（Microsoft 365 のExcel）。架空のデータで作ったブックで、3つのスクリプトを動かして確かめました
+
+<figure>
+  <img src="/articles/powershell/excel-range-safe-capture-image/range-capture-mosaic.png" alt="架空のデータの表をセル範囲だけPNGにした画像と、その名前の列にモザイクをかけた画像を左右に並べた比較。どちらもタイトルバーやシート見出しは写っていない" />
+  <figcaption>左が1段階目で撮ったセル範囲だけのPNG、右が2段階目で名前の列にモザイクをかけたものです（架空のデータ）。</figcaption>
+</figure>
+
 ## セル範囲だけをPNGにする
 
-<Term>PowerShell</Term>のスクリプトです。日本語を含む場合は、UTF-8 BOM付きで保存します。
+<Term>PowerShell</Term>のスクリプトです。日本語を含む場合は、UTF-8 BOM付きで保存します（Windows PowerShell 5.1 は、BOMの無いファイルの日本語を読み違えるため）。
 
 ~~~powershell
 param([string]$Path, [string]$Sheet, [string]$Range, [string]$Out)
@@ -51,27 +64,113 @@ try {
 
 セル範囲を一度グラフに貼り付けてから書き出すので、タイトルバーやシート見出しは写りません。読み取り専用で開くので、元のファイルも変わりません。
 
+`capture-range.ps1`という名前で保存し、コマンドラインから次のように実行します。ファイルのパスは、`C:\`から始まる完全なパスで書きます（相対パスにすると、Excelは PowerShell の今いるフォルダではなく、自分の既定のフォルダを基準に探すことがあるため）。
+
+~~~powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\capture-range.ps1 `
+  -Path "C:\work\sample.xlsm" -Sheet "サンプル" -Range "A1:E8" -Out "C:\work\range.png"
+~~~
+
+`C:\work\range.png`ができ、開くと指定したセル範囲だけが写っていれば成功です（上の図の左側）。
+
 ## 個人情報をモザイクや白塗りで消す
 
 モザイクは、ブロックごとに中心の1画素の色で塗りつぶして作ります（`Bitmap.GetPixel`で色を取り、`FillRectangle`で塗る）。白塗りは`FillRectangle([Brushes]::White, ...)`です。
 
+次のスクリプトは、画像の中の四角い範囲（左上の座標`X`・`Y`、幅`W`、高さ`H`。単位は画素）にモザイクをかけます。
+
+~~~powershell
+param([string]$In, [string]$Out, [int]$X, [int]$Y, [int]$W, [int]$H, [int]$Block = 8)
+$ErrorActionPreference = 'Stop'
+Add-Type -AssemblyName System.Drawing
+$src = [System.Drawing.Bitmap]::FromFile($In)
+$bmp = New-Object System.Drawing.Bitmap -ArgumentList $src   # 写してから元を閉じる（ファイルを掴んだままにしない）
+$src.Dispose()
+$right  = [Math]::Min($X + $W, $bmp.Width)    # 画像からはみ出す分は切り詰める
+$bottom = [Math]::Min($Y + $H, $bmp.Height)
+$g = [System.Drawing.Graphics]::FromImage($bmp)
+for ($by = $Y; $by -lt $bottom; $by += $Block) {
+  for ($bx = $X; $bx -lt $right; $bx += $Block) {
+    $bw = [Math]::Min($Block, $right - $bx)
+    $bh = [Math]::Min($Block, $bottom - $by)
+    $color = $bmp.GetPixel($bx + [int][Math]::Floor($bw / 2), $by + [int][Math]::Floor($bh / 2))   # ブロックの中心の色
+    $brush = New-Object System.Drawing.SolidBrush $color
+    $g.FillRectangle($brush, $bx, $by, $bw, $bh)
+    $brush.Dispose()
+  }
+}
+$g.Dispose()
+$bmp.Save($Out, [System.Drawing.Imaging.ImageFormat]::Png)
+$bmp.Dispose()
+~~~
+
+`mosaic.ps1`として保存し、たとえば次のように実行します。座標は、画像をペイントなどで開くと画面の下に出る位置で確かめます。
+
+~~~powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\mosaic.ps1 `
+  -In "C:\work\range.png" -Out "C:\work\range-mosaic.png" -X 75 -Y 18 -W 70 -H 140
+~~~
+
+モザイクは、ブロックが小さいと文字の形が残ることがあります。読めては困る名前や番号は、モザイクより白塗りの方が確実です。
+
 ## 仮のデータのシートを見分ける
 
-openpyxl（`read_only=True, data_only=True`）で全シートのセルを調べ、シートごとに「仮らしい語の数」「実データらしい語の数」「文字のセルの数」を集計します。
+openpyxl（`read_only=True, data_only=True`）で全シートのセルを調べ、シートごとに「仮らしい語の数」「実データらしい語の数」「文字のセルの数」を集計します。openpyxl はファイルの中身を読むだけなので、マクロは動きません。
 
 | 判定 | 正規表現の例 |
 |---|---|
 | 仮らしい語 | `名前\d`、`法人[A-Z]`、`商品\d`、`テスト`、`サンプル`、`○○`、`example` |
 | 実データらしい語 | `株式会社`、`㈱`、`有限会社`、`@`、`銀行`、`支店`、`病院`、電話番号の形 |
 
-仮らしい語が多く、実データらしい語が0のシートだけを撮影の候補にします。実際には、仮のデータを持っていたファイルは全体の約1割でした。残りは、アイコンなどで代用する前提で計画します。
+仮らしい語が多く、実データらしい語が0のシートだけを撮影の候補にします。この判定はあくまで目安なので、候補になったシートも、撮った画像を目で確認してから使います。
+
+次の`find_dummy_sheets.py`は、この集計をするスクリプトです。「多い」の目安は3件以上にしています。
+
+~~~python
+# find_dummy_sheets.py：ブックの全シートを調べ、仮のデータらしいシートを探す
+import re
+import sys
+from openpyxl import load_workbook
+
+DUMMY = re.compile(r"名前\d|法人[A-Z]|商品\d|テスト|サンプル|○○|example", re.IGNORECASE)
+REAL = re.compile(r"株式会社|㈱|有限会社|@|銀行|支店|病院|0\d{1,4}-\d{1,4}-\d{4}")
+
+wb = load_workbook(sys.argv[1], read_only=True, data_only=True)  # マクロは動かない
+for ws in wb.worksheets:
+    dummy = real = texts = 0
+    for row in ws.iter_rows(values_only=True):
+        for value in row:
+            if isinstance(value, str):
+                texts += 1
+                dummy += bool(DUMMY.search(value))
+                real += bool(REAL.search(value))
+    verdict = "撮影の候補" if dummy >= 3 and real == 0 else "使わない"
+    print(f"{ws.title}\t仮らしい語 {dummy}\t実データらしい語 {real}\t文字のセル {texts}\t{verdict}")
+wb.close()
+~~~
+
+`pip install openpyxl`のあと、`python find_dummy_sheets.py "C:\work\sample.xlsm"`のように実行すると、シートごとに1行ずつ出ます。架空のブックでは、次のようになりました。
+
+~~~text
+サンプル	仮らしい語 21	実データらしい語 0	文字のセル 26	撮影の候補
+Other	仮らしい語 1	実データらしい語 2	文字のセル 3	使わない
+~~~
+
+過去の納品物をまとめて調べると、仮のデータを持っているファイルは多くありません（筆者が調べた例では全体の約1割でした）。残りは、アイコンや解説図などで代用する前提で計画します。
 
 ## 注意点
 
 - **図形は範囲の外からも写り込む**：テキストボックスなどの図形は、範囲の外に置かれていても写ることがあります。撮った画像は必ず目で確認します
-- **シート名は写らないが、表の中身は別に確認する**：範囲だけを撮るので、シート名に地名が入っていても写りません
+- **シート名は写らないが、表の中身は別に確認する**：範囲だけを撮るので、シート名に地名が入っていても写りません。表の中の値は、上の判定や目視で確かめます
 - **お客様のファイルを増やさない**：開く前にコピーを作る必要はありません。読み取り専用で開けば、元のファイルは変わりません
 - **大きなフォルダの検索は一覧を作ってから**：毎回`Get-ChildItem -Recurse`で探すと遅いので、最初にファイルの一覧を作り、その一覧から探します
+- **Excelを残さない**：途中でエラーが出ると、画面に出ないExcelが残ることがあります。タスクマネージャーで確かめ、後片付けは関連記事の方法を使います
+
+## 使う場面と使わない場面
+
+- 向いている：過去のExcelツールの画面を、実績紹介や記事のサムネイルに少しだけ使いたいとき
+- 向かない：お客様の実データしか入っていないファイル。モザイクで消す所が多いと、何の画面か伝わりません。架空のデータで画面を作り直すか、解説図で代わりに説明します
+- 向かない：公開の許可を取っていない納品物。技術的に隠せても、使ってよいかは先に確認します
 
 ## 関連記事
 

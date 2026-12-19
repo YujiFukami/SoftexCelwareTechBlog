@@ -221,12 +221,19 @@ Public Function IsArray1D(ByRef Array1D As Variant, _
 End Function
 
 Public Function ConvArray1D_Start1(Array1D As Variant) As Variant
-'開始要素番号が0の一次元配列を開始要素番号1に変換する
+'一次元配列を開始要素番号1の配列に変換する
 '20221027
+'20261219 要素が0個の配列と、開始番号が0・1以外の配列でエラーになる不具合を修正
 'https://www.softex-celware.com/post/convarray1d_start1
     
     '引数チェック
     If IsArray1D(Array1D) = False Then Exit Function
+    If UBound(Array1D, 1) < LBound(Array1D, 1) Then
+        '要素が0個の配列（空の文字列をSplitした結果など）は、
+        '要素が0個のVariant配列（Array()）を返す
+        ConvArray1D_Start1 = Array()
+        Exit Function
+    End If
     If LBound(Array1D, 1) = 1 Then
 '        MsgBox "開始要素番号が1なので変換の必要はありません", vbExclamation
         ConvArray1D_Start1 = Array1D
@@ -234,14 +241,15 @@ Public Function ConvArray1D_Start1(Array1D As Variant) As Variant
     End If
     
     '処理
-    Dim N      As Long:    N = UBound(Array1D, 1)
-    Dim Output As Variant: ReDim Output(1 To N + 1)
+    Dim Start  As Long:    Start = LBound(Array1D, 1) '元の配列の開始番号
+    Dim N      As Long:    N = UBound(Array1D, 1) - Start + 1 '要素数
+    Dim Output As Variant: ReDim Output(1 To N)
     Dim I      As Long
-    For I = 1 To N + 1
-        If IsObject(Array1D(I - 1)) = True Then
-            Set Output(I) = Array1D(I - 1)
+    For I = 1 To N
+        If IsObject(Array1D(Start + I - 1)) = True Then
+            Set Output(I) = Array1D(Start + I - 1)
         Else
-            Output(I) = Array1D(I - 1)
+            Output(I) = Array1D(Start + I - 1)
         End If
     Next
     

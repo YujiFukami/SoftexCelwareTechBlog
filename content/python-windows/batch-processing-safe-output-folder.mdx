@@ -5,13 +5,21 @@ slug: "batch-processing-safe-output-folder"
 tags: ["Python", "Windows", "一括処理", "安全設計", "非破壊", "tkinter"]
 description: "画像や帳票をフォルダ単位で一括変換するときに、元ファイルを上書きしないための別フォルダ出力、実行前の上書き確認、入力チェックの設計パターンを整理します。"
 date: "2026-06-23"
+updated: "2026-12-19"
 ---
 
 <Term>Python</Term>で画像や帳票を一括変換するツールを作るとき、最も避けたいのは**元ファイルを壊すこと**です。
 
 特に、Pythonやコマンド操作に慣れていない利用者へ渡すツールでは、「変換できること」以上に「失敗しても元データが残ること」が重要になります。
 
-この記事では、一括処理ツールで使い回しやすい安全設計として、別フォルダ出力、非破壊処理、上書き確認、入力チェックをまとめます。
+この記事では、一括処理ツールで使い回しやすい安全設計として、別フォルダ出力、非破壊処理（元ファイルに一切書き込まないこと）、上書き確認、入力チェックをまとめます。最後に、フォルダ内の画像をまとめて白黒にする、そのまま動く例を載せます。
+
+**この記事の前提**
+
+- 対象：Pythonで、フォルダ内のファイルをまとめて変換するツールを作り、ほかの人にも使ってもらいたい人
+- 必要なもの：Windows と Python 3.8 以降（tkinter は、python.org の Windows 版インストーラーで入れた場合は標準で入っています）。例では画像を扱うので Pillow（`pip install pillow`）も使います
+- 動かす場所：`.py` ファイルとして保存し、コマンドプロンプトなどで `python ファイル名.py` と実行します
+- 確認した時期：2026年12月（Windows 11、Python 3 で確認）
 
 ## 課題
 
@@ -40,11 +48,26 @@ date: "2026-06-23"
 
 ## 実装例
 
-出力フォルダを元フォルダ直下に作り、変換関数には入力パスと出力パスを明示して渡します。
+出力フォルダを元フォルダ直下に作り、変換関数には入力パスと出力パスを明示して渡します。次のコードは、選んだフォルダの JPEG・PNG 画像をまとめて白黒にし、`_converted` フォルダへ保存する例です。変換の中身（`to_gray`）を差し替えれば、ほかの一括処理にも使えます。
 
 ```python
 import os
-from tkinter import messagebox
+import tkinter as tk
+from tkinter import filedialog, messagebox
+
+from PIL import Image  # pip install pillow
+
+IMAGE_EXTS = (".jpg", ".jpeg", ".png")
+
+
+def is_safe_output_name(name):
+    # 「元フォルダの直下に作る1つのフォルダ名」だけを許す
+    if name in (".", ".."):
+        return False
+    if os.path.basename(name) != name:  # \ / や C: を含む
+        return False
+    return not any(ch in name for ch in '<>:"/\\|?*')
+
 
 def run_batch(src_folder, output_name, targets, convert_one):
     if not src_folder or not os.path.isdir(src_folder):
@@ -55,13 +78,15 @@ def run_batch(src_folder, output_name, targets, convert_one):
     if not output_name:
         messagebox.showerror("エラー", "出力フォルダー名を入力してください。")
         return
+    if not is_safe_output_name(output_name):
+        messagebox.showerror("エラー", "出力フォルダー名には、記号（\\ / : * ? \" < > |）や . .. を使えません。")
+        return
 
     if not targets:
         messagebox.showerror("エラー", "処理対象の画像ファイルがありません。")
         return
 
     output_dir = os.path.join(src_folder, output_name)
-    os.makedirs(output_dir, exist_ok=True)
 
     existing = [
         os.path.basename(path)
@@ -79,12 +104,59 @@ def run_batch(src_folder, output_name, targets, convert_one):
         if not ok:
             return
 
+    os.makedirs(output_dir, exist_ok=True)
+
+    failed = []
     for path in targets:
         out_path = os.path.join(output_dir, os.path.basename(path))
-        convert_one(path, out_path)
+        try:
+            convert_one(path, out_path)
+        except Exception as e:  # 1件の失敗で全体を止めない
+            failed.append(f"{os.path.basename(path)}: {e}")
+
+    done = len(targets) - len(failed)
+    if failed:
+        messagebox.showwarning(
+            "一部失敗",
+            f"{done}件を保存しました。{len(failed)}件は失敗しました（元ファイルはそのままです）。\n\n"
+            + "\n".join(failed[:10]),
+        )
+    else:
+        messagebox.showinfo("完了", f"{done}件を保存しました。\n{output_dir}")
+
+
+def to_gray(src, dst):
+    # 例：白黒にする。読み込むのは src だけ、保存するのは dst だけ
+    with Image.open(src) as im:
+        im.convert("L").save(dst)
+
+
+def main():
+    root = tk.Tk()
+    root.withdraw()
+    src_folder = filedialog.askdirectory(title="画像のあるフォルダーを選んでください")
+    if not src_folder:
+        return
+    targets = sorted(
+        os.path.join(src_folder, name)
+        for name in os.listdir(src_folder)
+        if name.lower().endswith(IMAGE_EXTS)
+    )
+    run_batch(src_folder, "_converted", targets, to_gray)
+
+
+if __name__ == "__main__":
+    main()
 ```
 
-`convert_one` の中では、必ず `out_path` に保存します。入力ファイルへ直接保存しないようにすれば、変換途中で失敗しても元ファイルは残ります。
+`convert_one`（この例では `to_gray`）の中では、必ず `out_path` に保存します。入力ファイルへ直接保存しないようにすれば、変換途中で失敗しても元ファイルは残ります。1件ずつ `try` で囲んでいるので、壊れた画像が1枚混ざっていても、残りは処理され、最後に失敗した件数とファイル名が表示されます。
+
+動かし方と、うまくいったときの見え方です。
+
+1. 上のコードを `batch_gray.py` として保存し、`python batch_gray.py` で実行します
+2. フォルダを選ぶ画面が出るので、試しに画像を2〜3枚コピーしたフォルダを選びます
+3. 「完了　3件を保存しました。」のように出て、選んだフォルダの中に `_converted` フォルダができ、白黒の画像が入っていれば成功です。元の画像は色付きのまま残っています
+4. もう一度実行すると、「出力先に同名ファイルが存在します。（3件）」と、実行前に1回だけ確認が出ます
 
 ## 実装のポイント
 
@@ -93,6 +165,8 @@ def run_batch(src_folder, output_name, targets, convert_one):
 出力先を完全な自由入力にすると、利用者が別の重要フォルダを指定してしまう可能性があります。
 
 一括変換ツールでは、まず `元フォルダ\_converted` のように、元フォルダ直下の出力専用フォルダへ固定する方が安全です。
+
+出力フォルダ名を入力欄で受け取る場合は、名前の中身も確かめます。`os.path.join(元フォルダ, 名前)` は、名前が `.` なら元フォルダそのものを指し、`C:\別の場所` のような絶対パスなら元フォルダを無視してそちらを指します。`.` と入力されると出力先が元フォルダになり、上書き確認に「はい」と答えた時点で元ファイルが上書きされます。上のコードの `is_safe_output_name` は、これを防ぐために、区切り文字や `.`・`..` を含む名前を最初に断っています。
 
 ### 上書き確認は実行前に1回だけ行う
 
@@ -105,6 +179,15 @@ def run_batch(src_folder, output_name, targets, convert_one):
 処理に入ってからエラーを出すより、フォルダ未選択、出力名空欄、対象ファイルなしを最初に止める方が安全です。
 
 一括処理では、変換前チェックを厚くすることで、途中失敗の原因を減らせます。
+
+### 書きかけのファイルを残したくない場合
+
+保存の途中で落ちると、出力先に壊れたファイルが残ることがあります（元ファイルは無事です）。これも避けたい場合は、いったん `名前.tmp` のような仮の名前で保存し、保存が終わってから `os.replace(仮の名前, 本当の名前)` で置き換えます。
+
+## 使う場面／使わない場面
+
+- **使う場面**：画像の変換、帳票のPDF化、ファイル名の付け替えなど、フォルダ単位でまとめて処理し、結果を新しいファイルとして作るツール。特に、Pythonに慣れていない人に渡すツール
+- **使わない場面**：元ファイルそのものを直すことが目的の処理（ファイルの中身の一括置換など）。この場合は別フォルダ出力ではなく、処理の前に元フォルダ全体をコピーしてバックアップを取る形にします。また、数万件を扱う処理では、実行前の同名チェックに時間がかかるので、出力先を毎回新しい日時付きのフォルダにして、同名チェックそのものを不要にする手もあります
 
 ## 関連記事
 

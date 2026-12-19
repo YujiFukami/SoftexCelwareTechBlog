@@ -5,15 +5,23 @@ slug: "tab-state-preserving-ui"
 tags: ["バニラJS", "タブUI", "状態管理", "料金計算", "フォーム"]
 description: "見積額、予算、手取りなど複数モードを持つ計算ツールで、タブごとに金額や設定を保存・復元するUIパターンです。"
 date: "2026-05-29"
+updated: "2026-12-19"
 ---
 
 ## はじめに
 
-計算モードをタブで切り替えるUIでは、タブを戻したときに入力値が消えると比較作業がしづらくなります。
+計算モードをタブで切り替えるUIでは、タブを戻したときに入力値が消えると比較作業がしづらくなります。たとえば「見積額から手取りを出す」タブで 80,000 円を試したあと、「手取りから見積額を出す」タブを見て戻ってきたら、50,000 円に戻っていた、という状態です。
 
 金額だけでなく、消費税の有無、料率、<Term>端数処理</Term>などの設定も、モードごとに保持したい場面があります。
 
 この記事では、[ココナラ見積・手取り・予算逆算ツール](/tools/coconala-fee-calculator)で使った、タブごとの入力状態保持パターンを整理します。
+
+**この記事の前提**
+
+- 対象：1つの入力フォームを、タブで複数の計算モードに切り替えて使う画面を作っている人
+- 必要な知識：HTML のフォームと、JavaScript でのイベント処理の基本
+- 動かす場所：ブラウザの JavaScript だけで動きます（ライブラリは使いません）
+- 確認した時期：2026年12月。記事後半の例は、デスクトップ版の Chrome で動きを確かめました
 
 ## 使う場面
 
@@ -24,30 +32,20 @@ date: "2026-05-29"
 
 ## 状態オブジェクトを持つ
 
-モード名をキーにした状態オブジェクトを持ち、タブを離れる前に保存し、移動後に復元します。
+モード名をキーにした状態オブジェクトを持ち、タブを離れる前に保存し、移動後に復元します。入力欄は1組だけで、タブごとに中身を入れ替えるのがこの方法の要点です。
 
 ```javascript
 const state = {
   mode: "fromEstimate",
   modeInputs: {
-    fromEstimate: {
-      amount: "50,000",
-      taxMode: "taxable",
-      roundingMode: "round",
-    },
-    fromBudget: {
-      amount: "200,000",
-      taxMode: "taxable",
-      roundingMode: "round",
-    },
-    fromNet: {
-      amount: "150,000",
-      taxMode: "taxable",
-      roundingMode: "round",
-    },
+    fromEstimate: { amount: "50,000", feeRate: "20", roundingMode: "round" },
+    fromNet:      { amount: "40,000", feeRate: "20", roundingMode: "floor" },
+    fromBudget:   { amount: "60,000", feeRate: "5",  roundingMode: "round" },
   },
 };
 ```
+
+`modeInputs` の各モードには、そのタブで保存したい項目を**全部**持たせます。実際のツールでは、このほかに消費税の有無や税率も同じ形で持っています。
 
 ## タブ切替時の流れ
 
@@ -62,10 +60,7 @@ const state = {
 function saveCurrentModeInputs() {
   state.modeInputs[state.mode] = {
     amount: amountInput.value,
-    taxMode: form.taxMode.value,
-    buyerFeeRate: form.buyerFeeRate.value,
-    sellerFeeRate: form.sellerFeeRate.value,
-    taxRate: form.taxRate.value,
+    feeRate: form.feeRate.value,
     roundingMode: form.roundingMode.value,
   };
 }
@@ -73,10 +68,19 @@ function saveCurrentModeInputs() {
 function restoreModeInputs(mode) {
   const inputs = state.modeInputs[mode];
   amountInput.value = inputs.amount;
-  form.taxMode.value = inputs.taxMode;
+  form.feeRate.value = inputs.feeRate;
   form.roundingMode.value = inputs.roundingMode;
 }
+
+function switchMode(nextMode) {
+  saveCurrentModeInputs();      // 1. 今のタブの入力を保存
+  state.mode = nextMode;        // 2. モードを切り替える
+  restoreModeInputs(nextMode);  // 3. 次のタブの入力を戻す
+  render();                     // 4. 戻した値で計算し直す
+}
 ```
+
+1 と 2 の順番を逆にすると、今のタブの入力が次のタブの欄に保存されてしまいます。また、保存する項目と復元する項目は必ずそろえます。保存だけして復元し忘れた項目は、前のタブの値が画面に残ったまま、次のタブの計算に使われます。
 
 復元後に再計算することで、画面表示と内部状態のずれを防ぎます。
 
@@ -92,6 +96,120 @@ function restoreModeInputs(mode) {
 
 料金計算ツールでは、現在タブだけを戻す方が比較作業を邪魔しにくいです。
 
+## 動く例
+
+ここまでの部品をまとめた例です。次の内容を `tab-state.html` などの名前で保存し、ブラウザで開きます。料率や計算式は説明用の架空のものです。
+
+```html
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>タブごとに入力を保つ計算ツール</title>
+<style>
+  .tabs button[aria-selected="true"] { font-weight: bold; border-bottom: 3px solid #36c; }
+  label { display: block; margin: 8px 0; }
+</style>
+</head>
+<body>
+<div class="tabs">
+  <button type="button" data-mode="fromEstimate">見積額から</button>
+  <button type="button" data-mode="fromNet">手取りから</button>
+  <button type="button" data-mode="fromBudget">予算から</button>
+</div>
+
+<form id="calc">
+  <label><span id="amountLabel"></span> <input id="amount" inputmode="numeric"> 円</label>
+  <label>手数料率 <input name="feeRate" size="4"> %</label>
+  <label>端数
+    <select name="roundingMode">
+      <option value="round">四捨五入</option>
+      <option value="floor">切り捨て</option>
+      <option value="ceil">切り上げ</option>
+    </select>
+  </label>
+  <button type="button" id="reset">このタブだけ戻す</button>
+</form>
+<p id="result"></p>
+
+<script>
+const DEFAULTS = {
+  fromEstimate: { amount: "50,000", feeRate: "20", roundingMode: "round" },
+  fromNet:      { amount: "40,000", feeRate: "20", roundingMode: "floor" },
+  fromBudget:   { amount: "60,000", feeRate: "5",  roundingMode: "round" },
+};
+const LABELS = { fromEstimate: "見積額", fromNet: "手取りの希望額", fromBudget: "相手の予算" };
+
+const state = {
+  mode: "fromEstimate",
+  modeInputs: structuredClone(DEFAULTS),
+};
+
+const form = document.getElementById("calc");
+const amountInput = document.getElementById("amount");
+
+function saveCurrentModeInputs() {
+  state.modeInputs[state.mode] = {
+    amount: amountInput.value,
+    feeRate: form.feeRate.value,
+    roundingMode: form.roundingMode.value,
+  };
+}
+
+function restoreModeInputs(mode) {
+  const inputs = state.modeInputs[mode];
+  amountInput.value = inputs.amount;
+  form.feeRate.value = inputs.feeRate;
+  form.roundingMode.value = inputs.roundingMode;
+}
+
+function switchMode(nextMode) {
+  saveCurrentModeInputs();      // 1. 今のタブの入力を保存
+  state.mode = nextMode;        // 2. モードを切り替える
+  restoreModeInputs(nextMode);  // 3. 次のタブの入力を戻す
+  render();                     // 4. 戻した値で計算し直す
+}
+
+function render() {
+  document.querySelectorAll(".tabs button").forEach((b) => {
+    b.setAttribute("aria-selected", String(b.dataset.mode === state.mode));
+  });
+  document.getElementById("amountLabel").textContent = LABELS[state.mode];
+
+  const amount = Number(amountInput.value.replace(/,/g, ""));
+  const rate = Number(form.feeRate.value) / 100;
+  const round = Math[form.roundingMode.value];
+  let text;
+  if (state.mode === "fromEstimate") text = `手取り ${round(amount * (1 - rate)).toLocaleString()} 円`;
+  if (state.mode === "fromNet") text = `見積額 ${round(amount / (1 - rate)).toLocaleString()} 円`;
+  if (state.mode === "fromBudget") text = `見積額 ${round(amount / (1 + rate)).toLocaleString()} 円`;
+  document.getElementById("result").textContent = text;
+}
+
+document.querySelectorAll(".tabs button").forEach((b) => {
+  b.addEventListener("click", () => switchMode(b.dataset.mode));
+});
+form.addEventListener("input", render);
+document.getElementById("reset").addEventListener("click", () => {
+  state.modeInputs[state.mode] = { ...DEFAULTS[state.mode] };
+  restoreModeInputs(state.mode);
+  render();
+});
+
+restoreModeInputs(state.mode);
+render();
+</script>
+</body>
+</html>
+```
+
+確かめ方：
+
+1. 「見積額から」タブで金額を `80,000` に変えると、「手取り 64,000 円」になる
+2. 「手取りから」タブに移ると、そのタブの値（40,000 円、端数は切り捨て）が出る
+3. 「見積額から」に戻ったとき、`80,000` のまま残っていれば成功です
+4. 「このタブだけ戻す」を押すと、今のタブだけが最初の値に戻り、ほかのタブの値は変わりません
+
 ## 関連UI
 
 タブごとの入力状態を保持すると、スマートフォンでも同じ条件を行き来しやすくなります。
@@ -103,6 +221,11 @@ function restoreModeInputs(mode) {
 [ココナラ見積・手取り・予算逆算ツール](/tools/coconala-fee-calculator)では、3つの計算モードそれぞれで金額、消費税ありなし、料率、端数処理を保持するようにしています。
 
 公開アプリは[こちら](https://coconala-fee-calculator.vercel.app/)、ソースは[GitHub](https://github.com/YujiFukami/coconala-fee-calculator)で確認できます。
+
+## 使う場面／使わない場面
+
+- **使う場面**：同じ入力欄を、モードによって意味を変えて使い回す画面。モードの数が少なく、項目がほぼ共通なときに向きます
+- **使わない場面**：タブごとに入力項目がまったく違うなら、タブごとに別のフォームを置き、表示・非表示を切り替えるだけで値は残ります。再読み込みしても値を残したいときは、`state` を `localStorage` に保存する処理を足します
 
 ## まとめ
 

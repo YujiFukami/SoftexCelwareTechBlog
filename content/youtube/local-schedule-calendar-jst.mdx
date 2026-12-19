@@ -5,26 +5,36 @@ slug: "local-schedule-calendar-jst"
 tags: ["YouTube Data API", "JavaScript", "タイムゾーン", "カレンダー", "ローカルHTML"]
 description: "収集用Nodeスクリプトと表示用HTMLを分け、YouTubeやCSVの投稿予定を一覧化します。Zと+09:00の正規化、取得時刻と現在時刻の分離、秘密情報を出力しない構成を解説します。"
 date: "2026-11-02"
+updated: "2026-12-19"
 ---
 
-予約投稿が増えると、媒体ごとの管理画面を開いて予定を確認する作業が増えます。収集用のNodeスクリプトで情報を集め、ローカルHTMLへ渡せば、読み取り専用のカレンダーを作れます。
+予約投稿が増えると、媒体ごとの管理画面を開いて予定を確認する作業が増えます。収集用の<Term>Node.js</Term>スクリプトで情報を集め、パソコンの中に置いたHTMLファイル（ローカルHTML）へ渡せば、読み取り専用のカレンダーを作れます。
 
-<Term>YouTube Data API</Term>の認証を持つ収集側と、一覧を表示するだけのページを分けます。APIキーやトークンをHTMLへ埋め込みません。
+このとき困りやすいのが日付のずれです。APIから返る日時は世界標準時（UTC）のことが多く、そのまま日付だけを切り出すと、日本時間の朝9時より前の予定が前の日に並びます。この記事では、収集側と表示側の分け方と、日本時間（JST）への揃え方をまとめます。
+
+**この記事の前提**
+
+- 対象：YouTubeの予約投稿や、CSVで管理している投稿予定を、1つの画面で見たい人
+- 必要なもの：Node.js（18以降を想定）と、ブラウザー（Chrome で確認）。YouTubeから集める場合は<Term>YouTube Data API</Term>の認証
+- 動かす場所：収集はパソコンのコマンドラインで`node`を実行し、表示はHTMLファイルをブラウザーで直接開きます（`file://`）
+- 確認した時期：2026年12月。記事のコードはNode.jsとChromeで、架空の予定を使って動かして確かめました
+
+<Term>YouTube Data API</Term>の認証を持つ収集側と、一覧を表示するだけのページを分けます。APIキーやトークンをHTMLへ埋め込みません。HTMLは誰かに見せたり別の場所へコピーしたりしやすいので、秘密情報を持たせない方が安全です。
 
 ## 表示用データだけを書き出す
 
-収集結果には、ID、媒体、タイトル、状態、予定日時、リンク、取得時刻を含めます。file://で開くページなら、JSONをfetchする代わりに、表示データを代入するJSをscript srcで読む方法があります。ローカルファイルからの読み込み挙動は利用ブラウザーで確認します。
+収集結果には、ID、媒体、タイトル、状態、予定日時、リンク、取得時刻を含めます。file://で開くページなら、JSONをfetchする代わりに、表示データを代入するJSファイルを`<script src>`で読む方法があります。Chromeでは、file://のページからfetchで別のファイルを読もうとすると止められるためです。ローカルファイルからの読み込み挙動は利用ブラウザーで確認します。
 
 ~~~js
 const serialized = JSON.stringify(schedule).replace(/</g, "\\u003c");
 const dataScript = `window.SCHEDULE = ${serialized};\n`;
 ~~~
 
-Node側でこの文字列をUTF-8ファイルへ保存します。タイトルはページ上でtextContentへ入れ、外部由来の文字列をinnerHTMLへ直接渡しません。リンクも許可したURL形式を検査します。
+Node側でこの文字列をUTF-8ファイルへ保存します。`<`を`\u003c`に置き換えるのは、タイトルに`</script>`のような文字列が入っていても、ページのscriptタグを途中で閉じさせないためです。タイトルはページ上でtextContentへ入れ、外部由来の文字列をinnerHTMLへ直接渡しません（<Term>XSS</Term>の対策）。リンクも許可したURL形式を検査します。
 
 ## タイムゾーン付き日時を収集側で揃える
 
-Zと+09:00は異なる表記ですが、同じ瞬間を表せます。例えば`2026-11-06T12:00:00Z`は日本時間の同日21時です。ページを開いたPCの時間帯で再解釈せず、収集側でAsia/Tokyoのdate・timeを作ります。
+末尾の`Z`は「UTC（世界標準時）」、`+09:00`は「UTCより9時間進んだ時刻（日本時間）」という意味です。表記は違っても、同じ瞬間を表せます。例えば`2026-11-06T12:00:00Z`は日本時間の同日21時です。ページを開いたPCの時間帯で再解釈せず、収集側でAsia/Tokyo（日本時間）のdate・timeを作ります。
 
 ~~~js
 function toJstFields(value) {
@@ -47,6 +57,19 @@ function toJstFields(value) {
 }
 ~~~
 
+最初の正規表現で「日付・時刻・タイムゾーンがそろった形か」を確かめ、次に「2月30日」のような存在しない日付をはじきます。最後に`Intl.DateTimeFormat`で、日本時間の年・月・日・時・分を取り出します。
+
+入力と結果は、次のようになります。
+
+| 入力 | date | time |
+| --- | --- | --- |
+| `2026-11-06T12:00:00Z` | 2026-11-06 | 21:00 |
+| `2026-11-06T15:30:00Z` | 2026-11-07（日本時間では翌日） | 00:30 |
+| `2026-11-07T09:00:00+09:00` | 2026-11-07 | 09:00 |
+| `2028-02-29T00:00:00+09:00`（閏日） | 2028-02-29 | 00:00 |
+| `2026-02-29T00:00:00Z` | エラー（存在しない日付） | |
+| `2026-11-06T12:00:00`（タイムゾーンなし） | エラー | |
+
 タイムゾーンのないCSVの日時は、この関数へそのまま渡しません。「日本時間として読む」など入力規約を決め、形式・日付を検査してから+09:00付きの値へ変換します。
 
 ## 取得時刻と今日の判定を分ける
@@ -57,9 +80,96 @@ function toJstFields(value) {
 
 動画の長さやタイトルのハッシュタグだけでは、Shortsか通常動画かを確定できません。自分の台帳の種別を使い、判断できないものは未分類にします。
 
+## 最小の構成で試す
+
+ここまでの部品を、そのまま動く2つのファイルにまとめます。予定は架空のものを直接書いています。実際に使うときは、この部分をYouTube Data APIやCSVから集める処理に置き換えます。
+
+同じフォルダに次の`collect.mjs`を作ります。`toJstFields`は、上のコードをそのまま貼ります。
+
+~~~js
+// collect.mjs：投稿予定を集めて、表示用の schedule-data.js を書き出す
+import { writeFileSync } from "node:fs";
+
+// ここに上の toJstFields 関数を貼る
+
+// 本来は YouTube Data API や CSV から集める。ここでは架空の予定を直接書く
+const collected = [
+  { id: "yt-001", media: "YouTube", title: "Excelの小技 <第1回>", status: "予約",
+    publishAt: "2026-11-06T12:00:00Z", url: "https://www.youtube.com/watch?v=EXAMPLE0001" },
+  { id: "yt-002", media: "YouTube", title: "月末の締め作業を短くする", status: "予約",
+    publishAt: "2026-11-06T15:30:00Z", url: "https://www.youtube.com/watch?v=EXAMPLE0002" },
+  { id: "csv-001", media: "ブログ", title: "記事の公開", status: "予約",
+    publishAt: "2026-11-07T09:00:00+09:00", url: "https://example.com/posts/1" },
+];
+
+const schedule = {
+  generatedAt: new Date().toISOString(),
+  items: collected.map(item => ({ ...item, ...toJstFields(item.publishAt) })),
+};
+const serialized = JSON.stringify(schedule).replace(/</g, "\\u003c");
+const dataScript = `window.SCHEDULE = ${serialized};\n`;
+writeFileSync("schedule-data.js", dataScript, "utf8");
+console.log(schedule.items.map(i => `${i.publishAt} -> ${i.date} ${i.time}`).join("\n"));
+~~~
+
+表示用の`calendar.html`も、同じフォルダに作ります。
+
+~~~html
+<!DOCTYPE html>
+<html lang="ja">
+<head><meta charset="utf-8"><title>投稿予定</title></head>
+<body>
+  <h1>投稿予定（日本時間）</h1>
+  <p id="info"></p>
+  <ul id="list"></ul>
+  <script src="schedule-data.js"></script>
+  <script>
+    const jstDate = new Intl.DateTimeFormat("en-CA", {
+      timeZone: "Asia/Tokyo", year: "numeric", month: "2-digit", day: "2-digit",
+    });
+    const today = jstDate.format(new Date()); // 開いた時点の「今日」（日本時間）
+    const data = window.SCHEDULE;
+    const hours = (Date.now() - new Date(data.generatedAt).getTime()) / 3600000;
+    document.getElementById("info").textContent =
+      `今日：${today}　データの取得：${Math.floor(hours)}時間前` +
+      (hours >= 24 ? "（古いので集め直してください）" : "");
+
+    const list = document.getElementById("list");
+    for (const item of data.items) {
+      const li = document.createElement("li");
+      li.textContent = `${item.date} ${item.time} [${item.media}] ${item.title}` +
+        (item.date === today ? "（今日）" : "");
+      if (/^https:\/\//.test(item.url)) {        // https のリンクだけを許可する
+        const a = document.createElement("a");
+        a.href = item.url; a.textContent = " 開く"; a.target = "_blank"; a.rel = "noreferrer";
+        li.append(a);
+      }
+      list.append(li);
+    }
+  </script>
+</body>
+</html>
+~~~
+
+そのフォルダでコマンドラインを開き、`node collect.mjs`を実行します。次のように出て、`schedule-data.js`ができれば成功です。
+
+~~~text
+2026-11-06T12:00:00Z -> 2026-11-06 21:00
+2026-11-06T15:30:00Z -> 2026-11-07 00:30
+2026-11-07T09:00:00+09:00 -> 2026-11-07 09:00
+~~~
+
+続けて`calendar.html`をダブルクリックしてブラウザーで開くと、3件の予定が日本時間の日付と時刻で並びます。2件目はUTCでは11月6日ですが、日本時間の`2026-11-07 00:30`として出ます。タイトルの`<第1回>`も、タグとして解釈されずに文字のまま表示されます。
+
 ## ずれやすい日付でテストする
 
 UTCの午後から日本時間の翌日に変わる例、Zと+09:00で同じ瞬間を表す例、閏日、月末、タイムゾーンなし入力、古いデータを翌日に開く場合を確認します。カレンダー側のタイムゾーンを変えても、同じ予定が同じ日本時間の枠に出ることを確かめます。
+
+## 使う場面と使わない場面
+
+- 向いている：自分や少人数のチームで、複数の媒体の予約投稿をまとめて眺めたいとき。サーバーを用意せず、ファイルを開くだけで見られます
+- 向かない：予定をその画面から変更したいとき。この構成は読み取り専用です。変更は各媒体の管理画面で行います
+- 向かない：外出先のスマートフォンなど、別の端末から見たいとき。Googleカレンダーへ書き出すなど、共有できる仕組みを選びます
 
 ## 関連記事
 

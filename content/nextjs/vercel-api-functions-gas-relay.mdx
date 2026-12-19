@@ -5,9 +5,24 @@ slug: "vercel-api-functions-gas-relay"
 tags: ["Vercel", "GAS", "スプレッドシートDB", "Node.js", "テスト", "ビルド不要"]
 description: "GASのHtmlServiceで作った画面をVercelへ移すとき、Next.jsを使わず、素のHTMLとVercelのAPI関数だけで構成する方法です。GASの合言葉をブラウザに出さない中継の作り方と、追加パッケージなしで偽のGASを使って通しテストする方法を説明します。"
 date: "2026-11-25"
+updated: "2026-12-19"
 ---
 
 <Term>Google Apps Script</Term>のHtmlServiceで作った画面を<Term>Vercel</Term>へ移したいとき、Next.jsにするほどではない場合の構成です。`node_modules`もビルドもなしで、GASの合言葉（APIトークン）はブラウザに出しません。
+
+データはこれまでどおりスプレッドシートに置き、GASをその読み書きの窓口（API）として使います。Vercelの役目は、画面のファイルを配ることと、ブラウザからの依頼にトークンを付けてGASへ渡す「中継」だけです。
+
+**この記事の前提**
+
+- 対象：GASのWebアプリ（HtmlServiceの画面）を、表示が速く、URLを自由に決められるVercelへ移したい人
+- 必要なもの：Vercelのアカウント、GASをWebアプリとしてデプロイできる権限、手元のテスト用に Node.js 22 以降
+- 動かす場所：`web/` の中身はVercel、`gas/` の中身はApps Scriptのプロジェクト（clasp などで送る）、テストは手元のパソコン
+- 確認した時期：2026年12月。下の中継のコードと通しテストは、手元の Node.js 24 で、偽のGASを相手に動くことを確かめました
+
+<figure>
+  <img src="/articles/nextjs/vercel-api-functions-gas-relay/relay-structure.png" alt="ブラウザ、Vercel、GAS、スプレッドシートを左から並べた構成図。ブラウザはVercelのapi/call.jsにfnとargsを送り、Vercelはトークンを付けてGASのdoPostへ送る。GASはスプレッドシートを読み書きする。トークンはVercelとGASの間でしか使わない" />
+  <figcaption>ブラウザが話す相手はVercelだけです。GASのURLとトークンはVercelの環境変数に置き、ブラウザには出しません。</figcaption>
+</figure>
 
 ## 構成
 
@@ -24,19 +39,101 @@ gas/                ← doPost(e) で { token, fn, args } を受けて処理す�
 
 - 環境変数は、GASのWebアプリのURL（`/exec`）と、GASのスクリプトプロパティと同じ値のトークンの2つ
 - API関数はCommonJS（`module.exports = async (req, res) => {}`）で書き、`package.json`は不要。`req.body`は、JSONなら解析済みで渡される
-- 公開用のGETは`Cache-Control: s-maxage=10`でCDNにキャッシュさせる
-- `vercel.json`で`functions: { "api/*.js": { "maxDuration": 30 } }`にする。GASの初回の起動とロック待ちで、10秒を超えることがある
-- URLにキーを載せるなら、全ページに`Referrer-Policy: no-referrer`を付ける
+- 公開用のGETは`Cache-Control: s-maxage=10`でCDNにキャッシュさせる（10秒の間に何人が開いても、GASを呼ぶのは1回で済む）
+- `vercel.json`で`functions: { "api/*.js": { "maxDuration": 30 } }`にする。GASの初回の起動とロック待ちで、1回の呼び出しが10秒を超えることがある。2026年12月の公式の説明では、今の既定の上限は300秒（Fluid compute が有効な場合）ですが、明示しておくと、古い設定のプロジェクトでも同じ動きになり、GASが固まったときに待ち続ける時間の上限にもなります
+- URLにキーを載せるなら、全ページに`Referrer-Policy: no-referrer`を付ける（ほかのサイトへのリンクを開いたとき、キー付きのURLが相手に伝わらないようにする）
 
-GASへのPOSTは302で転送されるので、次のように呼びます。
+## Vercel側のコード
+
+GASへのPOSTは302で転送され、転送先で結果が返ります。そのため `redirect: "follow"` を付けて呼びます。共通の処理は `_gas.js` にまとめます。
 
 ~~~js
-const res = await fetch(process.env.GAS_API_URL, {
+// api/_gas.js（「_」で始まるので、関数としては公開されない）
+async function callGas(fn, args) {
+  const res = await fetch(process.env.GAS_API_URL, {
+    method: "POST",
+    redirect: "follow", // GAS は 302 で結果の置き場所へ転送する
+    headers: { "Content-Type": "text/plain;charset=utf-8" },
+    body: JSON.stringify({ token: process.env.GAS_API_TOKEN, fn, args }),
+  });
+  const text = await res.text();
+  try {
+    return JSON.parse(text);
+  } catch {
+    return { ok: false, code: "bad_response" }; // GAS のエラー画面（HTML）が返ったとき
+  }
+}
+
+function sendResult(res, result) {
+  if (result.ok) return res.status(200).json(result);
+  const status = result.code === "forbidden" ? 403 : 500;
+  return res.status(status).json({ ok: false, code: result.code || "error" });
+}
+
+module.exports = { callGas, sendResult };
+~~~
+
+ブラウザから呼ぶ入口です。呼べる関数を許可リストで絞るので、GAS側にある関数でも、ここに書いていないものはブラウザから呼べません。
+
+~~~js
+// api/call.js（POST /api/call に { fn, args } を送る）
+const { callGas, sendResult } = require("./_gas");
+
+// ブラウザから呼んでよい GAS の関数だけを並べる
+const ALLOWED = new Set(["apiListItems", "apiSaveItem"]);
+
+module.exports = async (req, res) => {
+  if (req.method !== "POST") {
+    return res.status(405).json({ ok: false, code: "method_not_allowed" });
+  }
+  const { fn, args } = req.body || {};
+  if (!ALLOWED.has(fn)) {
+    return res.status(400).json({ ok: false, code: "unknown_fn" });
+  }
+  sendResult(res, await callGas(fn, Array.isArray(args) ? args : []));
+};
+~~~
+
+だれでも見てよい一覧は、GETにしてCDNにキャッシュさせます。
+
+~~~js
+// api/public.js（GET /api/public。だれでも見てよい一覧）
+const { callGas, sendResult } = require("./_gas");
+
+module.exports = async (req, res) => {
+  const result = await callGas("apiPublicList", []);
+  if (result.ok) res.setHeader("Cache-Control", "s-maxage=10"); // CDN に10秒キャッシュさせる
+  sendResult(res, result);
+};
+~~~
+
+`vercel.json` は、画面の振り分け、関数の制限時間、ヘッダーをまとめて書きます。
+
+~~~json
+{
+  "rewrites": [
+    { "source": "/staff", "destination": "/index.html" },
+    { "source": "/admin", "destination": "/index.html" }
+  ],
+  "functions": { "api/*.js": { "maxDuration": 30 } },
+  "headers": [
+    {
+      "source": "/(.*)",
+      "headers": [{ "key": "Referrer-Policy", "value": "no-referrer" }]
+    }
+  ]
+}
+~~~
+
+Vercelのプロジェクトの設定で、Root Directory を `web`、Framework Preset を Other にし、環境変数 `GAS_API_URL`（GASのWebアプリの `/exec` で終わるURL）と `GAS_API_TOKEN` を登録します。画面の JavaScript からは、次のように呼びます。
+
+~~~js
+const res = await fetch("/api/call", {
   method: "POST",
-  redirect: "follow",
-  headers: { "Content-Type": "text/plain;charset=utf-8" },
-  body: JSON.stringify({ token: process.env.GAS_API_TOKEN, fn, args }),
+  headers: { "Content-Type": "application/json" },
+  body: JSON.stringify({ fn: "apiListItems", args: [] }),
 });
+const result = await res.json(); // 例：{ ok: true, data: [["ボールペン", 3]] }
 ~~~
 
 ## GAS側の要点
@@ -45,11 +142,128 @@ const res = await fetch(process.env.GAS_API_URL, {
 - トークンが違うときは`{ ok: false, code: "bad_token" }`、権限がないときは`code: "forbidden"`を返し、Vercel側で500や403に変換する
 - `doGet`はデータを返さず`{ ok: true }`だけにする
 
+これをまとめると、次のようになります。`apiListItems` などの中身（シートを読み書きする関数）は、別のファイルにある前提です。スクリプトプロパティに `API_TOKEN`（Vercelの `GAS_API_TOKEN` と同じ値）を登録し、「ウェブアプリ」としてデプロイします。
+
+~~~js
+// gas/Api.gs
+function apiActions_() {
+  // 対応表は関数の中で作る（トップレベルの定数だと、読み込み順で undefined になることがある）
+  return {
+    apiListItems: apiListItems,
+    apiSaveItem: apiSaveItem,
+    apiPublicList: apiPublicList,
+  };
+}
+
+function doPost(e) {
+  var out;
+  try {
+    var body = JSON.parse(e.postData.contents);
+    var token = PropertiesService.getScriptProperties().getProperty("API_TOKEN");
+    var actions = apiActions_();
+    if (!token || body.token !== token) {
+      out = { ok: false, code: "bad_token" };
+    } else if (!Object.prototype.hasOwnProperty.call(actions, body.fn)) {
+      out = { ok: false, code: "unknown_fn" };
+    } else {
+      out = { ok: true, data: actions[body.fn].apply(null, body.args || []) };
+    }
+  } catch (err) {
+    out = { ok: false, code: err.code || "error" }; // 権限がない関数は code: "forbidden" を付けて throw する
+  }
+  return ContentService.createTextOutput(JSON.stringify(out))
+    .setMimeType(ContentService.MimeType.JSON);
+}
+
+function doGet() {
+  // データは返さない
+  return ContentService.createTextOutput(JSON.stringify({ ok: true }))
+    .setMimeType(ContentService.MimeType.JSON);
+}
+~~~
+
+`hasOwnProperty` で確かめているのは、`toString` のような、どのオブジェクトにも最初からある名前で呼ばれても動かないようにするためです。
+
 ## 追加パッケージなしで通しテストする
 
 1. **偽のGAS**：Node.jsの`vm.createContext`に、SpreadsheetApp、PropertiesService、LockService、CacheService、ContentServiceなどの最小限の偽物を入れ、本物の`gas/*.gs`を`vm.runInContext`で読み込みます。シートは2次元配列で表し、`getRange`、`getValues`、`setValues`、`getLastRow`程度を用意すれば足ります
 2. **偽のGASをHTTPで立てる**：GASのURLを`http://localhost:xxxx/exec`に向け、本物の`web/api/*.js`を、`res.status().json()`だけを足したNode.jsのHTTPサーバーで動かします。Vercelと同じ呼ばれ方になります
-3. **画面の確認**：Chromeを`--headless=new --remote-debugging-port=9333`で起動し、Node.js 22以降に組み込みの`WebSocket`でDevTools Protocolに接続します。スマホの画面サイズにして、クリックし、スクリーンショットを撮ります。JavaScriptのエラーがないことも確認できます。Puppeteerは不要です
+3. **画面の確認**：Chromeを`--headless=new --remote-debugging-port=9333`で起動し、Node.js 22以降に組み込みの`WebSocket`でDevTools Protocol（Chromeを外から操作するための仕組み）に接続します。スマホの画面サイズにして、クリックし、スクリーンショットを撮ります。JavaScriptのエラーがないことも確認できます。Puppeteerは不要です
+
+1と2の最小の形は次のとおりです（抜粋）。シートを使う関数を試すときは、`SpreadsheetApp` などの偽物を `ctx` に足します。画面の確認（3）は長くなるので省いています。
+
+~~~js
+// test/relay-test.js（node test/relay-test.js で動かす。追加のパッケージは不要）
+const http = require("http");
+const vm = require("vm");
+const fs = require("fs");
+const path = require("path");
+const root = path.join(__dirname, "..");
+
+// 1. 偽のGAS：GASの機能のうち、使う分だけの偽物を入れて、本物の .gs を読み込む
+const ctx = {
+  PropertiesService: { getScriptProperties: () => ({ getProperty: () => "test-token" }) },
+  ContentService: {
+    MimeType: { JSON: "json" },
+    createTextOutput: (text) => ({ text, setMimeType() { return this; } }),
+  },
+};
+vm.createContext(ctx);
+for (const f of fs.readdirSync(path.join(root, "gas")).filter((f) => f.endsWith(".gs"))) {
+  vm.runInContext(fs.readFileSync(path.join(root, "gas", f), "utf8"), ctx);
+}
+
+// 2. 偽のGASをHTTPで立てる（本物と同じく、POSTの結果は302の転送先で返す）
+const results = {};
+let seq = 0;
+const server = http.createServer((req, res) => {
+  let body = "";
+  req.on("data", (c) => (body += c));
+  req.on("end", () => {
+    if (req.method === "POST" && req.url === "/exec") {
+      const id = ++seq;
+      results[id] = ctx.doPost({ postData: { contents: body } }).text;
+      res.writeHead(302, { Location: "/result?id=" + id });
+      return res.end();
+    }
+    const id = new URL(req.url, "http://localhost").searchParams.get("id");
+    res.writeHead(200, { "Content-Type": "application/json" });
+    res.end(results[id]);
+  });
+});
+
+server.listen(0, async () => {
+  process.env.GAS_API_URL = `http://localhost:${server.address().port}/exec`;
+  process.env.GAS_API_TOKEN = "test-token";
+  const call = require(path.join(root, "web/api/call.js"));
+
+  // Vercel の res のうち、使う分だけを真似る
+  const fakeRes = () => {
+    const r = { headers: {}, setHeader(k, v) { r.headers[k] = v; },
+      status(s) { r.statusCode = s; return r; }, json(o) { r.body = o; return r; } };
+    return r;
+  };
+
+  for (const body of [{ fn: "apiListItems" }, { fn: "evil" }]) {
+    const res = fakeRes();
+    await call({ method: "POST", body }, res);
+    console.log(body.fn, res.statusCode, JSON.stringify(res.body));
+  }
+  server.close();
+});
+~~~
+
+`node test/relay-test.js` を実行し、次のように出れば、Vercelの関数 → GAS の通り道が動いています。2行目は、許可リストにない関数が断られたことを示します（`apiListItems` の結果は、自分の関数が返す値になります）。
+
+~~~text
+apiListItems 200 {"ok":true,"data":[["ボールペン",3]]}
+evil 400 {"ok":false,"code":"unknown_fn"}
+~~~
+
+## 使う場面／使わない場面
+
+- **使う場面**：GASとスプレッドシートのデータはそのままで、画面だけを速く・URLを整えて公開したいとき。画面が数枚で、ビルドの仕組みやパッケージの管理を持ち込みたくないとき
+- **使わない場面**：画面が多く、部品の使い回しやログインの仕組みが要るとき（Next.js などのフレームワークの方が楽です）。データが増えて、GASの1回の呼び出しが毎回数秒かかるようになったとき（スプレッドシートから本物のデータベースへの移行を考えます）
 
 ## 関連記事
 

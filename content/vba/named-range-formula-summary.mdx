@@ -5,17 +5,36 @@ slug: "named-range-formula-summary"
 tags: ["Excel VBA", "名前定義", "集計", "数式", "保守性"]
 description: "VBAで集計一覧の行構成を作り、金額はシート単位の名前定義を参照する数式にします。行挿入への追従、シート名の引用、動的な一覧範囲と更新タイミングを解説します。"
 date: "2026-10-28"
+updated: "2026-12-19"
 ---
 
-ひな形から作る詳細シートが増減するブックでは、一覧の行を作る処理と、各シートの合計を反映する処理を分けると保守しやすくなります。<Term>Excel VBA</Term>は一覧の構成を作り、金額の変更はExcelの数式で追従させます。
+ひな形から作る詳細シート（見積や案件ごとの明細のシート）が増えたり減ったりするブックでは、各シートの合計を1枚の一覧シートにまとめたくなります。このとき、合計の値をVBAでコピーすると、詳細シートの金額を直すたびにマクロを動かし直す必要があります。
+
+そこで、一覧の行を作る処理と、各シートの合計を反映する処理を分けます。<Term>Excel VBA</Term>は一覧の構成（どのシートを何行目に並べるか）だけを作り、金額は「各シートの合計セルを参照する数式」にして、Excelの再計算で追従させます。
+
+**この記事の前提**
+
+- 対象：同じ形の詳細シートが何枚もあり、その合計を一覧シートにまとめるマクロを作っている人
+- 必要なもの：Windows版のExcel（マクロ有効ブック .xlsm）
+- 動かす場所：VBE（Alt＋F11）で「挿入 → <Term>標準モジュール</Term>」を選び、記事のコードを貼ります
+- 確認した時期：2026年12月（Microsoft 365 のExcel）。使用例のコードは、架空のシートを作って動かして確かめました
+
+<figure>
+  <img src="/articles/vba/named-range-formula-summary/summary-reference-flow.png" alt="3枚の詳細シートの合計セルに付けたDetailTotalという名前を、一覧シートの数式が参照し、その一覧の範囲に付けたSummaryTableという名前を、別のシートのVLOOKUPが参照している図。シート名の列はVBAが書き、合計の列は数式になっている" />
+  <figcaption>VBAが書くのはシート名の列と名前の付け直しだけです。合計の列は各シートの DetailTotal を参照する数式なので、金額の変更や行の挿入に自動で追いつきます。</figcaption>
+</figure>
 
 ## 合計セルにシート単位の名前を付ける
 
 詳細シートの合計セルに`DetailTotal`のような<Term>名前付き範囲</Term>を設定します。行挿入で合計セルが動いても、名前の参照先が追従するため、一覧側のセル番地を直す作業を減らせます。
 
+名前には「スコープ（その名前が使える範囲）」があります。ブック全体で使える名前（ブック名）と、そのシートの中だけで使える名前（シート単位の名前、ローカル名）です。同じ`DetailTotal`という名前を各シートに持たせたいので、シート単位にします。VBAでは`Worksheet.Names.Add`で追加すると、シート単位の名前になります。
+
 ひな形を複製する場合は、名前のスコープがブック全体ではなく各シートになっていることを確認します。同名のローカル名とブック名が混在するブックでは、どちらを参照しているかも点検します。
 
 ## 値ではなく参照式を書き込む
+
+一覧シートには、合計の値ではなく、次のような参照式を書き込みます。
 
 ~~~vba
 Dim DetailSheet As Worksheet
@@ -26,9 +45,9 @@ ReferenceFormula = "='" & Replace(DetailSheet.Name, "'", "''") & "'!DetailTotal"
 ThisWorkbook.Worksheets("Summary").Range("B2").Formula = ReferenceFormula
 ~~~
 
-シート名は単一引用符で囲み、名前自体に含まれる単一引用符は二重にします。合計値をコピーする場合と違い、詳細シートの入力を直すと、一覧の数式も再計算されます。計算方法が手動の場合は、更新タイミングを別途管理します。
+シート名は単一引用符で囲み、シート名自体に含まれる単一引用符は二重にします。たとえば`Tom's Detail`というシートなら、式は`='Tom''s Detail'!DetailTotal`です。合計値をコピーする場合と違い、詳細シートの入力を直すと、一覧の数式も再計算されます。計算方法が手動の場合は、更新タイミングを別途管理します。
 
-複数行は二次元配列へ式を組み立て、対象範囲へまとめて書けます。`Formula`はA1形式、`FormulaR1C1`はR1C1形式です。行合計を`=SUM(RC2:RC4)`で作るなら後者を使い、式の形式を揃えます。項目名など外部入力の文字列は、数式として評価されないよう別列の文字列として扱います。
+複数行は二次元配列へ式を組み立て、対象範囲へまとめて書けます。`Formula`はA1形式、`FormulaR1C1`はR1C1形式です。行合計を`=SUM(RC2:RC4)`（同じ行の2〜4列目の合計）で作るなら後者を使い、式の形式を揃えます。項目名など外部入力の文字列は、数式として評価されないよう、先頭に`'`を付けるなどして文字列として入れます。
 
 ## 一覧自体の参照範囲も更新する
 
@@ -38,17 +57,111 @@ ThisWorkbook.Worksheets("Summary").Range("B2").Formula = ReferenceFormula
 =IFERROR(VLOOKUP(A2,SummaryTable,COLUMNS(SummaryTable),FALSE),0)
 ~~~
 
-この式は検索列が表の左端、返したい列が右端にある前提です。項目名が重複する場合は先頭だけを返すため、分類との複合キーや重複検査を用意します。配布先が古いExcelなら、利用できる関数を確認してVLOOKUPやINDEX/MATCHを選びます。
+この式は検索列が表の左端、返したい列が右端にある前提です。項目名が重複する場合は先頭だけを返すため、分類との複合キーや重複検査を用意します。`XLOOKUP`はExcel 2021以降とMicrosoft 365で使える関数なので、配布先が古いExcelなら`VLOOKUP`や`INDEX`/`MATCH`を選びます。
+
+## 使用例：一覧を作り直すマクロ
+
+ここまでの考え方を、そのまま動く形にまとめます。`Sample_PrepareDetailSheets`は試し用の架空のシートを作るマクロで、`BuildSummary`が一覧を作り直す本体です。
+
+新しいブックを開き、標準モジュールに次のコードを貼ります。`Sample_PrepareDetailSheets`を1回だけ実行し（カーソルをSubの中に置いてF5）、続けて`BuildSummary`を実行します。
+
+```vba
+'試し用：詳細シート3枚と一覧シートを作り、各詳細シートの合計セルにシート単位の名前を付ける
+Sub Sample_PrepareDetailSheets()
+    Dim Book As Workbook: Set Book = ThisWorkbook
+    Dim SheetNames As Variant: SheetNames = Array("Detail A", "Detail B", "Tom's Detail")
+    Dim Amounts As Variant: Amounts = Array(1200, 3400, 560)
+    Dim I As Long, Sheet As Worksheet
+
+    Application.DisplayAlerts = False
+    For I = 0 To UBound(SheetNames)
+        Set Sheet = Book.Worksheets.Add(After:=Book.Worksheets(Book.Worksheets.Count))
+        Sheet.Name = SheetNames(I)
+        Sheet.Range("A1:B1").Value = Array("品目", "金額")
+        Sheet.Range("A2:B2").Value = Array("サンプル品", Amounts(I))
+        Sheet.Range("A3").Value = "合計"
+        Sheet.Range("B3").Formula = "=SUM(B2:B2)"
+        'シート単位の名前（ローカル名）にする
+        Sheet.Names.Add Name:="DetailTotal", RefersTo:="='" & Replace(Sheet.Name, "'", "''") & "'!$B$3"
+    Next
+    Set Sheet = Book.Worksheets.Add(Before:=Book.Worksheets(1))
+    Sheet.Name = "Summary"
+    Sheet.Range("A1:B1").Value = Array("シート", "合計")
+    Application.DisplayAlerts = True
+End Sub
+
+'本体：一覧の行を作り、金額の列には各シートの DetailTotal を参照する数式を書く
+Sub BuildSummary()
+    Dim Book As Workbook: Set Book = ThisWorkbook
+    Dim Summary As Worksheet: Set Summary = Book.Worksheets("Summary")
+    Dim Sheet As Worksheet
+    Dim RowNo As Long: RowNo = 2
+    Dim Missing As String
+
+    '前回の出力だけを消す（罫線や列幅は残す）
+    Summary.Range("A2:B" & Summary.Rows.Count).ClearContents
+
+    For Each Sheet In Book.Worksheets
+        If Sheet.Name Like "*Detail*" Then
+            If HasLocalName(Sheet, "DetailTotal") Then
+                Summary.Cells(RowNo, 1).Value = "'" & Sheet.Name   '文字列として入れる
+                Summary.Cells(RowNo, 2).Formula = _
+                    "='" & Replace(Sheet.Name, "'", "''") & "'!DetailTotal"
+                RowNo = RowNo + 1
+            Else
+                Missing = Missing & vbLf & Sheet.Name
+            End If
+        End If
+    Next
+
+    '一覧の範囲に名前を付け直す（0件のときも見出しの下の1行を指す）
+    Dim LastRow As Long: LastRow = Application.WorksheetFunction.Max(RowNo - 1, 2)
+    Book.Names.Add Name:="SummaryTable", _
+        RefersTo:="=Summary!$A$2:$B$" & LastRow
+
+    If Len(Missing) > 0 Then
+        MsgBox "DetailTotal という名前が無いシートがあります：" & Missing, vbExclamation
+    End If
+End Sub
+
+Private Function HasLocalName(Sheet As Worksheet, NameText As String) As Boolean
+    Dim Item As Name
+    For Each Item In Sheet.Names   'シート単位の名前だけが入っている
+        If Mid(Item.Name, InStrRev(Item.Name, "!") + 1) = NameText Then
+            HasLocalName = True
+            Exit Function
+        End If
+    Next
+End Function
+```
+
+`Summary`シートが次のようになれば成功です（B列のセルを選ぶと、数式バーに参照式が出ます）。
+
+| A：シート | B：合計（表示） | B列の数式 |
+| --- | --- | --- |
+| Detail A | 1200 | `='Detail A'!DetailTotal` |
+| Detail B | 3400 | `='Detail B'!DetailTotal` |
+| Tom's Detail | 560 | `='Tom''s Detail'!DetailTotal` |
+
+続けて、`Detail A`の2行目に行を挿入して金額100の行を足し、合計の式を`=SUM(B2:B3)`に直すと、`DetailTotal`の参照先が`B3`から`B4`へ移り、一覧の`Detail A`は1300になります。マクロを動かし直す必要はありません。
+
+詳細シートの選び方（ここではシート名に`Detail`を含むもの）と、一覧の列は、自分のブックに合わせて変えます。
 
 ## 作り直すタイミングと書式の扱いを決める
 
 詳細シートを作成・削除した直後に一覧を作り直すと、シートを開くたびに処理するより更新箇所が明確です。手作業でシートを変更する運用なら、一覧の更新ボタンも用意します。
 
-件数が減った場合は以前の出力を残さず、出力担当範囲だけ`ClearContents`で消します。利用者が整えた罫線や列幅まで消さないようにします。合計名がないシートは黙って0と扱わず、不足している名前を知らせます。
+件数が減った場合は以前の出力を残さず、出力担当範囲だけ`ClearContents`で消します。利用者が整えた罫線や列幅まで消さないようにします。合計名がないシートは黙って0と扱わず、使用例の`BuildSummary`のように、不足している名前を知らせます。
 
 ## 確認するケース
 
-詳細の金額変更、行挿入、詳細シートの追加・削除、引用符を含むシート名、一覧の0件・減少を確認します。数式が正しいだけでなく、名前のスコープと実際の参照先を名前の管理画面でも確認すると、参照違いを見つけやすくなります。
+詳細の金額変更、行挿入、詳細シートの追加・削除、引用符を含むシート名、一覧の0件・減少を確認します。数式が正しいだけでなく、名前のスコープと実際の参照先を名前の管理画面（「数式」タブ →「名前の管理」）でも確認すると、参照違いを見つけやすくなります。
+
+## 使う場面と使わない場面
+
+- 向いている：詳細シートの金額をあとから直すことが多く、一覧をいつも最新にしておきたいブック
+- 向かない：詳細シートが数百枚以上あり、参照式の再計算で重くなりがちなブック。月末などに一度だけ集計できればよいなら、値をコピーする方が軽く済みます
+- 向かない：一覧を別のブックやCSVへ渡す場合。数式のままだと参照が切れるので、渡す前に値へ変えます
 
 ## 関連記事
 

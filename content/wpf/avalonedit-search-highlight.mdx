@@ -5,25 +5,38 @@ slug: "avalonedit-search-highlight"
 tags: ["WPF", "AvalonEdit", "検索", "ハイライト", "DocumentColorizingTransformer"]
 description: "AvalonEdit で検索キーワードに一致した箇所を半透明背景でハイライトするための DocumentColorizingTransformer 実装と再描画、パフォーマンス注意点をまとめます。"
 date: "2026-05-09"
+updated: "2026-12-19"
 ---
 
 ## はじめに
 
 <Term>AvalonEdit</Term> は <Term>WPF</Term> でコードエディタやテキストビューアを作るときに便利なライブラリです。検索ボックスと組み合わせる場合、該当キーワードを本文中でハイライトしたくなります。
 
-この用途には、<Term>DocumentColorizingTransformer</Term> を継承して、検索ヒット箇所に背景色を設定する方法が扱いやすいです。シンタックスハイライトとも共存できます。
+この用途には、<Term>DocumentColorizingTransformer</Term>（AvalonEdit が1行ずつ描くときに、色や背景を差し込めるクラス）を継承して、検索ヒット箇所に背景色を設定する方法が扱いやすいです。シンタックスハイライト（言語ごとの文字色）とも共存できます。
+
+**この記事の前提**
+
+- 対象：WPF と AvalonEdit でコードビューアやエディタを作っていて、検索語を目立たせたい人
+- 必要なもの：Visual Studio の WPF プロジェクトと、NuGet の AvalonEdit パッケージ（6.3 で確認）
+- 動かす場所：ハイライト用のクラスは独立した `.cs` ファイル、残りはウィンドウの XAML とコードビハインド（`MainWindow.xaml.cs`）に書きます
+- 確認した時期：2026年12月（.NET 10 の WPF アプリで、下の画像のとおり動くことを確認）
+
+<figure>
+  <img src="/articles/wpf/avalonedit-search-highlight/search-highlight-before-after.png" alt="AvalonEditでC#のコードを表示した画面の比較。左は検索前で構文の色だけ、右は total で検索した後で、total と Total の部分だけ黄色い背景になり、構文の色はそのまま残っている" />
+  <figcaption>左は検索前、右は「total」で検索した後です。一致した所にだけ半透明の黄色が付き、キーワードの赤や青、コメントの緑はそのまま見えます。</figcaption>
+</figure>
 
 ## こんな場面で使えます
 
 - <Term>WPF</Term> + <Term>AvalonEdit</Term> でコードビューアを作る
 - 検索語に一致する箇所を背景色で強調したい
-- XSHD などのシンタックスハイライトと共存させたい
+- XSHD（AvalonEdit の構文色の定義ファイル）などのシンタックスハイライトと共存させたい
 - TextBox の入力に合わせてリアルタイムにハイライトしたい
-- 大量テキストでも可視範囲中心に軽く動かしたい
+- 大量テキストでも軽く動かしたい（`ColorizeLine` は画面に見えている行についてだけ呼ばれます）
 
 ## 実装コード
 
-まず、検索ハイライト用の transformer を作ります。
+まず、検索ハイライト用の transformer（描画のたびに行の見た目を変えるクラス）を作ります。
 
 ```csharp
 using System.Windows.Media;
@@ -102,6 +115,71 @@ private void OnSearchChanged(object sender, TextChangedEventArgs e)
 }
 ```
 
+### ウィンドウ全体の例
+
+上の部品をまとめると、次の形になります。新しい WPF プロジェクトに AvalonEdit を NuGet で入れ、`MainWindow.xaml` と `MainWindow.xaml.cs` をこの内容に置き換えます（名前空間 `HighlightSample` はプロジェクト名に合わせてください）。
+
+```xaml
+<Window x:Class="HighlightSample.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:avalonEdit="http://icsharpcode.net/sharpdevelop/avalonedit"
+        Title="検索ハイライトの例" Width="600" Height="360">
+    <DockPanel>
+        <TextBox x:Name="SearchBox" DockPanel.Dock="Top" Margin="6"
+                 TextChanged="OnSearchChanged" />
+        <avalonEdit:TextEditor x:Name="codeEditor"
+                               FontFamily="Consolas" FontSize="14"
+                               ShowLineNumbers="True" SyntaxHighlighting="C#" />
+    </DockPanel>
+</Window>
+```
+
+```csharp
+using System.Windows;
+using System.Windows.Controls;
+
+namespace HighlightSample
+{
+    public partial class MainWindow : Window
+    {
+        private SearchHighlightTransformer _highlight;
+
+        public MainWindow()
+        {
+            InitializeComponent();
+            codeEditor.Text =
+                "decimal total = 0;\r\n" +
+                "foreach (var item in order.Items)\r\n" +
+                "{\r\n" +
+                "    total += item.Price * item.Quantity;\r\n" +
+                "}\r\n" +
+                "return total; // Total を返す\r\n";
+            InitEditor();
+        }
+
+        private void InitEditor()
+        {
+            _highlight = new SearchHighlightTransformer();
+            codeEditor.TextArea.TextView.LineTransformers.Add(_highlight);
+        }
+
+        public void ApplySearchHighlight(string keyword)
+        {
+            _highlight.Keyword = keyword;
+            codeEditor.TextArea.TextView.Redraw();
+        }
+
+        private void OnSearchChanged(object sender, TextChangedEventArgs e)
+        {
+            ApplySearchHighlight(SearchBox.Text);
+        }
+    }
+}
+```
+
+実行して上の検索ボックスに `total` と打ち、`total` と `Total` の背景が黄色になれば成功です。文字を消すとハイライトも消えます。
+
 ## 設計のポイント
 
 `ChangeLinePart` に渡す `start` と `end` は、行頭からの相対位置ではなく、ドキュメント先頭からの絶対オフセットです。
@@ -119,6 +197,8 @@ int end = start + _keyword.Length;
 new SolidColorBrush(Color.FromArgb(160, 255, 235, 0));
 ```
 
+`Redraw()` が要るのは、AvalonEdit が描いた行を内部で使い回しているからです。`Keyword` を変えただけでは、画面は古い描画のままです。テストでも、`Redraw()` を呼ばずにキーワードを変えたときは、前のハイライトが残りました。
+
 ## 注意点・ハマりポイント
 
 - キーワード変更後は `TextView.Redraw()` を呼ぶ
@@ -127,8 +207,9 @@ new SolidColorBrush(Color.FromArgb(160, 255, 235, 0));
 - `CurrentCultureIgnoreCase` は環境依存の挙動を招くことがある
 - 空文字検索では何もしない
 - 同じ transformer を何度も追加しない
+- 1行ずつ探すので、改行をまたぐキーワードには一致しない
 
-大量テキストで TextBox 入力のたびに再描画すると重く感じる場合は、デバウンスします。
+大量テキストで TextBox 入力のたびに再描画すると重く感じる場合は、デバウンス（打ち終わって少し待ってから1回だけ処理する）します。次のコードは、上の `OnSearchChanged` と置き換えて使います。ファイルの先頭に `using System;` と `using System.Windows.Threading;` を足してください。
 
 ```csharp
 private DispatcherTimer _debounce;
@@ -158,6 +239,11 @@ private void OnSearchChanged(object sender, TextChangedEventArgs e)
 VBA や C# のコードを閲覧する解析ツールでは、モジュール内検索、プロシージャ検索、参照語句の強調表示が必要になります。
 
 <Term>AvalonEdit</Term> に transformer を追加しておくと、本文の構文色を残したまま検索語だけを背景色で示せるため、読み取りやすいコードビューアになります。
+
+## 使う場面／使わない場面
+
+- **使う場面**：構文の色を残したまま、検索語やカーソル位置の単語など「今の注目語」に背景色を付けたいとき
+- **使わない場面**：正規表現や単語単位の一致、次へ／前へ移動まで欲しいなら、AvalonEdit に付いている検索パネル（`SearchPanel.Install(codeEditor)`）を先に試します。数万件の一致に印を付けたい場合は、行ごとに探すこの方法より、一致位置をまとめて持つ作り（`TextSegmentCollection` と背景描画用の `IBackgroundRenderer`）が向いています
 
 ## まとめ
 

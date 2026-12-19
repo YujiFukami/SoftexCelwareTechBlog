@@ -5,6 +5,7 @@ slug: "gas-url-key-role-separation"
 tags: ["GAS", "Webアプリ", "権限管理", "google.script.run", "セキュリティ"]
 description: "イベント当日などに、Googleアカウントなしで、閲覧のみ、入力係、管理者を1つのURLで使い分ける方法です。URLのキーで役割を決め、書き込みの関数では毎回サーバー側でキーを確認します。google.script.runから呼べてしまう関数などの落とし穴もまとめます。"
 date: "2026-11-25"
+updated: "2026-12-19"
 ---
 
 イベントの当日に、ログインなし（Googleアカウント不要）で、次の3つの使い方を1つのWebアプリで分けたいことがあります。
@@ -13,13 +14,27 @@ date: "2026-11-25"
 - 入力係：数値の入力だけ
 - 管理者：マスタの登録や設定まで
 
-<Term>Google Apps Script</Term>のWebアプリで、URLのキーを使って役割を分けた方法です。
+<Term>Google Apps Script</Term>のWebアプリで、URLに付けたキー（合言葉のような長いランダムな文字列）で役割を分ける方法です。この記事を読むと、役割ごとに画面を出し分け、しかも画面を介さない呼び出しでも書き換えられない形を作れます。
+
+**この記事の前提**
+
+- 対象：大会や催しの当日だけ、ログインなしで「見る人」「入力する人」「管理する人」を分けたい人
+- 必要なもの：Googleアカウントと、記録用のGoogleスプレッドシート
+- 動かす場所：スプレッドシートの「拡張機能 → Apps Script」で開くエディタにコードを貼り、Webアプリとしてデプロイします
+- 確認した時期：2026年11〜12月
 
 ## 仕組み
 
-- デプロイは`executeAs: USER_DEPLOYING`、`access: ANYONE_ANONYMOUS`にする
-- `.../exec?k=<キー>`のキーで役割を決める。キーはスクリプトプロパティに保存したランダムな40文字で、作り直せるようにする
+- デプロイは`executeAs: USER_DEPLOYING`（デプロイした人として実行）、`access: ANYONE_ANONYMOUS`（ログインなしでだれでも開ける）にする
+- `.../exec?k=<キー>`のキーで役割を決める。キーはスクリプトプロパティ（プロジェクトの設定に保存できる文字列の置き場）に保存したランダムな40文字で、作り直せるようにする
 - **画面を隠すだけでなく、書き込みの関数は毎回サーバー側でキーを確認する**
+
+<figure>
+  <img src="/articles/gas/gas-url-key-role-separation/role-key-flow.png" alt="URLのキーなし、入力係のキー、管理者のキーでdoGetが画面を出し分け、書き込みのときはrequireRole_がキーを確かめて、キーのない呼び出しを例外で止める様子を示した図" />
+  <figcaption>画面を開くときは doGet がキーから役割を決めます。書き込みのときは、画面のボタンを通らない呼び出しでも、サーバー側の requireRole_ が毎回キーを確かめます。</figcaption>
+</figure>
+
+役割を決める中心の部分です。
 
 ~~~js
 function roleOfKey_(k) {
@@ -45,20 +60,138 @@ function apiAddEntry(key, p) {
 
 `doGet`でキーから役割を判定してテンプレートに渡し、画面は役割ごとに読み込むスクリプトを変えます。
 
+なぜサーバー側の確認が要るかというと、画面からボタンを消しても、`google.script.run`で公開されている関数は、ブラウザの開発者ツールから直接呼べるからです。見るだけの画面でも`apiAddEntry`は呼べてしまうので、書き換えを止められるのはサーバー側の確認だけです。
+
+## そのまま試せる最小の例
+
+上の部品をつないだ、貼ればそのまま動く形です。スプレッドシートに「記録」という名前のシートを作り、1行目に「時刻」「名前」「点数」と見出しを入れておきます。
+
+**コード.gs**
+
+~~~js
+// ---- キーの準備（エディタで1回だけ実行する）----
+function setupKeys() {
+  // Webから匿名で呼ばれたときは、メールアドレスが空になるので止める
+  if (!Session.getActiveUser().getEmail()) throw new Error("エディタから実行してください。");
+  const p = PropertiesService.getScriptProperties();
+  p.setProperty("ADMIN_KEY", randomKey_());
+  p.setProperty("STAFF_KEY", randomKey_());
+  Logger.log("入力係のキー: " + p.getProperty("STAFF_KEY"));
+  Logger.log("管理者のキー: " + p.getProperty("ADMIN_KEY"));
+}
+
+function randomKey_() {
+  // UUID 2つ分から 40文字の英数字を作る
+  return (Utilities.getUuid() + Utilities.getUuid()).replace(/-/g, "").slice(0, 40);
+}
+
+function getKeys_() {
+  const p = PropertiesService.getScriptProperties();
+  return { admin: p.getProperty("ADMIN_KEY"), staff: p.getProperty("STAFF_KEY") };
+}
+
+// ---- 役割の判定（上と同じ）----
+function roleOfKey_(k) {
+  if (!k) return "public";
+  const keys = getKeys_();
+  if (String(k) === keys.admin) return "admin";
+  if (String(k) === keys.staff) return "staff";
+  return "public";
+}
+
+function requireRole_(k, need) {
+  const r = roleOfKey_(k);
+  const ok = need === "admin" ? r === "admin" : (r === "admin" || r === "staff");
+  if (!ok) throw new Error("この操作をする権限がありません。");
+  return r;
+}
+
+// ---- 画面 ----
+function doGet(e) {
+  const k = (e && e.parameter && e.parameter.k) || "";
+  const role = roleOfKey_(k);
+  const t = HtmlService.createTemplateFromFile("index");
+  t.role = role;
+  t.key = role === "public" ? "" : k;  // 正しいキーのときだけ画面に渡す
+  return t.evaluate().setTitle("大会の記録");
+}
+
+// ---- 書き込み（google.script.run から呼ぶ）----
+function apiAddEntry(key, p) {
+  requireRole_(key, "staff");
+  const lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    SpreadsheetApp.getActiveSpreadsheet().getSheetByName("記録")
+      .appendRow([new Date(), String(p.name), Number(p.score)]);
+  } finally {
+    lock.releaseLock();
+  }
+  return "ok";
+}
+~~~
+
+**index.html**
+
+~~~html
+<!DOCTYPE html>
+<html>
+  <body data-key="<?= key ?>">
+    <h1>大会の記録</h1>
+    <p>あなたの役割：<?= role ?></p>
+
+    <? if (role !== "public") { ?>
+      <input id="name" placeholder="名前" value="テスト選手">
+      <input id="score" type="number" value="12">
+      <button onclick="send()">登録</button>
+    <? } ?>
+
+    <script>
+      // キーは body の data-key に入れて受け取る（HTMLの属性として安全に書き出される）
+      const KEY = document.body.dataset.key;
+      function send() {
+        google.script.run
+          .withSuccessHandler(function () { alert("登録しました"); })
+          .withFailureHandler(function (err) { alert(err.message); })
+          .apiAddEntry(KEY, {
+            name: document.getElementById("name").value,
+            score: document.getElementById("score").value
+          });
+      }
+    </script>
+  </body>
+</html>
+~~~
+
+動かし方と、うまくいったときの見え方です。
+
+1. エディタで`setupKeys`を実行し、権限を許可します。実行ログに2つのキーが出ます
+2. 「デプロイ → 新しいデプロイ → ウェブアプリ」で、実行するユーザーを「自分」、アクセスできるユーザーを「全員」にしてデプロイし、`/exec`で終わるURLを控えます
+3. `/exec`をそのまま開くと「あなたの役割：public」と出て、入力欄は出ません
+4. `/exec?k=入力係のキー`で開くと入力欄が出て、「登録」を押すと「記録」シートに1行増えます
+5. 確認として、キーなしで開いた画面で開発者ツールのコンソールを開き、実行先を`userCodeAppPanel`に切り替えて`google.script.run.withFailureHandler(e => console.log(e.message)).apiAddEntry("", {name: "x", score: 1})`と打つと、「この操作をする権限がありません。」と出て、シートは増えません
+
+管理者だけの操作（マスタの登録など）は、同じように`requireRole_(key, "admin")`を先頭に置いた関数として足します。
+
 ## 落とし穴
 
 1. **`_`で終わらない関数は、すべて`google.script.run`から呼べる**：内部の処理は必ず関数名の末尾を`_`にします。テンプレート用の`include`も`include_`にして問題ありません（テンプレートの中からは呼べます）
-2. **スプレッドシートのメニュー用の関数もWebから呼べてしまう**：先頭で`SpreadsheetApp.getUi()`を呼ぶと、Webからの呼び出しでは例外で止まります。キーの作り直しなどを匿名で実行されないようにできます。エディタで実行する初期設定の関数は、`Session.getActiveUser().getEmail()`が空なら止めます
+2. **スプレッドシートのメニュー用の関数もWebから呼べてしまう**：先頭で`SpreadsheetApp.getUi()`を呼ぶと、Webからの呼び出しでは例外で止まります。キーの作り直しなどを匿名で実行されないようにできます。エディタで実行する初期設定の関数は、上の`setupKeys`のように、`Session.getActiveUser().getEmail()`が空なら止めます
 3. **`ScriptApp.getService().getUrl()`が開発用のURLを返すことがある**：エディタやメニューから呼ぶと`/dev`が返ることがあります。`doGet`で`/exec`として開かれたときにスクリプトプロパティへ保存し、URLの表示にはその値を使います
 4. **最初は持ち主の許可が必要**：新しいスクリプトは、持ち主がエディタで一度関数を実行して権限を許可するまで、匿名のアクセスで「アクセスが拒否されました」になります
-5. **JSONの埋め込みで構文エラーになることがある**：HTMLにJSONを埋め込む処理で、U+2028の文字をそのまま書くと、ファイルの保存時に実際の改行文字になり、構文エラーになることがあります。`String.fromCharCode(0x2028)`で組み立てます
+5. **JSONの埋め込みで構文エラーになることがある**：HTMLにJSONを埋め込む処理で、U+2028（行区切りという目に見えない文字）をそのまま書くと、ファイルの保存時に実際の改行文字になり、構文エラーになることがあります。`String.fromCharCode(0x2028)`で組み立てます
 6. **Dateは返せない**：`google.script.run`の戻り値にDateを含めると失敗します。文字列にしてから返します
 
 ## 当日の運用のための工夫
 
-- 同時に入力されても大丈夫なように、LockServiceで排他制御し、1件を1行として追記する
-- 再送による二重登録は、送信IDで防ぐ
+- 同時に入力されても大丈夫なように、LockServiceで排他制御（同時に1人ずつしか書き込ませない仕組み）をし、1件を1行として追記する
+- 再送による二重登録は、送信ID（画面が送信ごとに作る使い捨ての番号）で防ぐ
 - 参加者向けの表示は、CacheServiceで10秒間キャッシュして、アクセスの集中に備える
+
+## 使う場面／使わない場面
+
+- **使う場面**：大会や催しの当日だけなど、短い期間に、ログインの準備なしで役割を分けたいとき。キーを配る相手が限られていて、漏れたらキーを作り直せば済む場合
+- **使わない場面**：個人情報やお金に関わるデータを扱うとき、長い期間使い続けるとき。URLのキーは、ブラウザの履歴や転送されたメッセージ、画面の写真から漏れることがあり、だれが操作したかも残りません。その場合は、Googleアカウントでのログインで利用者を確かめる形にします
 
 ## 関連記事
 

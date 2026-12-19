@@ -5,10 +5,24 @@ slug: "vercel-app-move-to-wix-subdomain"
 tags: ["Vercel", "Wix", "DNS", "Next.js", "Supabase", "Search Console", "Cloudflare Pages", "Render"]
 description: "Vercelのアプリを、vercel.appのアドレスから、Wixで管理している自社ドメインのサブドメインへ移す手順です。VercelとWixのDNSの設定、Supabaseの認証の設定、旧アドレスからの安全な転送、Search Consoleのアドレス変更までをまとめます。"
 date: "2026-12-03"
-updated: "2026-12-08"
+updated: "2026-12-19"
 ---
 
 <Term>Vercel</Term>のアプリを、`xxx.vercel.app`のアドレスから、<Term>Wix</Term>で管理している自社ドメインのサブドメイン（例：`app.example.com`）へ移す手順です。移転後も、旧アドレスのブックマーク、検索での評価、外部の連携を壊さないようにします。作業は全体で30分ほどです（DNSの反映待ちを除く）。
+
+**この記事の前提**
+
+- 対象：会社のホームページをWixで作っていて、そのドメイン（Wixで買った、またはWixでDNSを管理しているもの）の下に、Vercelのアプリを置きたい人
+- 必要なもの：Vercelのプロジェクトの管理権限、Wixのドメインの「DNSレコードを管理」を開ける権限。Next.jsのアプリなら旧アドレスの転送まで、Supabaseの認証を使っていればその設定も変えます
+- 動かす場所：設定はVercel・Wix・Supabase・Search Consoleの管理画面、確認のコマンドは手元のパソコンのターミナル、転送のコードはNext.jsのプロジェクト
+- 確認した時期：2026年12月。管理画面の場所や名前は変わることがあります。「〜だった」と書いた所は、1つの環境で確かめた結果です
+
+文中の `app.example.com`（新しいアドレス）と `my-app.vercel.app`（旧アドレス）は例です。自分のアドレスに読み替えてください。
+
+<figure>
+  <img src="/articles/nextjs/vercel-app-move-to-wix-subdomain/address-flow.png" alt="移転後のアドレスの流れの図。新しいアドレスはWixのDNSのCNAMEを通ってVercelのアプリへ届く。旧アドレスの画面はVercelのミドルウェアが308で新しいアドレスへ転送し、/api/ は転送せず旧アドレスのまま答える" />
+  <figcaption>Wixで足すのはCNAMEの1行だけで、会社のサイトの設定には触りません。旧アドレスは画面だけを転送し、外部ツールが呼ぶ /api/ はそのまま答えます。</figcaption>
+</figure>
 
 ## 1. Vercelにドメインを追加する
 
@@ -16,7 +30,7 @@ updated: "2026-12-08"
 2. 「Add Existing」で`app.example.com`を入力し、Productionの環境につないで追加する
 3. 追加した行の「Invalid Configuration」を押すと、DNSに設定する値の表が開く。Typeは`CNAME`、Nameは`app`、Valueはプロジェクト専用の値で、コピーボタンで取る
 
-行の「Remove」は押さないように注意します。専用の値が見つからないときは、共通の値`cname.vercel-dns.com`でも動きました。
+行の「Remove」は押さないように注意します。専用の値が見つからないときは、共通の値`cname.vercel-dns.com`でも、この環境では動きました。
 
 ## 2. WixのDNSにCNAMEを1行足す
 
@@ -32,36 +46,62 @@ nslookup -type=CNAME app.example.com 8.8.8.8   # 公開DNSで確かめる
 curl -sI https://app.example.com/               # SSLの証明書はVercelが自動で発行する
 ~~~
 
+1行目で、手順1のValueが`canonical name`として出れば、DNSは反映されています。2行目で`HTTP/2 200`（ログイン画面へ転送するアプリなら`307`など）が返り、証明書のエラーが出なければ完了です。Vercelの「Domains」の行も、「Valid Configuration」に変わります。
+
 ## 4. Supabaseの認証の設定（使っている場合）
 
-- 認証のURLの設定で、Redirect URLsに`https://新しいドメイン/**`を追加する（既存の値は消さない）
-- アプリを新しいドメインで公開した後で、Site URLを新しいドメインに変える
+- 認証のURLの設定で、Redirect URLs（ログイン後に戻ってよいアドレスの一覧）に`https://新しいドメイン/**`を追加する（既存の値は消さない）
+- アプリを新しいドメインで公開した後で、Site URL（戻り先が指定されないときの既定のアドレス）を新しいドメインに変える
 - Redirect URLsの一覧で行のチェックボックスにチェックが入ると、「Remove (1)」が押せる状態になる。既存の値を消さないよう注意する
 - ログインの状態はドメインごとに保存されるので、移転後は利用者全員が一度だけログインし直すことになる
 
 ## 5. 旧アドレスから転送する
 
-<Term>Next.js</Term>のミドルウェア（proxy）で、旧アドレスへのアクセスを新しいドメインへ308で転送します。
+<Term>Next.js</Term>のミドルウェア（Next.js 16 以降の名前は proxy）で、旧アドレスへのアクセスを新しいドメインへ308（恒久的な転送で、POSTなどの方式も保つもの）で転送します。プロジェクトの直下（`app`と同じ階層）に置きます。
 
 ~~~ts
-if (request.headers.get("host") === "my-app.vercel.app") {
-  // 転送先のドメインは固定し、パスとクエリだけを差し替える
-  // （new URL(path, base) だと "//evil.example" のようなパスで外部へ飛ばされる）
-  const target = new URL(SITE_URL);
-  target.pathname = request.nextUrl.pathname;
-  target.search = request.nextUrl.search;
-  return NextResponse.redirect(target, 308);
+// middleware.ts（Next.js 16 以降は proxy.ts にし、関数名を proxy にする）
+import { NextRequest, NextResponse } from "next/server";
+
+const OLD_HOST = "my-app.vercel.app";
+const SITE_URL = "https://app.example.com";
+
+export function middleware(request: NextRequest) {
+  if (request.headers.get("host") === OLD_HOST) {
+    // 転送先のドメインは固定し、パスとクエリだけを差し替える
+    // （new URL(path, base) だと "//evil.example" のようなパスで外部へ飛ばされる）
+    const target = new URL(SITE_URL);
+    target.pathname = request.nextUrl.pathname;
+    target.search = request.nextUrl.search;
+    return NextResponse.redirect(target, 308);
+  }
+  return NextResponse.next();
 }
+
+export const config = {
+  // /api/ と、Next.js の内部のファイルは対象から外す
+  matcher: ["/((?!api/|_next/static|_next/image|favicon.ico).*)"],
+};
 ~~~
 
-`/api/`はミドルウェアの対象から外しておくと、外部のツール（Excel VBAなど）は旧アドレスのまま動き続けます。VBAの`ServerXMLHTTP`などは、転送先へPOSTの内容を引き継がないことがあるためです。
+すでに認証などのミドルウェアがある場合は、ファイルを分けられないので、その関数の最初に`if`の部分を足します。デプロイした後、次のコマンドで確かめます。
+
+~~~bash
+curl -sI "https://my-app.vercel.app/booking?week=2"
+# HTTP/2 308
+# location: https://app.example.com/booking?week=2
+~~~
+
+`/api/`をミドルウェアの対象から外しておくと、外部のツール（Excel VBAなど）は旧アドレスのまま動き続けます。VBAの`ServerXMLHTTP`などは、転送先へPOSTの内容を引き継がないことがあるためです。
 
 ## 6. Google Search Consoleで移転を知らせる
 
 1. 新しいドメインを「URLプレフィックス」で追加し、HTMLタグで所有権を確認する（Next.jsの`metadata.verification.google`は配列で複数のコードを書ける）
 2. `sitemap.xml`を送信する
 3. URL検査でインデックス登録をリクエストする
-4. 旧プロパティの設定の「アドレス変更」で、新しいドメインを指定する（旧アドレスから新アドレスへ301か308で転送されていれば通る）
+4. 旧プロパティの設定の「アドレス変更」で、新しいドメインを指定する
+
+「アドレス変更」は、旧アドレスと新しいアドレスの両方のプロパティを、同じGoogleアカウントで所有していると使えます。Googleの説明では、旧アドレスのトップページから新しいトップページへの301の転送が前提です。この環境では、手順5の308の転送でも通りました。
 
 ## Vercelではなく、Cloudflare Pagesに置くとき
 
@@ -72,9 +112,9 @@ if (request.headers.get("host") === "my-app.vercel.app") {
 1. Cloudflareの管理画面のWorkers & Pagesの一覧で、**プロジェクトの名前そのもの**を押す（右端の「…」のメニューには、ドメインの設定はない）
 2. 上のタブの「Custom domains」から「Set up a custom domain」を押し、`app.example.com`を入れて進む
 3. DNSがCloudflareの外（Wix）にあるので、「CNAME setup」の画面になる。Nameは`app`、Targetは`プロジェクト名.pages.dev`（Vercelのようなプロジェクト専用の値はなく、この固定の値）
-4. WixにCNAMEを入れてから「Check DNS records」を押す。入れた直後でも、数分でActiveになった
+4. WixにCNAMEを入れてから「Check DNS records」を押す。この環境では、入れた直後でも数分でActiveになった
 
-wranglerには、カスタムドメインを足すコマンドがありません（`wrangler pages project list`で、付いたかを確かめることはできます）。画面を使わずに足したいときは、CloudflareのAPIを呼びます。
+wrangler（Cloudflareのコマンドラインツール）には、カスタムドメインを足すコマンドがありません（`wrangler pages project list`で、付いたかを確かめることはできます）。画面を使わずに足したいときは、CloudflareのAPIを呼びます。
 
 ~~~bash
 curl -s -X POST \
@@ -97,7 +137,7 @@ https://プロジェクト名.pages.dev/*
 
 会社のドメインの方には付かないことを、`curl -sI`で両方のアドレスに対して確かめます。
 
-あわせて、`public/`に`robots.txt`（Sitemapの行つき）、`sitemap.xml`、OGP画像（1200×630）を置き、`head`の中にdescription、canonical（新しいドメイン）、OGPを書きます。Search Consoleの登録は手順6と同じです。CSPを厳しくしていても、所有権の確認の`meta`タグは影響を受けません。
+あわせて、`public/`に`robots.txt`（Sitemapの行つき）、`sitemap.xml`、OGP画像（SNSで共有したときに出る画像。1200×630）を置き、`head`の中にdescription、canonical（新しいドメイン）、OGPを書きます。Search Consoleの登録は手順6と同じです。CSPを厳しくしていても、所有権の確認の`meta`タグは影響を受けません。
 
 ## 旧アドレスがRenderの静的サイトのとき
 
@@ -108,7 +148,7 @@ https://プロジェクト名.pages.dev/*
 1. Redirects/Rewritesに、Sourceを`/*`、Destinationを`https://app.example.com/*`、ActionをRedirectで追加する
 2. Settingsのビルドの設定で、**Publish Directoryを中身の無いフォルダ**にする（例：説明のテキストファイルが1つだけのフォルダ）
 
-転送先は`:splat`ではなく`*`と書きます。`:splat`と書くと、その文字のまま転送されました。
+転送先は`:splat`ではなく`*`と書きます。この環境では、`:splat`と書くと、その文字のまま転送されました。
 
 また、ファイルが実在するパスでは、転送のルールより先にファイルが返ります。そのため、公開するフォルダを空にして、すべてのパスが301で転送されるようにします。クエリ文字列も引き継がれます。
 
@@ -118,16 +158,21 @@ Web Serviceの場合は、サーバーのコードで、Hostが`*.onrender.com`�
 
 トップのファイル名を変えると、RenderのRewrite（例：`/Top`を`/Top.html`へ）が404になります。名前を変える前に、RenderのRedirects/Rewritesの設定を見ておきます。
 
-移転先のCloudflare Pagesでは、`_redirects`に`/Top / 301`のように旧トップのURLを書いておきます。クエリ文字列はそのまま引き継がれました。なお、`/xxx.html`はPagesが自動で`/xxx`へ308で転送します。
+移転先のCloudflare Pagesでは、`_redirects`に`/Top / 301`のように旧トップのURLを書いておきます。この環境では、クエリ文字列はそのまま引き継がれました。なお、`/xxx.html`はPagesが自動で`/xxx`へ308で転送します。
 
 ## つまずきどころ
 
-- **自宅のPCだけで開けない**：DNSを設定する前に新しいアドレスを開いた端末やルーターが、「存在しない」という答えを最長1時間覚えていました。公開DNS（8.8.8.8）では引けるのに、ルーターでは引けない状態です。ルーターの再起動で解消しました。設定前にアクセスしていない他の利用者には起きません
+- **自分のPCだけで開けない**：DNSを設定する前に新しいアドレスを開いた端末やルーターは、「存在しない」という答えを一定時間（この環境では最長1時間）覚えていることがあります。公開DNS（8.8.8.8）では引けるのに、ルーターでは引けない状態です。ルーターの再起動で解消しました。設定前にアクセスしていない他の利用者には起きません
 - **OGP画像などがログイン画面に転送される**：未ログインで取得されるもの（OGP画像、`manifest.json`、Service Worker、画像類）は、認証のミドルウェアの対象から外します
 - **名前とURLは1か所に集める**：アプリの名前とURLを1つのファイルにまとめておくと、次に変えるときが楽になります
 - **Cloudflare Pagesで、httpが409になる**：WixにCNAMEを先に入れ、Cloudflare Pagesにドメインをまだ追加していないと、httpsは証明書が無くて失敗し、httpは409になりました。Cloudflare Pagesにドメインを追加すると直ります
 - **wranglerが勝手に設定ファイルを書き換える**：wrangler 4.17x系では、`wrangler pages project create`が新しい形式（Workers）へ自動で回され、`wrangler.jsonc`を作り、`package.json`や`vite.config.ts`などを書き換えて、ビルドが失敗しました。最初の作成のときだけ`--force`を付けると、従来のPagesとして作られ、その後のdeployも普通に通ります。書き換えられたときは、`git checkout`で元に戻し、`wrangler.jsonc`を消して`npm install`し直します
-- **OneDriveの中でwrangler pages deployが止まる**：OneDriveの中のgitリポジトリで実行すると、「Working directory dirty status: true」と出た後、何も起きずに止まりました。`dist/`を一時フォルダへ写し、そこでdeployすると数秒で終わります
+- **OneDriveの中でwrangler pages deployが止まる**：OneDriveなどの同期フォルダの中のgitリポジトリで実行すると、「Working directory dirty status: true」と出た後、何も起きずに止まることがありました。`dist/`を同期の外の一時フォルダへ写し、そこでdeployすると数秒で終わります
+
+## 使う場面／使わない場面
+
+- **使う場面**：会社のサイトはWixのまま残し、業務アプリだけを `app.` のようなサブドメインで公開したいとき。旧アドレスを知っている利用者や外部ツールがいて、止めずに移したいとき
+- **使わない場面**：会社のトップページ（`example.com` や `www`）そのものをVercelへ移すとき。Aレコードや`www`の書き換えが要り、Wixのサイトが止まるので、別の手順で計画します。DNSをCloudflareなどへ移す予定があるなら、先にDNSの引っ越しを済ませた方が設定は1回で済みます
 
 ## 関連記事
 

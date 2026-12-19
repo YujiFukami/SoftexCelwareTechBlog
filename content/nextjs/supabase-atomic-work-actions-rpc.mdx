@@ -5,15 +5,55 @@ slug: "supabase-atomic-work-actions-rpc"
 tags: ["Supabase", "RPC", "PostgreSQL", "トランザクション", "同時実行"]
 description: "前作業の終了と次作業の開始を別々に保存すると、途中失敗や同時操作で記録が崩れます。RPC、親行のロック、本人確認、エラー表示を組み合わせる設計を解説します。"
 date: "2026-10-28"
+updated: "2026-12-19"
 ---
 
 作業記録アプリの「作業を切り替える」は、前の作業を終了し、新しい作業を追加する操作です。この二つをブラウザから別々に保存すると、通信が途中で失敗したときに、前作業だけが終了した状態になります。別の端末が同時に操作すると、進行中の作業が二つ作られることもあります。
 
-<Term>Supabase</Term>の<Term>RPC</Term>へ処理をまとめると、関連する書き込みを一つの<Term>トランザクション</Term>で扱えます。ただし原子化だけでは同時操作の競合は解決しないため、同じ勤務日の親行をロックして順番に処理します。
+<Term>Supabase</Term>の<Term>RPC</Term>（データベースに置いた関数を、アプリから名前で呼び出す仕組み）へ処理をまとめると、関連する書き込みを一つの<Term>トランザクション</Term>で扱えます。ただし、まとめるだけでは同時操作の競合は解決しないため、同じ勤務日の親行（その日の作業履歴をまとめる、勤務日テーブルの1行）をロックして順番に処理します。
+
+**この記事の前提**
+
+- 対象：Supabase で勤怠・作業記録のような「終了と開始を続けて保存する」アプリを作っている人
+- 必要なもの：Supabase のプロジェクトと、SQL Editor で関数を作れる権限。アプリ側は supabase-js（v2）で、ログイン済みの利用者が呼び出します
+- 動かす場所：SQL は Supabase の SQL Editor、TypeScript はアプリ（Next.js など）のクライアント側のコード
+- 確認した時期：2026年12月。SQL は、下の最小のテーブルを作ったうえで PostgreSQL（PGlite）で動作を確かめました。2台からの同時操作は、自分の環境で必ず確かめてください
+
+<figure>
+  <img src="/articles/nextjs/supabase-atomic-work-actions-rpc/switch-task-timeline.png" alt="作業の切り替えを、ブラウザから2回に分けて保存した場合と、RPC1回にまとめて勤務日の行をロックした場合を比べた時間の流れの図。2回に分けると進行中の作業が2件や0件になり、ロックすると後から来た端末は待ってから処理するので進行中はいつも1件になる" />
+  <figcaption>上は保存を2回に分けた場合で、同時に押すと進行中が2件、途中で通信が切れると0件になります。下は RPC にまとめて勤務日の行をロックした場合で、後から来た端末はロックが空くまで待ち、先の結果を見てから処理します。</figcaption>
+</figure>
+
+## 例で使うテーブル
+
+説明のために、次の2つのテーブルを使います。勤務日（`work_days`）が親で、その日の作業の履歴（`work_history`）が子です。終了時刻（`ended_at`）が空の履歴が「進行中の作業」です。自分のアプリでは、列名と型を自分のスキーマに読み替えてください。
+
+~~~sql
+CREATE TABLE public.work_days (
+  work_day_id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  user_id     uuid NOT NULL REFERENCES auth.users(id),
+  date        date NOT NULL,
+  clock_in    time,
+  clock_out   time,
+  UNIQUE (user_id, date)
+);
+
+CREATE TABLE public.work_history (
+  history_id   uuid PRIMARY KEY DEFAULT gen_random_uuid(),
+  work_day_id  uuid NOT NULL REFERENCES public.work_days(work_day_id),
+  user_id      uuid NOT NULL REFERENCES auth.users(id),
+  task_name    text NOT NULL,
+  started_at   timestamptz NOT NULL,
+  ended_at     timestamptz,
+  duration_sec integer
+);
+~~~
+
+両方のテーブルには、本人の行だけを読み書きできる<Term>RLS</Term>（行単位のアクセス制御）を設定しておきます。下の関数は勤務日の行を `FOR UPDATE` で読むため、`work_days` には参照だけでなく更新を許すポリシーも必要です。
 
 ## 一つの操作を一つのDB関数にする
 
-次の例は、勤務日と作業履歴がすでにあり、両テーブルに本人だけを許可するRLSが設定されている前提の設計例です。列名・型は自分のスキーマに合わせます。終了時刻はロック取得後にDBで決定し、待機した操作が古い時刻を使わないようにします。
+次の関数は、前の作業の終了と新しい作業の追加を、一回の呼び出しで行います。終了時刻はロックを取った後にDBで決めるので、ロック待ちをした操作が古い時刻を使うことはありません。
 
 ~~~sql
 CREATE OR REPLACE FUNCTION public.switch_task(p_day_id uuid, p_name text)
@@ -56,37 +96,75 @@ REVOKE EXECUTE ON FUNCTION public.switch_task(uuid, text) FROM PUBLIC, anon;
 GRANT EXECUTE ON FUNCTION public.switch_task(uuid, text) TO authenticated;
 ~~~
 
-同じ作業なら履歴を増やさず、`continued`を返します。候補キャッシュも同じDB内で必ず更新したいなら、この関数内で更新します。外部通知や別サービスへの書き込みまで、このトランザクションで巻き戻せるわけではありません。
+関数の中で起きていることは、次の順番です。
+
+1. ログインしていなければ `UNAUTHORIZED`、作業名が空なら `TASK_NAME_REQUIRED` で止める
+2. 勤務日の行を `FOR UPDATE` でロックする。別の端末が同じ勤務日で処理中なら、ここで待つ
+3. 進行中の作業と同じ名前なら、何も書かずに `continued` を返す
+4. 進行中の作業を今の時刻で終了し、新しい作業を同じ時刻で追加して `started` を返す
+
+関数の途中でエラーになると、それまでの更新も含めて全部取り消されます。前の作業だけが終わった状態は残りません。
+
+たとえば、「資料作成」→「資料作成」→「電話対応」の順で呼ぶと、結果は `started` → `continued` → `started` です。履歴は「資料作成（終了済み）」と「電話対応（進行中）」の2行になります。候補キャッシュ（よく使う作業名の一覧など）も同じDB内で必ず更新したいなら、この関数の中で更新します。外部通知や別サービスへの書き込みまでは、このトランザクションで巻き戻せません。
 
 ## ロックの前提を揃える
 
-出勤・退勤・履歴の途中挿入など、同じ記録を書き換える経路も同じ親行をロックする必要があります。画面だけRPC化し、外部APIが従来の直接書き込みを続けると、そこから競合が起きます。
+出勤・退勤・履歴の途中挿入など、同じ記録を書き換えるほかの経路も、同じ親行をロックする必要があります。画面だけRPC化し、外部APIが従来の直接書き込みを続けると、そこから競合が起きます。
 
-未作成の勤務日には、`UNIQUE(user_id, date)`と`INSERT ... ON CONFLICT DO NOTHING`で親行を用意してからロックします。進行中レコードを一つに限定する部分一意インデックスも、業務要件が合えば追加します。既存の重複データを確認してから制約を導入してください。
+まだ作られていない勤務日には、`UNIQUE(user_id, date)`と`INSERT ... ON CONFLICT DO NOTHING`で親行を用意してからロックします。進行中レコードを一つに限るなら、部分一意インデックス（`ended_at IS NULL` の行だけに効く一意制約）を、業務の要件に合えば追加します。既存の重複データを確認してから制約を入れてください。
 
 ## 権限と通信エラーも操作の一部として扱う
 
-`SECURITY INVOKER`は呼び出し元の権限で実行されます。RLSとテーブル権限は別途必要です。`SECURITY DEFINER`を使う場合は、所有者の権限で動くため、本人確認と実行権限を明示的に設計します。[SupabaseのDB関数ガイド](https://supabase.com/docs/guides/database/functions)でも、この権限の違いを確認できます。
+`SECURITY INVOKER`は呼び出し元の権限で実行されます。RLSとテーブル権限は別途必要です。`SECURITY DEFINER`を使う場合は、関数の所有者の権限で動くため、本人確認と実行権限を明示的に設計します。[SupabaseのDB関数ガイド](https://supabase.com/docs/guides/database/functions)でも、この権限の違いを確認できます。
 
-サーバーAPIがservice roleを使う場合は、APIトークンの所有者をサーバーで確定してからDBへ渡します。上の例はログイン利用者向けであり、ユーザーIDを自由に指定する引数はありません。
+サーバーAPIがservice role（RLSを通らない管理用のキー）を使う場合は、APIトークンの持ち主をサーバーで確定してからDBへ渡します。上の例はログインした利用者向けで、ユーザーIDを自由に指定する引数はありません。
+
+アプリからは次のように呼びます。ログイン済みのセッションを持つ Supabase クライアントで呼ぶと、関数の中の `auth.uid()` にその利用者のIDが入ります。
 
 ~~~ts
-const { data, error } = await supabase.rpc("switch_task", {
-  p_day_id: dayId,
-  p_name: taskName,
-});
-if (error) throw error;
-showMessage(data.action === "continued" ? "この作業を継続中です" : "開始しました");
+// lib/switchTask.ts（クライアント側のコード）
+import { createClient } from "@supabase/supabase-js";
+
+const supabase = createClient(
+  process.env.NEXT_PUBLIC_SUPABASE_URL!,
+  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!, // anon キー（または publishable キー）
+);
+
+// 画面に出す文言を返す。呼び出し側は、この文字をそのまま表示する
+export async function switchTask(dayId: string, taskName: string): Promise<string> {
+  const { data, error } = await supabase.rpc("switch_task", {
+    p_day_id: dayId,
+    p_name: taskName,
+  });
+
+  if (error) {
+    // RAISE EXCEPTION の文字が error.message に入る
+    if (error.message === "TASK_NAME_REQUIRED") return "作業名を入れてください";
+    if (error.message === "NO_WORK_DAY") return "先に出勤を記録してください";
+    if (error.message === "UNAUTHORIZED") return "ログインし直してください";
+    return "保存できませんでした。画面を読み込み直して、状態を確かめてください";
+  }
+
+  return data.action === "continued" ? "この作業を継続中です" : "開始しました";
+}
 ~~~
 
-通信エラー時には成功表示を出しません。DBで確定した直後に応答だけが失われる場合もあるため、再試行時の最新状態確認やリクエストIDによる重複防止も検討します。
+ボタンを押したときに `switchTask(当日の勤務日ID, "電話対応")` を呼び、返ってきた文字を表示すれば動きます。成功すると「開始しました」、同じ作業を続けて押すと「この作業を継続中です」が出ます。
+
+通信エラーのときは成功表示を出しません。DBで確定した直後に応答だけが失われる場合もあるため、再試行の前に最新の状態を読み直す、リクエストIDで重複を防ぐ、といった手も検討します。
 
 ## 導入時に確認すること
 
-本人・別ユーザー・未ログインでの操作、同一作業の連続送信、途中エラーの巻き戻し、二つの接続からの同時操作を確認します。日またぎや過去時刻の修正は別の業務ルールとして検証します。SQLを先に適用し、既存の権限と互換性を確認してからアプリを切り替えます。
+本人・別ユーザー・未ログインでの操作、同じ作業の連続送信、途中エラーでの巻き戻し、二つの接続からの同時操作を確認します。二つの接続の確認は、psql などで接続を2つ開き、片方で `BEGIN;` の後に勤務日の行を `FOR UPDATE` で読んだまま止めておき、もう片方から同じ勤務日で関数を呼ぶと、待たされる様子を見られます（Supabase の SQL Editor は、実行をまたいでトランザクションを開いたままにできないことがあるため、この確認には psql などの方が確実です）。日またぎや過去時刻の修正は、別の業務ルールとして検証します。本番では、SQLを先に適用し、既存の権限と食い違わないことを確かめてからアプリを切り替えます。
+
+## 使う場面／使わない場面
+
+- **使う場面**：「前を終えて次を始める」「在庫を減らして出庫を記録する」のように、続けて保存する2つ以上の書き込みが、片方だけ残ると困るとき。複数の端末やタブから同じ記録を触る可能性があるとき
+- **使わない場面**：1行を書くだけの操作（RLSとふつうの insert や update で足ります）や、メール送信・外部APIの呼び出しなど、DBの外まで一緒に取り消したい処理。外部の処理は、DBの確定後に別の仕組み（再送できるキューなど）で行います
 
 ## 関連記事
 
 - [PGliteでSupabaseのRLSをローカル検証する](/articles/nextjs/pglite-supabase-rls-testing)
 - [Supabaseで1000件以上のデータを全件取得する](/articles/nextjs/supabase-pagination)
+- [前回作業日の未完了データを入口画面で補正するUIパターン](/articles/nextjs/previous-workday-incomplete-data-ui)
 - [らくログタスク](/tools/rakulog-task)

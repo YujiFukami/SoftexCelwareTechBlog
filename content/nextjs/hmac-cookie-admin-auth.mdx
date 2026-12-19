@@ -3,17 +3,25 @@ title: "単独管理者向けの軽量HMAC Cookie認証をNext.jsで実装する
 category: "nextjs"
 slug: "hmac-cookie-admin-auth"
 tags: ["Next.js", "認証", "HMAC", "Cookie", "Middleware"]
-description: "単独管理者向けの小規模アプリで、Web CryptoによるHMAC署名付きCookieとMiddlewareを使った軽量認証を実装する方法を解説します。"
+description: "単独管理者向けの小規模アプリで、Web CryptoによるHMAC署名付きCookieとMiddleware（Next.js 16以降はProxy）を使った軽量認証を実装する方法を解説します。"
 date: "2026-06-10"
+updated: "2026-12-19"
 ---
 
 ## はじめに
 
 管理画面へ入る人が1人だけの小規模アプリでは、多機能な認証サービスが必要ない場合があります。一方、平文のパスワードをCookieへ保存する方式は、改ざんや漏えいに弱く危険です。
 
-この記事では、Web CryptoでHMAC-SHA256署名した `期限.署名` 形式のトークンをHTTP-only Cookieへ保存し、<Term>Middleware</Term>で管理画面を保護する軽量な方法を紹介します。
+この記事では、Web CryptoでHMAC-SHA256署名した `期限.署名` 形式のトークンをHTTP-only Cookie（ブラウザのJavaScriptからは読めないCookie）へ保存し、<Term>Middleware</Term>で管理画面を保護する軽量な方法を紹介します。
 
 この方式は、[Next.jsとGASスプレッドシートDBで予約アプリを作る構成](/articles/nextjs/nextjs-gas-spreadsheet-booking-app)のような、単独管理者向けの小規模アプリを想定しています。
+
+**この記事の前提**
+
+- 対象：管理者が1人だけの Next.js アプリに、ライブラリを足さずにログインを付けたい人
+- 必要なもの：Next.js 15 以降の App Router（`cookies()` を `await` で使う書き方です）。追加のパッケージは要りません
+- 動かす場所：コードはすべてサーバー側（`lib/auth.ts`、`middleware.ts` または `proxy.ts`、Server Action）で動きます。秘密の値は `.env.local` とホスティング先の環境変数に置きます
+- 確認した時期：2026年12月。Next.js 16 では `middleware.ts` が `proxy.ts` に改名されました（古い名前は非推奨ですが、まだ動きます）。下の「Middlewareで管理画面を保護する」で両方の書き方を示します
 
 ## HMAC署名付きCookieの仕組み
 
@@ -24,11 +32,31 @@ HMACは、秘密鍵とメッセージから署名を作る仕組みです。こ�
 署名: HMAC-SHA256(AUTH_SECRET, 期限)
 ```
 
+たとえば、Cookieの中身は `1798268972980.2916...4bde` のようになります。前半は有効期限（1970年からのミリ秒）、後半は64文字の署名です。
+
 攻撃者が期限を書き換えても、秘密鍵を知らなければ正しい署名を作れません。サーバーは、有効期限と署名の両方を検証してログイン状態を判断します。
+
+## 環境変数を用意する
+
+管理者のパスワードと、署名に使う秘密鍵の2つを環境変数に置きます。下の値は例です。自分の値に置き換えてください。
+
+```text
+# .env.local（Gitに入れない）
+ADMIN_PASSWORD=example-admin-password
+AUTH_SECRET=ここに64文字程度のランダムな文字列
+```
+
+`AUTH_SECRET` のランダムな値は、次のコマンドで作れます。
+
+```bash
+node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
+```
+
+本番では、ホスティング先（Vercel など）の環境変数にも同じ名前で登録します。
 
 ## 共通の署名・検証処理
 
-`middleware.ts` はEdgeランタイムで動く場合があるため、Node.js専用の `crypto` モジュールではなく、NodeとEdgeの両方で利用できるWeb Cryptoを使います。
+Middleware は Edge ランタイム（ブラウザに近い場所で動く軽い実行環境で、Node.js 専用の機能が使えない）で動くことがあります。Next.js 15 以前の `middleware.ts` は、既定で Edge ランタイムでした。そのため、Node.js専用の `crypto` モジュールではなく、NodeとEdgeの両方で利用できるWeb Cryptoを使います。Next.js 16 の `proxy.ts` は Node.js で動きますが、Web Crypto はそのまま使えます。
 
 ```typescript
 // lib/auth.ts
@@ -66,11 +94,11 @@ export async function createSessionToken(
 }
 ```
 
-このファイルはMiddlewareからも読み込むため、`server-only` は付けません。ただし、秘密値そのものをファイルへ書かず、関数の引数として渡します。
+このファイルはMiddlewareからも読み込むため、`server-only`（クライアント側から読み込むとビルドエラーにする目印）は付けません。ただし、秘密値そのものをファイルへ書かず、関数の引数として渡します。
 
 ## トークンを検証する
 
-署名比較では、最初に不一致が見つかった時点で終了せず、全文字を比較します。処理時間の差から署名の一部を推測されにくくするためです。
+署名比較では、最初に不一致が見つかった時点で終了せず、全文字を比較します。処理時間の差から署名の一部を推測されにくくするためです。この関数も `lib/auth.ts` に置きます。
 
 ```typescript
 export async function verifySessionToken(
@@ -96,12 +124,14 @@ export async function verifySessionToken(
 }
 ```
 
+Node.js 24 で、作ったトークンは `true`、別の秘密鍵・書き換えた期限・期限切れのトークンはどれも `false` になることを確かめました（2026年12月）。
+
 ## Middlewareで管理画面を保護する
 
 管理画面と管理用APIだけを対象にし、未認証なら画面はログインページへ、APIは401レスポンスへ分けます。
 
 ```typescript
-// middleware.ts
+// middleware.ts（Next.js 16 以降は proxy.ts にし、関数名を proxy にする）
 import { NextRequest, NextResponse } from "next/server"
 import {
   SESSION_COOKIE,
@@ -134,11 +164,14 @@ export async function middleware(request: NextRequest) {
 }
 ```
 
+Next.js 16 以降では、ファイル名を `proxy.ts` にし、`export async function middleware` を `export async function proxy` に変えます。中身はそのままで動きます。公式の変換コマンド（`npx @next/codemod@canary middleware-to-proxy .`）でも書き換えられます。
+
 ## ログイン時にCookieを設定する
 
-ログイン処理はServer Actionなどサーバー側で実行します。パスワードが一致したら署名付きトークンを作り、HTTP-only Cookieへ保存します。
+ログイン処理はServer Action（サーバーで動く関数を、フォームから直接呼べる仕組み）などサーバー側で実行します。パスワードが一致したら署名付きトークンを作り、HTTP-only Cookieへ保存します。
 
 ```typescript
+// app/login/actions.ts
 "use server"
 
 import { cookies } from "next/headers"
@@ -172,20 +205,76 @@ export async function login(password: string) {
 
 `httpOnly` によりブラウザのJavaScriptからCookieを読めなくし、`secure` により本番環境ではHTTPS通信だけに送信します。
 
-## この方式を使わないほうがよい場面
+ログイン画面は、たとえば次のように作ります。パスワードが違うときは `?error=1` を付けて同じ画面に戻します。
 
-この実装は、単独管理者向けに機能を絞った方式です。次の要件がある場合は、本格的な認証基盤を使ってください。
+```tsx
+// app/login/page.tsx
+import { redirect } from "next/navigation"
+import { login } from "./actions"
+
+export default async function LoginPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ error?: string }>
+}) {
+  const { error } = await searchParams
+
+  async function submit(formData: FormData) {
+    "use server"
+    const result = await login(String(formData.get("password") ?? ""))
+    redirect(result.ok ? "/admin" : "/login?error=1")
+  }
+
+  return (
+    <form action={submit}>
+      <input type="password" name="password" required />
+      <button type="submit">ログイン</button>
+      {error && <p>パスワードが違います</p>}
+    </form>
+  )
+}
+```
+
+`npm run dev` で起動し、次の順に確かめます。
+
+1. `/admin` を開くと `/login` へ転送される
+2. 正しいパスワードでログインすると `/admin` が開ける
+3. ブラウザの開発者ツールの「Application → Cookies」に `admin_session` があり、値が `期限.署名` の形になっている
+4. ログインせずに `/api/admin/...` を呼ぶと 401 が返る
+
+## 管理処理の中でも確かめる
+
+Middleware（Proxy）は入口の見張りです。対象のパス（`matcher`）を変えたときや、Server Action を別の画面へ移したときに、見張りから外れても気づきにくいため、管理用の処理の中でも同じ検証をします。
+
+```typescript
+// lib/requireAdmin.ts
+import { cookies } from "next/headers"
+import { SESSION_COOKIE, verifySessionToken } from "@/lib/auth"
+
+export async function isAdmin() {
+  const token = (await cookies()).get(SESSION_COOKIE)?.value
+  return verifySessionToken(process.env.AUTH_SECRET, token)
+}
+```
+
+管理用のRoute HandlerやServer Actionの最初で `if (!(await isAdmin())) { ... }` と確かめてから処理します。
+
+## 使う場面／使わない場面
+
+この実装は、単独管理者向けに機能を絞った方式です。管理者が1人で、利用者のログインは要らない小さな予約管理・社内ツールなどに向いています。
+
+次の要件がある場合は、本格的な認証基盤を使ってください。
 
 - 複数ユーザーの登録・退会
 - 管理者、担当者、閲覧者などのロール管理
 - パスワード再設定
 - 多要素認証
 - 外部サービスのソーシャルログイン
-- セッションの強制失効や端末管理
+- セッションの強制失効や端末管理（この方式では、発行済みのCookieを期限前に無効にするには `AUTH_SECRET` を変えるしかありません）
 
 ## 注意点
 
-- `ADMIN_PASSWORD` と `AUTH_SECRET` に `NEXT_PUBLIC_` を付けない
+- `ADMIN_PASSWORD` と `AUTH_SECRET` に `NEXT_PUBLIC_` を付けない（付けるとブラウザに配られるコードに値が入ります）
 - `AUTH_SECRET` は十分に長いランダム値にする
 - ログイン試行回数の制限を追加する
 - パスワード比較だけでなく、管理処理側でも認証を検証する
@@ -198,7 +287,7 @@ export async function login(password: string) {
 - [Next.jsとGASスプレッドシートDBで予約アプリを作る構成](/articles/nextjs/nextjs-gas-spreadsheet-booking-app)
 - [mutation後のrouter.refreshで条件分岐ビューが反転する問題](/articles/nextjs/router-refresh-after-mutation)
 - [30分コマの週グリッド予約UI](/articles/nextjs/weekly-booking-grid-30-minute-slots)
-- [Next.js Middleware](https://nextjs.org/docs/app/building-your-application/routing/middleware)
+- [Next.js proxy.js（旧 Middleware）](https://nextjs.org/docs/app/api-reference/file-conventions/proxy)
 - [MDN Web Crypto API](https://developer.mozilla.org/docs/Web/API/Web_Crypto_API)
 - [MDN Cookie](https://developer.mozilla.org/docs/Web/HTTP/Guides/Cookies)
 

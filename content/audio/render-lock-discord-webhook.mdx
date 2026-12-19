@@ -5,9 +5,17 @@ slug: "render-lock-discord-webhook"
 tags: ["Python", "排他制御", "Discord", "Webhook", "FFmpeg", "動画の自動生成"]
 description: "番組が2つに増え、音声合成やブラウザ、GPUを同時に使うと壊れたり遅くなったりする問題を、ロックファイルによる順番待ちで解決した方法です。リンク先ページの画像を安全に取り込む工夫と、完成した動画をDiscordのWebhookへ送る方法も説明します。"
 date: "2026-11-25"
+updated: "2026-12-19"
 ---
 
-毎日自動で動画を作る番組が2つに増えたとき、音声合成のエンジン、ブラウザ（画面の撮影用）、GPU（エンコード用）を同時に使うと、処理が壊れたり遅くなったりするようになりました。そこで、書き出しを1つずつ順番に行う仕組みを入れました。
+毎日自動で動画を作る仕組みで、番組が2つに増えると、書き出しの時間が重なることがあります。音声合成のエンジン、ブラウザ（画面の撮影用）、GPU（エンコード用）を2つの処理が同時に使うと、処理が壊れたり遅くなったりします。この記事では、ロックファイル（「今だれかが使っています」という印のファイル）で書き出しを1つずつ順番に行う方法と、完成した動画をDiscordへ送る方法をまとめます。
+
+**この記事の前提**
+
+- 対象：Pythonで動画などを自動で作っていて、複数の処理が同じ道具（音声合成・ブラウザ・GPU）を取り合っている人
+- 必要なもの：Windows と Python 3。Discordへ送る部分は`requests`（`pip install requests`）と、送り先チャンネルの<Term>Webhook</Term> URL
+- 動かす場所：同じパソコンで動く、それぞれの番組の書き出し処理（Pythonのスクリプト）から呼びます
+- 確認した時期：2026年11〜12月（Windows 11）
 
 ## ロックファイルで順番待ちにする
 
@@ -34,6 +42,140 @@ def acquire(path, owner):
 - **書いたプロセスがもう存在しない**か、**3時間を超えた**印は、古いとみなして片付ける。Windowsでは`OpenProcess`と`GetExitCodeProcess`（戻り値が259なら動作中）でプロセスの有無を確かめられる
 - 同じプロセスの中での入れ子（本編の中でショート動画を作るなど）は、待たずに通す
 - 終わったら、自分のプロセスIDの印だけを消す
+
+<figure>
+  <img src="/articles/audio/render-lock-discord-webhook/lock-wait-timeline.png" alt="番組Aが書き出している間、番組Bは印のファイルがあるので10秒ごとに試しながら待ち、Aが印を消した直後にBが印を作って書き出しを始める様子を示した時間軸の図" />
+  <figcaption>2つの番組の書き出しが重なったときの流れです（時刻は架空の例）。印のファイルを作れたほうだけが書き出し、もう一方は印が消えるまで待ちます。</figcaption>
+</figure>
+
+### そのまま使える形
+
+上の`acquire`に、古い印の判定、入れ子の扱い、片付けを足した全体です。`render_lock.py`として保存し、各番組のスクリプトから読み込みます。使いやすさのため、`acquire`の引数は上と順番を変えて、`owner`を先にしています。`LOCK_PATH`は、どの番組からも同じファイルを指すように書き換えてください。
+
+~~~python
+import ctypes
+import json
+import os
+import time
+from contextlib import contextmanager
+
+LOCK_PATH = r"C:\work\render.lock"   # 番組どうしで同じ場所を指す（架空のパス）
+STALE_SEC = 3 * 60 * 60               # 3時間を超えた印は古いとみなす
+POLL_SEC = 10                         # 待つ間、何秒ごとに試すか
+
+_depth = 0  # 同じプロセスの中での入れ子の数
+
+
+def pid_alive(pid):
+    """プロセス番号 pid のプロセスが、まだ動いているか"""
+    if pid <= 0:
+        return False
+    if os.name != "nt":
+        try:
+            os.kill(pid, 0)
+            return True
+        except ProcessLookupError:
+            return False
+        except PermissionError:
+            return True
+    k32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    k32.OpenProcess.restype = ctypes.c_void_p
+    PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
+    STILL_ACTIVE = 259
+    ERROR_ACCESS_DENIED = 5
+    h = k32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+    if not h:
+        # 権限が足りず開けないだけなら、動いているとみなす
+        return ctypes.get_last_error() == ERROR_ACCESS_DENIED
+    try:
+        code = ctypes.c_ulong()
+        if not k32.GetExitCodeProcess(ctypes.c_void_p(h), ctypes.byref(code)):
+            return True
+        return code.value == STILL_ACTIVE
+    finally:
+        k32.CloseHandle(ctypes.c_void_p(h))
+
+
+def is_stale(path):
+    """印が古い（書いたプロセスがもう無い、または長すぎる）か"""
+    try:
+        with open(path, encoding="utf-8") as f:
+            info = json.load(f)
+    except FileNotFoundError:
+        return False
+    except (OSError, ValueError):
+        # 書いている途中で読めないこともあるので、ファイルの時刻で判断する
+        try:
+            return time.time() - os.path.getmtime(path) > STALE_SEC
+        except OSError:
+            return False
+    if time.time() - float(info.get("started", 0)) > STALE_SEC:
+        return True
+    return not pid_alive(int(info.get("pid", 0)))
+
+
+def acquire(owner, path=LOCK_PATH):
+    global _depth
+    if _depth > 0:          # 同じプロセスの中の入れ子は待たずに通す
+        _depth += 1
+        return
+    while True:
+        try:
+            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+        except FileExistsError:
+            if is_stale(path):
+                try:
+                    os.remove(path)
+                except FileNotFoundError:
+                    pass
+                except PermissionError:   # ほかのプロセスが読んでいる最中など
+                    time.sleep(1)
+                continue
+            time.sleep(POLL_SEC)
+            continue
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump({"owner": owner, "pid": os.getpid(), "started": time.time()}, f)
+        _depth = 1
+        return
+
+
+def release(path=LOCK_PATH):
+    global _depth
+    if _depth == 0:
+        return
+    _depth -= 1
+    if _depth > 0:
+        return
+    try:
+        with open(path, encoding="utf-8") as f:
+            info = json.load(f)
+        if info.get("pid") == os.getpid():   # 自分の印だけを消す
+            os.remove(path)
+    except (FileNotFoundError, ValueError):
+        pass
+
+
+@contextmanager
+def render_lock(owner, path=LOCK_PATH):
+    acquire(owner, path)
+    try:
+        yield
+    finally:
+        release(path)
+~~~
+
+各番組の書き出し処理は、`with`で囲むだけです。`with`を抜けるときは、途中で例外が起きても印が消えます。
+
+~~~python
+from render_lock import render_lock
+
+with render_lock("番組A"):
+    render_video()   # 音声合成・ブラウザでの撮影・エンコードなど
+~~~
+
+うまく動いているかは、2つの番組を少しずらして起動すると確かめられます。先に始めた側が終わるまで、後の側は`render_lock`の行で止まり、先の側が終わった直後に動き出します。書き出し中に`LOCK_PATH`のファイルを開くと、持ち主の名前とプロセス番号が入っています。
+
+注意点として、2つの処理がほぼ同時に「古い印」を見つけると、ごくまれに、片方が消した直後にもう一方が作った新しい印まで消してしまうことがあります。番組が2〜3個で、古い印が残ること自体がまれな使い方なら、実害はほとんどありません。厳密さが要る場合は、OSのファイルロックなどを使う仕組みを検討します。
 
 ## リンク先ページの画像を安全に取り込む
 
@@ -65,12 +207,25 @@ with open(path, "rb") as f:
 r.raise_for_status()
 ~~~
 
-- ファイルの上限は、ブーストしていないサーバーで1ファイル10MBでした。超える場合は、目標のサイズと動画の長さから映像のビットレートを決めて、書き直します（`映像kbps = 目標バイト数×8÷秒数÷1000 − 音声96`、`scale=1280:-2`）
+- ファイルの上限は、ブーストしていないサーバーで1ファイル10MBでした（2026年11月）。上限はDiscord側の都合で変わることがあります。超える場合は、目標のサイズと動画の長さから映像のビットレート（1秒あたりのデータ量）を決めて、書き直します（`映像kbps = 目標バイト数×8÷秒数÷1000 − 音声96`、`scale=1280:-2`）
+
+たとえば60秒の動画を9MB（上限に少し余裕を持たせた値）に収めるなら、`9,000,000×8÷60÷1000 − 96 ≒ 1104` なので、映像を約1100kbpsにします。FFmpegでは次のように書き直します（ファイル名は例です）。
+
+~~~bash
+ffmpeg -i input.mp4 -vf scale=1280:-2 -c:v libx264 -b:v 1100k -maxrate 1100k -bufsize 2200k -c:a aac -b:a 96k output.mp4
+~~~
+
+ビットレートの指定どおりにぴったり収まるとは限らないので、書き出したあとにファイルの大きさを確かめ、超えていれば目標を下げてやり直します。
 - <Term>Webhook</Term>のURLは鍵と同じ扱いにします。ユーザーの環境変数に置き、動いているプロセスに反映されていなければ、レジストリの`HKCU\Environment`から読みます。使う前に、URLの形が正しいかを確かめます
 
 ## 番組を増やすときの設定
 
-番組ごとの違いは、番組ごとの設定ファイルを全体の設定に重ねる形にしました。**指定しない項目は元の番組と同じ動き**にしておくと、動いている制作を止めずに番組を追加できます。
+番組ごとの違いは、番組ごとの設定ファイルを全体の設定に重ねる形にします。**指定しない項目は元の番組と同じ動き**にしておくと、動いている制作を止めずに番組を追加できます。
+
+## 使う場面／使わない場面
+
+- **使う場面**：同じパソコンの上で、2〜3個の自動処理が同じ道具（GPU、音声合成、ブラウザ）を取り合うとき。順番待ちで少し遅れても、壊れずに終わることのほうが大切な処理
+- **使わない場面**：別々のパソコンで動く処理どうしの順番待ち（共有フォルダのファイルでは、確実に排他できるとは限りません）や、待ち時間が許されない処理。前者はジョブを1か所に集めるキュー（順番待ちの列を管理する仕組み）、後者は道具を増やすか処理を分けることを検討します
 
 ## 関連記事
 

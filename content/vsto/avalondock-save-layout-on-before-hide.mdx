@@ -5,24 +5,39 @@ slug: "avalondock-save-layout-on-before-hide"
 tags: ["VSTO", "WPF", "AvalonDock", "WinForms", "ElementHost"]
 description: "VSTO の WinForms Form + ElementHost + WPF 構成で、Form.Hide() では WPF の Unloaded が発火せず AvalonDock レイアウトが保存されない問題への対策を解説します。"
 date: "2026-05-20"
+updated: "2026-12-19"
 ---
 
 ## はじめに
 
-<Term>VSTO</Term> アドインで <Term>WinForms Form</Term> + <Term>ElementHost</Term> + <Term>WPF UserControl</Term> の構成を使い、内部に <Term>AvalonDock</Term> を置くことがあります。このとき、WPF 側の `Unloaded` イベントでレイアウト保存を書いていると、フォームを閉じたつもりなのに次回起動時にレイアウトが戻らないことがあります。
+Excel の <Term>VSTO</Term> アドインで、<Term>WinForms Form</Term> の中に <Term>ElementHost</Term>（WinForms の画面に WPF の部品を載せる入れ物）を置き、そこに <Term>WPF UserControl</Term> を表示する作りがあります。その中で <Term>AvalonDock</Term>（ドッキングできるペインを作るライブラリ）を使い、ペインの配置を WPF 側の `Unloaded` イベントで保存していると、閉じたはずなのに次に開いたとき配置が元に戻ることがあります。
 
-原因は、Excel と並行して使うために `FormClosing` で `Close()` をキャンセルし、`Form.Hide()` に置き換えているケースです。`Hide()` では WPF の `Unloaded` が発火しないため、`MainView.SaveLayout()` が呼ばれません。
+原因は、閉じるボタンを押しても実際には閉じずに隠している（`Form.Hide()`）ことです。Excel と並べて何度も開け閉めできるように、`FormClosing` で `Close()` を取り消して `Hide()` に置き換える作りはよくあります。ところが `Hide()` では WPF の `Unloaded` が呼ばれないため、保存処理（`MainView.SaveLayout()`）も呼ばれません。
+
+**この記事の前提**
+
+- 対象：Excel の VSTO アドインで、WinForms Form + ElementHost + WPF の独立ウィンドウを出し、AvalonDock の配置を保存している人
+- 必要なもの：Visual Studio の VSTO アドインのプロジェクト（.NET Framework）、NuGet の AvalonDock（Dirkster.AvalonDock）
+- 動かす場所：フォームのクラスは独立したファイル、`OpenToolWindow` などは `ThisAddIn.cs` の中に書きます
+- 確認した時期：2026年5月に実際のアドインで確認。`Hide()` で `Unloaded` が来ないことは、2026年12月に .NET 10 の小さなテスト用アプリ（WinForms + ElementHost）でも確かめました
 
 ## こんな場面で使えます
 
 - Excel <Term>VSTO</Term> アドインで独立フォーム型の <Term>WPF</Term> UI を出している
 - <Term>AvalonDock</Term> のペイン配置や ListView 列幅を保存したい
-- フォームの閉じるボタンやリボントグルでは `Hide()` している
+- フォームの閉じるボタンやリボントグル（リボンの表示／非表示を切り替えるボタン）では `Hide()` している
 - ウィンドウ位置は保存されるのに、内部レイアウトだけ保存されない
 
 ## 解決策
 
-フォーム側に `OnBeforeHide` コールバックを用意し、`Hide()` する直前に明示的に保存します。閉じるボタン、Alt+F4、リボントグル、Excel 終了の各経路から同じ保存メソッドを呼べる形にします。
+フォーム側に `OnBeforeHide` という「隠す直前に呼ぶ処理」を差し込める口（コールバック）を用意し、`Hide()` する直前に明示的に保存します。閉じるボタン、Alt+F4、リボントグル、Excel 終了の4つの経路から、同じ保存メソッドを呼べる形にします。
+
+<figure>
+  <img src="/articles/vsto/avalondock-save-layout-on-before-hide/save-paths.png" alt="×ボタン、Alt+F4、リボンの切り替えボタン、Excelの終了の4つの閉じ方が、FormClosing・HideFromRibbon・ThisAddIn_Shutdown を経由して、どれも SaveAllState に集まる図。下に、直す前は Unloaded に保存を書いていたため Hide では保存されなかったと注記" />
+  <figcaption>どの閉じ方でも SaveAllState() を通るようにします。Excel 終了時の Close() も FormClosing を通るので、そこで保存されます。</figcaption>
+</figure>
+
+フォームのクラスです。`MyMainView` は AvalonDock を載せた WPF の UserControl で、`SaveLayout()` を持っているものとします（作り方は[AvalonDock のレイアウトを XmlLayoutSerializer で保存・復元する](/articles/wpf/avalondock-layout-serializer)を参照）。
 
 ```csharp
 using System;
@@ -73,7 +88,9 @@ internal sealed class MainToolForm : Form
 }
 ```
 
-<Term>VSTO</Term> 側では、フォーム位置と <Term>AvalonDock</Term> レイアウトをまとめて保存するメソッドを用意します。
+×ボタンと Alt+F4 は、どちらも `CloseReason.UserClosing` で `FormClosing` に来ます。保存してから `Close()` を取り消し、代わりに `Hide()` します。
+
+<Term>VSTO</Term> 側（`ThisAddIn.cs`）では、フォーム位置と <Term>AvalonDock</Term> レイアウトをまとめて保存するメソッドを用意します。`SaveFormGeometry()` はフォームの位置と大きさを設定ファイルなどに書く自前のメソッドで、中身は省略しています。
 
 ```csharp
 private MainToolForm _mainForm;
@@ -113,7 +130,9 @@ private void HideFromRibbon()
 }
 ```
 
-Excel 終了時に本当にフォームを閉じる場合も、同じ保存経路を通します。
+リボンのボタンからは `Close()` を通らずに直接 `Hide()` するので、`HideFromRibbon` の中で自分で `SaveAllState()` を呼びます。
+
+Excel 終了時に本当にフォームを閉じる場合も、同じ保存経路を通します。`AllowRealClose = true` にしてから `Close()` すると、`FormClosing` で保存したあと、取り消さずにそのまま閉じます。
 
 ```csharp
 private void ThisAddIn_Shutdown(object sender, EventArgs e)
@@ -125,9 +144,19 @@ private void ThisAddIn_Shutdown(object sender, EventArgs e)
 }
 ```
 
+### 確かめ方
+
+1. アドインを起動し、ツールウィンドウを開いて、ペインを別の位置へドラッグする
+2. ×ボタンで閉じてから、もう一度開く
+3. Excel を終了して起動し直し、もう一度開く
+
+2 と 3 のどちらでも、動かした配置のまま開けば成功です。直す前は、2 のあと Excel を再起動すると配置が元に戻ります。
+
 ## 設計のポイント
 
-保存処理は WPF 側の `Unloaded` だけに置かず、ホスト側の表示制御に合わせて呼び出します。<Term>VSTO</Term> では Excel を終了せずにツール画面だけを隠すことが多いため、`Hide()` が通常経路になります。
+保存処理は WPF 側の `Unloaded` だけに置かず、ホスト側（フォームを出し入れする VSTO 側）の表示制御に合わせて呼び出します。<Term>VSTO</Term> では Excel を終了せずにツール画面だけを隠すことが多いため、`Hide()` が普段の閉じ方になります。
+
+`Unloaded` は、部品が画面の木構造から外れたときに呼ばれるイベントです。`Hide()` は見えなくするだけで部品は外れないので、呼ばれません。なお先のテスト用アプリでは、`Close()` で閉じたときも `Unloaded` は記録されませんでした。ElementHost の中では、閉じるときの保存も `Unloaded` に頼らないほうが確実です。
 
 また、フォーム位置、サイズ、内部レイアウト、列幅などを `SaveAllState()` に集約すると、閉じるボタン、リボン、Excel 終了のどこからでも同じ保存処理を呼べます。
 
@@ -139,6 +168,11 @@ private void ThisAddIn_Shutdown(object sender, EventArgs e)
 - 保存失敗で Excel やアドインの終了を止めない
 - レイアウト保存とフォーム位置保存を別々の経路にしない
 - <Term>AvalonDock</Term> の新ペイン追加時は、保存済みレイアウト互換も確認する
+
+## 使う場面／使わない場面
+
+- **使う場面**：閉じるボタンで隠す（`Hide()`）作りのウィンドウで、中の WPF 部品の状態を保存したいとき。VSTO に限らず、WinForms のアプリに ElementHost で WPF を載せている場合も同じです
+- **使わない場面**：純粋な WPF の `Window` で、閉じるたびに本当に閉じる作りなら、`Window.Closing` で保存すれば足ります。毎回作り直す画面なら、この仕組みは要りません
 
 ## 関連記事
 

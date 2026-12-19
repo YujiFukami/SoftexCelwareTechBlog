@@ -5,29 +5,76 @@ slug: "change-value-move-spin-button"
 tags: ["Excel VBA", "汎用プロシージャ", "入力規則", "配列", "入力補助"]
 description: "選択セルの入力規則リストを取得し、現在値を1つ前または1つ次の候補へ切り替えるChangeDownValue_MoveSpinButton / ChangeUpValue_MoveSpinButtonを解説します。"
 date: "2026-05-28"
+updated: "2026-12-19"
 ---
 
 ## 概要
 
-`ChangeDownValue_MoveSpinButton`と`ChangeUpValue_MoveSpinButton`は、入力規則リストが設定されたセルの値を、リスト内の1つ前または1つ次の候補へ切り替えるプロシージャです。
+`ChangeDownValue_MoveSpinButton`と`ChangeUpValue_MoveSpinButton`は、<Term>入力規則</Term>のリストが設定されたセルの値を、リストの1つ前または1つ次の候補へ切り替えるプロシージャです。
 
-[EventShowMoveSpinButton_Value](/articles/vba/event-show-move-spin-button-value)で作成した左右ボタンの`OnAction`に設定して使います。
+たとえば、入力規則に`未対応,対応中,完了`が設定されたセルで`ChangeUpValue_MoveSpinButton`を動かすと、`未対応`が`対応中`に変わります。どちらも「今選んでいるセル」を対象にするので、図形ボタンの<Term>OnAction</Term>（図形をクリックしたときに動かすマクロの名前）に割り当てて使います。
+
+[EventShowMoveSpinButton_Value](/articles/vba/event-show-move-spin-button-value)で作る左右ボタンも、この2つを`OnAction`に設定しています。
+
+**この記事の前提**
+
+- 対象：入力規則のリストで選ばせているセルを、ボタンのクリックで前後の候補へ送りたい人
+- 必要なもの：Windows版のExcel（マクロ有効ブック .xlsm）と、リスト形式の入力規則を設定したセル
+- 動かす場所：VBE（Alt＋F11）で「挿入 → <Term>標準モジュール</Term>」を選び、実装コードと使用例を同じモジュールに貼ります。実装コードには補助の関数（`GetCellValidation`など）もすべて入っています
+- 確認した時期：2026年12月（Microsoft 365 のExcel）
 
 ## 使う場面
 
-- 入力規則リストの候補を矢印ボタンで切り替えたい
+- 入力規則リストの候補を、矢印ボタンで切り替えたい
 - ステータス、区分、工程名などを順番に変更したい
-- 選択セルの入力規則リストを読み取り、現在値を基準に変更したい
-- 数値増減ではなく、文字列候補の前後移動を共通化したい
+- 数値の増減ではなく、文字列の候補の前後移動を共通化したい
+
+向かない場面もあります。
+
+- 候補が多いリスト（数十件以上）：1つずつ送るより、ドロップダウンから選ぶ方が早く済みます
+- 数値を1ずつ増減したいセル：[数値を増減する移動スピンボタン](/articles/vba/event-show-move-spin-button)を使います
+- 選択したセルの下にボタンを自動で出したい場合：[EventShowMoveSpinButton_Value](/articles/vba/event-show-move-spin-button-value)を使います。その記事の実装コードにはこの2つも入っているので、この記事のコードを重ねて貼る必要はありません
 
 ## 使用例
 
-`EventShowMoveSpinButton_Value`で作成した図形に、`OnAction`として割り当てます。
+次の`Sample_ChangeValue_MoveSpinButton`を、実装コードと同じ標準モジュールに貼ります。空のシートを開いた状態で、カーソルをSubの中に置いてF5で実行します。
 
 ```vba
-ShapeDown.OnAction = "ChangeDownValue_MoveSpinButton"
-ShapeUp.OnAction = "ChangeUpValue_MoveSpinButton"
+Sub Sample_ChangeValue_MoveSpinButton()
+    Dim Sheet As Worksheet: Set Sheet = ActiveSheet
+
+    'B2に入力規則のリストを設定して、最初の値を入れる
+    With Sheet.Range("B2").Validation
+        .Delete
+        .Add Type:=xlValidateList, Formula1:="未対応,対応中,完了"
+    End With
+    Sheet.Range("B2").Value = "未対応"
+
+    '左右のボタン（図形）を作り、クリックしたときに動くマクロを割り当てる
+    Dim ShapeDown As Shape, ShapeUp As Shape
+    Set ShapeDown = Sheet.Shapes.AddShape(msoShapeLeftArrow, _
+        Sheet.Range("D2").Left, Sheet.Range("D2").Top, 36, 18)
+    Set ShapeUp = Sheet.Shapes.AddShape(msoShapeRightArrow, _
+        Sheet.Range("D2").Left + 40, Sheet.Range("D2").Top, 36, 18)
+    ShapeDown.OnAction = "ChangeDownValue_MoveSpinButton"
+    ShapeUp.OnAction = "ChangeUpValue_MoveSpinButton"
+
+    'ボタンは「今選んでいるセル」の値を変えるので、B2を選んでおく
+    Sheet.Range("B2").Select
+End Sub
 ```
+
+実行すると、B2に`未対応`が入り、D2のあたりに左向きと右向きの矢印が2つできます。シートに戻ってB2を選んだまま矢印をクリックし、次のように変われば成功です。
+
+| 操作 | B2の値 |
+| --- | --- |
+| 最初 | 未対応 |
+| 右の矢印 | 対応中 |
+| 右の矢印 | 完了 |
+| 右の矢印（もう一度） | 完了（リストの最後で止まる） |
+| 左の矢印 | 対応中 |
+
+矢印をクリックしても、選んでいるセルはB2のまま変わりません。B2以外のセルの値を切り替えたいときは、そのセルに入力規則のリストを設定し、そのセルを選んでから矢印をクリックします。
 
 ## コピー可能な実装コード
 
@@ -35,11 +82,26 @@ ShapeUp.OnAction = "ChangeUpValue_MoveSpinButton"
 
 ## 初心者向けコード解説
 
-最初に`ChangePushedButtonColor`でクリックされたボタンの色を一時的に変更します。次に`GetSelectionCell`で現在選択中のセルを取得し、`ModifyTargetCount`で複数セル選択時も先頭1セルへ絞ります。
+最初に`ChangePushedButtonColor`で、クリックされたボタンの色を一瞬だけ変えます。押したことが目で分かるようにするためです。図形のクリック以外（マクロの一覧やF5）から動かした場合は、色の変更だけを飛ばして、値の切り替えは続けます。
 
-`GetCellValidation`では、選択セルに設定された入力規則リストを一次元配列として取得します。リストが取れない場合は、処理を終了します。
+次に`GetSelectionCell`で今選んでいるセルを取得し、`ModifyTargetCount`で、複数のセルを選んでいるときも先頭の1セルに絞ります。図形などセル以外を選んでいるときは、ここで終わります。
 
-値を切り替える本体は`Change__CellValueByList`です。現在値が配列の何番目かを`GetNumFromArray1D`で調べ、上方向なら次の要素、下方向なら前の要素をセルへ代入します。
+`GetCellValidation`では、セルに設定された入力規則のリストを、1始まりの一次元配列として取得します。リスト形式の入力規則が無いセルでは`Empty`が返るので、何もせずに終わります。
+
+値を切り替える本体は`Change__CellValueByList`です。現在値が配列の何番目かを`GetNumFromArray1D`で調べ、上方向（Up）なら次の要素、下方向（Down）なら前の要素をセルへ代入します。リストの端では、それ以上進まずに同じ値のままにします。
+
+## 注意点
+
+- 対象は「今選んでいるセル」です。値を変えたいセルを選んでから、ボタンをクリックします。
+- 対象セルにリスト形式の入力規則がない場合は何もしません。
+- リストの順番がそのまま切り替え順になります。最後の候補で右へ、最初の候補で左へ進めても、反対の端には戻りません。
+- 現在値がリスト内に見つからない場合（空のセルや、リストに無い値が入っている場合）は、上方向でも下方向でも先頭の候補に寄せます。
+- `Change__CellValueByList`は内部用のPrivate Subとして、この記事のコード内に含めています。
+- 実装コードには`GetCellValidation`や`WaitByDoEvents`などの補助の関数も入っています。同じ名前の関数がすでにブックの別のモジュールにあると、「名前が適切ではありません」などのコンパイルエラーになります。他の記事のコードと一緒に使うときは、重複する関数をどちらか一方だけ残します。
+
+## 軽いまとめ
+
+この2つのプロシージャは、図形ボタンから入力規則リストの値を切り替えるための橋渡し役です。候補リストの取得、現在値の位置判定、セル値の変更を分けているため、入力補助UIの部品として再利用しやすくなります。
 
 ## 関連記事
 
@@ -48,15 +110,3 @@ ShapeUp.OnAction = "ChangeUpValue_MoveSpinButton"
 - [一次元配列から値の位置を取得するGetNumFromArray1D](/articles/vba/get-num-from-array1d)
 - [クリックされた図形の色を一時変更するChangePushedButtonColor](/articles/vba/change-pushed-button-color)
 - [選択中セルを安全に取得するGetSelectionCell](/articles/vba/get-selection-cell)
-
-## 注意点
-
-- 現在選択中のセルを対象にするため、クリック前の選択状態が重要です。
-- 対象セルにリスト形式の入力規則がない場合は何もしません。
-- 現在値がリスト内に見つからない場合は、上方向でも下方向でも先頭候補に寄せる挙動になります。
-- リストの順番がそのまま切り替え順になります。
-- `Change__CellValueByList`は内部用のPrivate Subとして、この記事のコード内に含めています。
-
-## 軽いまとめ
-
-この2つのプロシージャは、図形ボタンから入力規則リストの値を切り替えるための橋渡し役です。候補リストの取得、現在値の位置判定、セル値の変更を分けているため、入力補助UIの部品として再利用しやすくなります。

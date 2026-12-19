@@ -5,6 +5,7 @@ slug: "previous-workday-incomplete-data-ui"
 tags: ["Next.js", "Supabase", "UI", "業務アプリ", "らくログタスク"]
 description: "退勤忘れや入力途中のデータを、次回利用時に入口画面で補正できるようにするNext.js + SupabaseのUI設計パターンを解説します。"
 date: "2026-05-27"
+updated: "2026-12-19"
 ---
 
 ## はじめに
@@ -15,6 +16,13 @@ date: "2026-05-27"
 
 この記事では、<Term>Next.js</Term> と <Term>Supabase</Term> を使う業務アプリで、前回作業日の未完了データを入口画面に出し、記憶が新しいうちに補正してもらうUIパターンを紹介します。
 
+**この記事の前提**
+
+- 対象：勤怠・日報・作業ログのアプリを Next.js と Supabase で作っていて、退勤忘れなどの「入力の抜け」を利用者に直してもらいたい人
+- 必要なもの：supabase-js（v2）と、ログインした利用者が自分の行だけを読み書きできる<Term>RLS</Term>の設定
+- 動かす場所：コードは、入口画面（ログイン後に最初に開く画面）のクライアントコンポーネントの中
+- 例のテーブル：勤務日の `work_days`（日付 `date`、出勤 `clock_in`、退勤 `clock_out`、状態 `status`）と、その日の作業の履歴 `work_history`（開始 `started_at`、終了 `ended_at`、秒数 `duration_sec`）。列名は自分のスキーマに読み替えてください
+
 ## こんな場面で使えます
 
 - 日報や作業ログで、前回分の終了時刻が未入力のまま残る
@@ -22,7 +30,7 @@ date: "2026-05-27"
 - 在庫確認や点検記録で、前回チェックが途中のまま終わる
 - 専用一覧画面へ移動しなくても、直近の未完了だけは自然に気づかせたい
 
-ポイントは「前日」ではなく「直近の作業日」を見ることです。休日や未作業日を挟むアプリでは、単純に昨日を見るだけでは補正対象を見逃します。
+ポイントは「前日」ではなく「直近の作業日」を見ることです。たとえば金曜に退勤を押し忘れ、次に開くのが月曜なら、「昨日（日曜）」を見ても何も見つかりません。休日や未作業日を挟むアプリでは、単純に昨日を見るだけでは補正対象を見逃します。
 
 ## 解決する問題
 
@@ -34,14 +42,14 @@ date: "2026-05-27"
 
 - 直近の作業日を取得する
 - 未完了の場合だけ補正カードを表示する
-- 補正値を保存するとき、親レコードと明細レコードを同時に整合させる
+- 補正値を保存するとき、親レコード（勤務日）と明細レコード（その日の作業の履歴）を揃えて更新する
 - 通常の入力導線は邪魔しない
 
 ## 実装例
 
 ### 直近作業日を取得する
 
-まず、今日より前で、作業が開始されている最新の作業日を取得します。
+まず、今日より前で、作業が開始されている最新の作業日を取得します。`today` は `"2026-12-19"` のような日付の文字列です。日本時間で作るなら `new Date().toLocaleDateString("sv-SE", { timeZone: "Asia/Tokyo" })` で得られます。
 
 ```ts
 const { data: previousWorkDay } = await supabase
@@ -74,13 +82,14 @@ if (previousWorkDay && !previousWorkDay.clock_out) {
 ```tsx
 {previousForgotten && (
   <section className="rounded border border-amber-300 bg-amber-50 p-4">
-    <h2>前回作業日の退勤時刻を確認してください</h2>
+    <h2>前回作業日（{previousForgotten.date}）の退勤時刻を確認してください</h2>
     <input
       type="time"
       value={clockOut}
       onChange={(event) => setClockOut(event.target.value)}
     />
     <button onClick={handleSavePreviousClockOut}>保存する</button>
+    {message && <p>{message}</p>}
   </section>
 )}
 ```
@@ -89,27 +98,75 @@ if (previousWorkDay && !previousWorkDay.clock_out) {
 
 ### 保存時に関連データも更新する
 
-作業日テーブルだけを更新すると、明細側の終了時刻や集計値がずれることがあります。最後の作業明細がある場合は、そちらも合わせて更新します。
+作業日テーブルだけを更新すると、明細側の終了時刻や集計値がずれることがあります。最後の作業明細（終了時刻が空のもの）がある場合は、そちらも合わせて更新します。
+
+次の `handleSavePreviousClockOut` は、上の補正カードの「保存する」ボタンから呼ぶ関数です。`clockOut`（入力した `"18:30"` のような時刻）と `previousForgotten`、メッセージ用の `message` は `useState` で持っている前提です。
 
 ```ts
-await supabase
-  .from("work_days")
-  .update({
-    clock_out: `${clockOut}:00`,
-    status: "finished",
-  })
-  .eq("work_day_id", previousWorkDay.work_day_id)
+async function handleSavePreviousClockOut() {
+  const day = previousForgotten
+  if (!day || !clockOut) return
 
-await supabase
-  .from("work_history")
-  .update({
-    ended_at: endedAt,
-    duration_sec: durationSec,
-  })
-  .eq("history_id", lastHistory.history_id)
+  // 作業日の日付と入力した時刻をつないで、日本時間の日時にする
+  const endedAt = new Date(`${day.date}T${clockOut}:00+09:00`)
+
+  // 退勤が出勤より前なら保存しない（"09:00:00" と "09:00" をそろえて比べる）
+  if (clockOut <= String(day.clock_in).slice(0, 5)) {
+    setMessage("退勤時刻は出勤時刻より後にしてください")
+    return
+  }
+
+  // 終わっていない最後の作業を探す（無いこともある）
+  const { data: lastHistory, error: findError } = await supabase
+    .from("work_history")
+    .select("history_id, started_at")
+    .eq("work_day_id", day.work_day_id)
+    .is("ended_at", null)
+    .order("started_at", { ascending: false })
+    .limit(1)
+    .maybeSingle()
+  if (findError) {
+    setMessage("読み込みに失敗しました。もう一度お試しください")
+    return
+  }
+
+  const startedAt = lastHistory ? new Date(lastHistory.started_at) : null
+  if (startedAt && endedAt <= startedAt) {
+    setMessage("最後の作業の開始時刻より後の時刻を入れてください")
+    return
+  }
+
+  const { error: dayError } = await supabase
+    .from("work_days")
+    .update({ clock_out: `${clockOut}:00`, status: "finished" })
+    .eq("work_day_id", day.work_day_id)
+  if (dayError) {
+    setMessage("保存に失敗しました。もう一度お試しください")
+    return
+  }
+
+  if (lastHistory && startedAt) {
+    const durationSec = Math.floor((endedAt.getTime() - startedAt.getTime()) / 1000)
+    const { error: historyError } = await supabase
+      .from("work_history")
+      .update({ ended_at: endedAt.toISOString(), duration_sec: durationSec })
+      .eq("history_id", lastHistory.history_id)
+    if (historyError) {
+      setMessage("退勤は保存しましたが、作業の終了時刻を保存できませんでした")
+      return
+    }
+  }
+
+  setPreviousForgotten(null) // カードを消して、ふだんの画面に戻す
+  setMessage("")
+}
 ```
 
-親レコードと明細レコードの両方を更新することで、画面表示、集計、後続処理が同じ状態を見られます。
+たとえば前回作業日が 2026-12-18、出勤 09:00、最後の作業の開始が 17:00 で、`18:30` と入れて保存すると、勤務日の退勤は `18:30:00`、最後の作業は終了 18:30・`duration_sec` は `5400`（1時間30分）になり、カードが消えます。
+
+親レコードと明細レコードの両方を更新することで、画面表示、集計、後続処理が同じ状態を見られます。ただし、この書き方はブラウザから2回に分けて保存するので、2回目だけ失敗すると、勤務日だけ退勤済みの状態が残ります（上のコードでは、そのことを画面に出しています）。必ず両方を揃えたいときは、2つの更新を1つのDB関数（RPC）にまとめます。考え方は[Supabaseの作業切替をRPCにまとめ、途中失敗と二重登録を防ぐ](/articles/nextjs/supabase-atomic-work-actions-rpc)で説明しています。
+
+日付をまたいで働く（夜勤で翌日の 2:00 に退勤するなど）アプリでは、`day.date` に時刻をつなぐだけでは前日の 2:00 になってしまいます。翌日扱いの入力欄を足すなど、別のルールが必要です。
 
 ## UI設計のポイント
 
@@ -130,11 +187,16 @@ await supabase
 - 最後の明細が存在しないケースも許容する
 - 退勤時刻が出勤時刻より前にならないよう、画面側でも検証する
 
-特に、時刻の逆行チェックは重要です。保存できてしまうと、集計時間がマイナスになったり、グラフ表示が崩れたりします。
+特に、時刻の逆行チェックは重要です。保存できてしまうと、集計時間がマイナスになったり、グラフ表示が崩れたりします。画面側の検証は入力ミスを防ぐためのもので、確実に止めたいときはDBの制約（`CHECK`）やDB関数の中でも確かめます。
+
+## 使う場面／使わない場面
+
+- **使う場面**：利用者が毎日（または毎回）同じ入口画面を開くアプリで、前回分の抜けがその人の記憶で直せるとき。退勤忘れ、作業の終了忘れ、点検の途中終了など
+- **使わない場面**：抜けが何件もたまりやすいアプリ（一覧画面でまとめて直す方が早い）や、本人ではなく管理者が直すべきデータ（勤怠の締め後の修正など、承認の流れが要るもの）。前回分を自動で埋めてしまう（たとえば定時で退勤にする）運用なら、カードではなく「自動で埋めた」ことを知らせる表示の方が合います
 
 ## らくログタスクでの実績
 
-らくログタスクでは、前回作業日の退勤忘れを次回出勤時に補正できるUIとして実装しました。
+らくログタスクでは、前回作業日の退勤忘れを次回出勤時に補正できるUIとして実装しています。
 
 ユーザーが新しい作業を始める前に、直近の未完了データだけを画面上部へ出すことで、専用一覧画面へ移動しなくても補正できるようにしています。
 
@@ -142,6 +204,7 @@ await supabase
 
 - [らくログタスク](/tools/rakulog-task)
 - [らくログタスク beta 0.5.6 リリース](/tools/rakulog-task/releases/beta-0-5-6)
+- [Supabaseの作業切替をRPCにまとめ、途中失敗と二重登録を防ぐ](/articles/nextjs/supabase-atomic-work-actions-rpc)
 
 ## まとめ
 
