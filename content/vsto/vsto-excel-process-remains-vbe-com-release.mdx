@@ -5,15 +5,25 @@ slug: "vsto-excel-process-remains-vbe-com-release"
 tags: ["VSTO", "Excel", "VBE", "VBIDE", "COM", "RCW"]
 description: "VSTOアドインでVBEを操作したあと、Excel終了後もプロセスが残る問題を切り分け、ThisAddIn_ShutdownでUIとCOM参照を解放する方法を解説します。"
 date: "2026-06-12"
+updated: "2026-12-19"
 ---
 
 ## はじめに
 
 <Term>VSTO</Term>アドインから<Term>VBE</Term>の`VBProject`、`VBComponent`、`CodeModule`などを操作したあと、Excelを閉じても`EXCEL.EXE`が残ることがあります。
 
-次回起動時に「Excelは前回起動に失敗しました。セーフモードで起動しますか」と表示される場合もあります。本記事では、階層化フォームの開発中に確認した、<Term>VBE</Term>の<Term>COM</Term>参照が終了時まで残っていた実例をもとに、切り分けと解放方法を整理します。
+次回の起動時に、「前回の起動で問題があったので、セーフモードで起動するか」という趣旨の確認が出る場合もあります（文言はExcelの版によって違います）。本記事では、VBAのコードを解析するアドイン「階層化フォーム」の開発中に確認した、<Term>VBE</Term>の<Term>COM</Term>参照が終了時まで残っていた実例をもとに、切り分けと解放方法を整理します。
 
 プロセスが残る原因はCOM参照だけとは限りません。フォーム、イベント購読、タイマー、バックグラウンド処理、別アドインなども候補になるため、順番に確認します。
+
+**この記事の前提**
+
+- 対象：C#でVSTOのExcelアドインを作っていて、Excelを閉じても`EXCEL.EXE`がタスクマネージャーに残る人。特に、VBE（VBAのエディタ）をアドインから操作している場合
+- 必要なもの：Visual Studio、VSTOのExcelアドインのプロジェクト、VBEを操作するために「VBA プロジェクト オブジェクト モデルへのアクセスを信頼する」を有効にしたExcel
+- コードを置く場所：アドインの`ThisAddIn.cs`（`ThisAddIn_Shutdown`）と、VBEへのアクセスをまとめた自作のクラス
+- 確認した時期：2026年6月、Windows版のExcelで確認した1つの事例です。原因の組み合わせはアドインごとに違います
+
+この記事でいう「RCW」は、.NETからCOMのオブジェクトを使うときに.NET側で作られる「包み」のことです。この包みが残っている間は、COM側のオブジェクトも解放されません。
 
 ## 最初に確認する症状
 
@@ -31,7 +41,7 @@ date: "2026-06-12"
 
 ## 前回セッションの影響を除いて検証する
 
-次回起動時のセーフモード確認は、前回セッションの終了状態を反映します。修正直後の1回だけを見て、修正が失敗したと判断しないようにします。
+次回起動時のセーフモード確認は、前回セッション（直前にExcelを開いてから閉じるまで）の終了状態を反映します。つまり、修正したアドインで初めて起動したときに確認が出ても、それは修正前の終了の失敗が原因の場合があります。修正直後の1回だけを見て、修正が失敗したと判断しないようにします。
 
 確認時は、次の順序でベースラインを整えます。
 
@@ -59,6 +69,8 @@ ThisAddIn_Shutdown
 ## ThisAddIn_Shutdownで終了処理を集約する
 
 `ThisAddIn_Shutdown`へ、アドインが所有するリソースの終了処理を集約します。
+
+次のコードは`ThisAddIn.cs`からの抜粋です。`StopBackgroundOperations`（タイマーやイベント購読を止める自作のメソッド）、`_mainForm`（閉じる操作を隠す操作に変えている自作のフォーム。`AllowRealClose`はそのフォームに足した「本当に閉じてよい」の目印）、`_vbeReader`（後で説明するVBEアクセス用のクラス）の定義は省いています。自分のアドインで持っているものに置き換えて読んでください。
 
 ```csharp
 private void ThisAddIn_Shutdown(object sender, EventArgs e)
@@ -106,6 +118,8 @@ private void ThisAddIn_Shutdown(object sender, EventArgs e)
 
 VBE参照を保持する専用クラスを用意している場合は、そのクラスを`IDisposable`化し、自分が所有する参照だけを解放します。
 
+次のコードも抜粋です。`IVbeSourceProvider`はVBAのソースを読む機能をまとめた自作のインターフェースで、`_vbe`に値を入れる処理（初めて使うときに`Application.VBE`から取る、など）とソースを読むメソッドは省いています。
+
 ```csharp
 public sealed class VbeReader : IVbeSourceProvider, IDisposable
 {
@@ -137,7 +151,9 @@ VSTOランタイムが管理する`Excel.Application`は、アドイン側で安
 
 `Marshal.ReleaseComObject`は、共有されている可能性があるCOMオブジェクトへ無条件に使うものではありません。誤用すると、別処理が利用中のオブジェクトを無効化する危険があります。
 
-また、`GC.Collect()`は通常処理では避けます。本件のように、終了時の一時RCWが原因と再現確認できた場合に限り、アドインの終了処理で使う判断が必要です。
+.NETでは、同じCOMオブジェクトを何度取り出しても、同じRCWが返ることがあります。そのため、別の処理が`Application.VBE`から同じオブジェクトを取って使っている最中に`ReleaseComObject`を呼ぶと、その処理側でもオブジェクトが使えなくなる（`COM object that has been separated from its underlying RCW cannot be used`という例外が出る）ことがあります。上の`Dispose`は、Excelの終了時、ほかの処理がもう動いていない時点で呼ぶ前提です。
+
+また、`GC.Collect()`は通常処理では避けます。本件のように、終了時の一時RCWが原因と再現確認できた場合に限り、アドインの終了処理で使う判断が必要です。上のコードは確認できた後の形なので、そのまま実行しています。確認前の段階では、まず手順4を外して終了できるかを試し、外すとプロセスが残る場合だけ足します。
 
 - 解放対象を専用アクセス層へ閉じ込める
 - 自分が所有するCOM参照だけを解放する
@@ -172,6 +188,11 @@ VSTOランタイムが管理する`Excel.Application`は、アドイン側で安
 - [VBEの特定モジュール・行へCodePaneでジャンプする](/articles/vsto/vbe-codepane-jump)
 - [AvalonDockレイアウト保存をOnBeforeHideで防ぐ](/articles/vsto/avalondock-save-layout-on-before-hide)
 - [WinForms Form + ElementHost + WPF UserControlパターン](/articles/vsto/winforms-elementhost-wpf-window)
+
+## 使う場面／使わない場面
+
+- **使う場面**：自作のVSTOアドインでVBEや独自の画面を使っていて、Excelを閉じた後も`EXCEL.EXE`が残る、または次の起動でセーフモードの確認が出るとき
+- **使わない場面**：アドインを無効にしてもプロセスが残るとき（原因は別のアドインやExcel自体にある可能性が高いので、セーフモードで起動して切り分けます）。また、Excelを外部のプログラムから操作している場合（アドインではない場合）は、`ThisAddIn_Shutdown`がないので、操作する側で`Quit`と参照の解放を行います
 
 ## まとめ
 

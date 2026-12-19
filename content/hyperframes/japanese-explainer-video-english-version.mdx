@@ -5,15 +5,23 @@ slug: "japanese-explainer-video-english-version"
 tags: ["HyperFrames", "Kokoro", "TTS", "英語版", "動画制作"]
 description: "HyperFramesで作った日本語の解説動画を英語版にする手順です。無料でローカル実行できるKokoroの音声合成、英語字幕の区切り方、対訳表による画面文字の置き換え、作業中につまずく点をまとめます。"
 date: "2026-11-10"
+updated: "2026-12-19"
 ---
 
 日本語で作った解説動画を、英語圏のYouTubeやTikTok、Instagramへ展開したい場合の手順です。元の動画は<Term>VOICEVOX</Term>のナレーション、字幕、図解のシーンで構成された<Term>HyperFrames</Term>の制作物を想定しています。
 
-<Term>VOICEVOX</Term>は日本語専用なので、音声合成は英語に対応したものへ変えます。画面上の文字と動きのタイミングも、一緒に置き換える必要があります。
+<Term>VOICEVOX</Term>は日本語専用なので、音声合成は英語に対応したものへ変えます。画面上の文字と動きのタイミングも、一緒に置き換える必要があります。この記事では、音声、字幕、画面の文字の3つを置き換える手順と、途中でつまずきやすい点をまとめます。
+
+**この記事の前提**
+
+- 対象：<Term>HyperFrames</Term>（HTMLで組んだ画面を動画に書き出す道具）で日本語の解説動画を作ったことがあり、その英語版を作りたい人
+- 必要なもの：Node.js（`npx`が使えること）、Python（`pip`が使えること）。この記事では HyperFrames 0.9.9 を使っています
+- 動かす場所：コマンドは制作フォルダ（`index.html`があるフォルダ）で実行します。Windowsでは、`sed`を使う所は Git Bash で動かします
+- 確認した時期：2026年11〜12月。1本の動画（横長と縦長の2種類）で試した結果です
 
 ## 制作フォルダを丸ごと写す
 
-日本語版を残すため、制作フォルダを別の場所へコピーして作業します。書き出し結果の`renders`、一時データの`.hyperframes`、日本語の音声`assets/audio/voice`はコピーしません。
+日本語版を残すため、制作フォルダを別の場所へコピーして作業します。書き出し結果の`renders`、一時データの`.hyperframes`、日本語の音声`assets/audio/voice`はコピーしません。どれも英語版では作り直すもので、残すと日本語の音声や古い書き出しを取り違える原因になります。
 
 ## 英語の音声はKokoroで作る
 
@@ -26,7 +34,9 @@ npx hyperframes@0.9.9 tts --text-file line01.txt -v af_heart -o line01.wav
 
 声は`af_heart`（アメリカ英語の女性）、`bf_emma`（イギリス英語の女性）、`am_michael`（アメリカ英語の男性）などから選べます。略語を正しく読ませたいときは、読み上げ用の文章を`Excel V.B.A.`や`A.I.`のように書きます。
 
-文章はコマンド引数ではなく、テキストファイルで渡します。Windowsで`shell: true`のままコマンド引数に渡すと、`"Add this condition."`のような引用符が崩れるおそれがあるためです。
+文章はコマンド引数ではなく、テキストファイルで渡します。Node.jsのスクリプトから`npx`を呼ぶとき、Windowsで`shell: true`（コマンドプロンプトを通して実行する設定）のまま文章を引数に渡すと、`"Add this condition."`のような引用符が崩れるおそれがあるためです。
+
+初めて使うときは、音声のモデル（数百MB）のダウンロードが入るので時間がかかります。`line01.txt`には、読み上げる英文を1段落だけ書きます。上のコマンドで`line01.wav`ができ、再生して英語で読み上げられていれば成功です。
 
 ## 英語字幕の区切り方
 
@@ -38,19 +48,91 @@ const parts = text.split(/(?<=[,.?!;:]["”]?)\s+/);
 
 1行の長さの目安は、横長の動画で50文字、縦長の動画で30文字です。12文字以下の短い切れ端は、次の行とつなげると読みやすくなります。
 
+これらをまとめて試せる形にしたのが次のスクリプトです。`split-captions.mjs`という名前で保存し、`node split-captions.mjs`で実行します。
+
+~~~js
+// 英語のナレーション原稿を、字幕の行に分ける
+const MAX = 50;   // 1行の最大文字数（縦長の動画なら30）
+const SHORT = 12; // これ以下の短い切れ端は次の行とつなげる
+
+function splitCaptions(text) {
+  // 句読点（閉じ引用符を含む）の後ろの空白で区切る
+  const parts = text.split(/(?<=[,.?!;:]["”]?)\s+/);
+  const lines = [];
+  let carry = '';
+  for (const part of parts) {
+    const line = carry ? carry + ' ' + part : part;
+    if (line.length <= SHORT) { carry = line; continue; }
+    carry = '';
+    lines.push(line);
+  }
+  if (carry) lines.push(carry);
+  // 長すぎる行は確認用に印を付ける（自動では割らない）
+  return lines.map((l) => (l.length > MAX ? '[長い] ' + l : l));
+}
+
+const text =
+  'Open the sheet. Then, add this condition: “Status is Done.” ' +
+  'The macro skips those rows, so the report stays short.';
+console.log(splitCaptions(text).join('\n'));
+~~~
+
+次のように、句読点ごとに1行ずつ出れば成功です。`Then,`のような短い切れ端は、次の行とつながっています。
+
+~~~text
+Open the sheet.
+Then, add this condition:
+“Status is Done.”
+The macro skips those rows,
+so the report stays short.
+~~~
+
+この区切り方は、`Mr.`や`e.g.`のような略語の後ろでも区切ってしまいます。原稿に略語があるときは、出来上がった字幕を目で確かめます。
+
 ## 画面の文字は対訳表で置き換える
 
-シーンごとに`[日本語, 英語]`の組を用意して置換します。動きの秒数も、英語のナレーションに合わせて別途置き換えます。
+シーンごとに`[日本語, 英語]`の組（対訳表）を用意して置換します。動きの秒数も、英語のナレーションに合わせて別途置き換えます。
 
-作業の前に、プレビューで開いたファイルに付いた`data-hf-id`属性を取り除きます。これが残っていると、`<br />`を含む文字列などが一致しません。
+作業の前に、プレビューで開いたファイルに付いた`data-hf-id`属性を取り除きます。`data-hf-id`は、HyperFramesのプレビューが要素を見分けるために付ける目印です。これが残っていると、`<br />`を含む文字列などが、対訳表の日本語と一致しません。
 
 ~~~bash
 sed -i 's/ data-hf-id="[^"]*"//g' index.html
 ~~~
 
-秒数の置き換えは1回だけ行います。やり直しで全部の組を再適用すると、同じ秒数の書き換えが連鎖してしまいます。やり直すときは、日本語を含む組だけを適用します。
+秒数の置き換えは1回だけ行います。たとえば「2秒→3秒」と「3秒→4秒」の組があると、やり直しで全部の組を再適用したとき、最初に3秒へ直した所がさらに4秒へ書き換わってしまいます。やり直すときは、日本語を含む組だけを適用します。
 
 置き換えの後は、コメントを除いた部分に日本語が残っていないかを、正規表現で確かめます。
+
+ここまでを1つにまとめたのが次のスクリプトです（文字の置き換えだけで、秒数の置き換えは含みません）。制作フォルダに`replace-text.mjs`として保存し、`pairs`を自分の動画の文字に書き換えてから`node replace-text.mjs`で実行します。`index.html`を上書きするので、先にコピーを取っておきます。
+
+~~~js
+// 対訳表で画面の文字を置き換え、日本語が残っていないか確かめる
+import fs from 'node:fs';
+
+const file = 'index.html';
+const pairs = [
+  // [日本語, 英語]
+  ['本当の問題は<br />ここです', 'The real problem<br />is here'],
+  ['条件を足します', 'Add this condition.'],
+];
+
+let html = fs.readFileSync(file, 'utf8');
+// プレビューが付けた目印（data-hf-id）を外す
+html = html.replace(/ data-hf-id="[^"]*"/g, '');
+
+for (const [ja, en] of pairs) {
+  if (!html.includes(ja)) console.warn('見つかりません: ' + ja);
+  html = html.split(ja).join(en);
+}
+fs.writeFileSync(file, html);
+
+// HTMLのコメントを除いて、ひらがな・カタカナ・漢字が残っていないか
+const body = html.replace(/<!--[\s\S]*?-->/g, '');
+const left = body.match(/[\u3040-\u30ff\u4e00-\u9fff]+/g);
+console.log(left ? '日本語が残っています: ' + [...new Set(left)].join(', ') : '日本語は残っていません');
+~~~
+
+「日本語は残っていません」と出れば成功です。「見つかりません」と出た組は、改行やタグの書き方が`index.html`と違っていないかを確かめます。
 
 ## 海外向けに内容を見直す
 
@@ -60,9 +142,15 @@ sed -i 's/ data-hf-id="[^"]*"//g' index.html
 - 長くなった英語の文字が、はみ出したり重なったりしていないかを`check`と静止画で確かめる
 - 重なる場合は、短い語に置き換える（例：「The real problem」を「Problem」に）
 
-英語は同じ原稿でも読み上げが速く、この事例では横長の動画が約2分58秒から2分29秒に、縦長の動画が47秒から45秒になりました。尺が変わるので、動きの秒数の調整が必要になります。
+英語は同じ内容でも、日本語より短い時間で読み終わることがあります。試した1本では、横長の動画が約2分58秒から2分29秒に、縦長の動画が47秒から45秒になりました。尺が変わるので、動きの秒数の調整が必要になります。
 
 フォントはNoto Sans JPのままで問題ありません。英字も含まれています。
+
+## 使う場面・使わない場面
+
+- 向いている場面：日本語版がHyperFramesで出来上がっていて、同じ図解のまま英語版を作りたいとき
+- 向かない場面：画面の文字が多く、英語にすると収まらないシーンが多いとき。置き換えより、英語版の画面を作り直す方が早いことがあります
+- 向かない場面：人の声でナレーションを入れたいとき。音声は録音に置き換え、字幕の区切りだけこの記事の方法を使います
 
 ## 関連記事
 

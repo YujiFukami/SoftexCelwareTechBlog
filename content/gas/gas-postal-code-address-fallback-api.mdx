@@ -5,17 +5,25 @@ slug: "gas-postal-code-address-fallback-api"
 tags: ["GAS", "郵便番号", "住所補完", "UrlFetchApp", "Web API", "エラーハンドリング"]
 description: "GAS Webアプリで郵便番号から住所を自動補完するときに、外部APIの空レスポンスや非JSON応答で画面を止めないための防御策と、予備APIへのフォールバック設計をまとめます。"
 date: "2026-07-14"
+updated: "2026-12-19"
 ---
 
 <Term>Google Apps Script</Term>で入力フォームを作ると、郵便番号から住所を自動補完したくなる場面があります。顧客情報、取引先住所、現場報告、スマートフォン入力フォームなどでは、住所入力の手間をかなり減らせます。
 
 ただし、外部の<Term>郵便番号API</Term>をそのまま信じて呼び出すと危険です。APIが空レスポンスを返したり、HTMLやエラーページのような非<Term>JSON</Term>を返したりすると、`Unexpected end of JSON input` のようなエラーで処理が止まることがあります。
 
-この記事では、GASで郵便番号住所補完を実装するときの防御パターンと、予備APIへフォールバックする設計をまとめます。
+この記事では、GASで郵便番号住所補完を実装するときの防御パターンと、予備APIへフォールバックする（1つ目がだめなら2つ目に切り替える）設計をまとめます。
+
+**この記事の前提**
+
+- 対象：GASのWebアプリやスプレッドシートのツールで、郵便番号から住所を補完したい人
+- 使うAPI：無料の郵便番号検索API「zipcloud」と、予備として GitHub Pages で配信されている静的JSON（madefor/postal-code-api）。どちらも登録やキーは不要です
+- 動かす場所：Apps Script のエディタ（サーバー側のコード）。Webアプリの画面からは `google.script.run` で呼びます
+- 確認した時期：2026年12月。2つのAPIの応答の形はこの時期に確かめたもので、提供元の都合で変わることがあります
 
 ## まず郵便番号を正規化する
 
-フォーム入力では、`7940015`、`794-0015`、全角数字、空白混じりなどが入ることがあります。APIへ渡す前に、7桁の半角数字へそろえます。
+フォーム入力では、`1000001`、`100-0001`、全角数字、空白混じりなどが入ることがあります。APIへ渡す前に、7桁の半角数字へそろえます（正規化）。
 
 ```javascript
 function normalizePostalCode(value) {
@@ -25,7 +33,7 @@ function normalizePostalCode(value) {
 }
 ```
 
-この正規化を先に入れておくと、画面側の入力ゆれをサーバー側で吸収できます。
+この正規化を先に入れておくと、画面側の入力ゆれをサーバー側で吸収できます。`〒` などの記号が付く入力も考えられる場合は、最後に `.replace(/\D/g, '')`（数字以外をすべて消す）を足しておくと確実です。
 
 ## JSON.parseの前に応答を確認する
 
@@ -68,13 +76,18 @@ function lookupPostalCode(postalCode) {
 
 `muteHttpExceptions: true` を付けておくと、404や500系のレスポンスでも例外で止めず、ステータスコードを見て自分で分岐できます。
 
+zipcloud は、該当する住所がないときもHTTPのステータスは200で、本文が `"results": null` になります（2026年12月に確認）。そのため「ステータスが200なら見つかった」とは判断せず、`results` の中身まで見ます。
+
 ## 予備APIへのフォールバックを用意する
 
-郵便番号APIは、ブラウザからは正常でも、GASから呼ぶと不安定になることがあります。Google側のIPからのアクセスが制限されたり、レート制限の影響を受けたりすると、稼働中のWebアプリで突然「住所検索に失敗しました」が出ることがあります。
+郵便番号APIは、ブラウザからは正常でも、GASから呼ぶと失敗が続くことがあります。原因ははっきりしませんが、GASの通信はGoogleの共用の発信元から出るため、提供側のアクセス制限や回数制限に当たることがあると考えられます。稼働中のWebアプリで、突然「住所検索に失敗しました」が出ることがあります。
 
-そのため、本番運用では予備APIへのフォールバックを用意しておく方が安全です。予備として、GitHub Pagesで配信されている静的JSONの郵便番号データを使う構成も考えられます。
+そのため、本番運用では予備APIへのフォールバックを用意しておく方が安全です。ここでは、GitHub Pagesで配信されている静的JSONの郵便番号データ（郵便番号の上3桁がフォルダ名、下4桁がファイル名のJSON）を予備に使います。
+
+上の `lookupPostalCode` は1つのAPIだけを使う最小の形です。フォールバックするときは、各APIの呼び出しを「成功」「見つからない」「応答不良」の3種類を返す関数に分け、入口の `lookupAddress` から順に呼びます。次のコードは、`normalizePostalCode` と合わせてそのまま貼って動く一式です。
 
 ```javascript
+// 画面から呼ぶ入口。住所が取れたら { success: true, prefecture, city } を返す
 function lookupAddress(postalCode) {
   var code = normalizePostalCode(postalCode);
   if (!/^\d{7}$/.test(code)) {
@@ -96,6 +109,37 @@ function lookupAddress(postalCode) {
   return { success: false, message: '住所検索に失敗しました。住所を手入力してください。' };
 }
 
+// 1つ目：zipcloud。成功・{ notFound: true }・null（応答不良）のどれかを返す
+function lookupZipcloud_(code) {
+  try {
+    var url = 'https://zipcloud.ibsnet.co.jp/api/search?zipcode=' + code;
+    var res = UrlFetchApp.fetch(url, { muteHttpExceptions: true });
+    if (res.getResponseCode() !== 200) return null;
+
+    var text = res.getContentText('UTF-8');
+    if (!String(text || '').trim()) return null;
+
+    var json;
+    try {
+      json = JSON.parse(text);
+    } catch (e) {
+      return null;
+    }
+
+    if (json.status !== 200) return null;
+    if (!json.results || !json.results.length) return { notFound: true };
+    var a = json.results[0];
+    return {
+      success: true,
+      prefecture: a.address1 || '',
+      city: (a.address2 || '') + (a.address3 || '')
+    };
+  } catch (e) {
+    return null;
+  }
+}
+
+// 2つ目：GitHub Pages の静的JSON。該当がないと404になる
 function lookupPostalFallback_(code) {
   try {
     var url = 'https://madefor.github.io/postal-code-api/api/v1/' +
@@ -126,7 +170,26 @@ function lookupPostalFallback_(code) {
     return null;
   }
 }
+
+// エディタから動かして確かめる用
+function testLookupAddress() {
+  Logger.log(JSON.stringify(lookupAddress('１００－０００１')));
+  Logger.log(JSON.stringify(lookupAddress('0000000')));
+  Logger.log(JSON.stringify(lookupAddress('12345')));
+}
 ```
+
+2つのAPIは、住所の分け方が違います。zipcloud は `address1` が都道府県、`address2` が市区町村、`address3` が町域です。予備の静的JSONは `prefecture` が都道府県で、`address1` 以降が市区町村と町域です。どちらから取れても画面側が同じ形で受け取れるよう、`prefecture`（都道府県）と `city`（それ以降）にそろえて返します。
+
+エディタで `testLookupAddress` を選んで実行すると、初回は外部への接続の許可を求められます。許可した後、実行ログに次のように出れば成功です。
+
+```text
+{"success":true,"prefecture":"東京都","city":"千代田区千代田"}
+{"success":false,"message":"該当する住所が見つかりません。"}
+{"success":false,"message":"郵便番号は7桁で入力してください。"}
+```
+
+予備側の動きを確かめたいときは、`lookupZipcloud_` の URL を一時的に存在しないアドレスに変えて実行し、1行目が同じ結果になることを見ます。
 
 ポイントは、各APIの戻り値を「成功」「見つからない」「応答不良」の3種類に分けることです。
 
@@ -138,20 +201,49 @@ function lookupPostalFallback_(code) {
 
 「見つからない」と「APIが壊れている」を分けると、無駄な再検索を避けられます。
 
+### 画面から呼ぶ
+
+Webアプリの HTML 側では、郵便番号欄を入力し終えたときに `google.script.run` で `lookupAddress` を呼び、結果を住所欄に入れます。欄の `id` は架空の例です。
+
+```javascript
+document.getElementById('zip').addEventListener('change', function (e) {
+  google.script.run
+    .withSuccessHandler(function (r) {
+      if (r.success) {
+        document.getElementById('pref').value = r.prefecture;
+        document.getElementById('city').value = r.city;
+      } else {
+        document.getElementById('zipMessage').textContent = r.message;
+      }
+    })
+    .withFailureHandler(function () {
+      document.getElementById('zipMessage').textContent = '住所検索でエラーが発生しました。住所を手入力してください。';
+    })
+    .lookupAddress(e.target.value);
+});
+```
+
+住所が取れなかったときも、住所欄は手入力できるままにしておきます。補完は「入力を楽にするもの」で、ないと登録できない仕組みにはしません。
+
 ## エラーメッセージも切り分けやすくする
 
 画面に出すメッセージは、ユーザーに分かる範囲で整理します。ただし、開発者側が原因を切り分けられるように、内部的には意味を分けておくと便利です。
 
-- 「住所検索に失敗しました」: fetchは通ったが応答が不正。API側の問題を疑う。
-- 「住所検索でエラーが発生しました」: fetchが例外。権限やスコープの問題を疑う。
+- 「住所検索に失敗しました」：サーバー側の処理は最後まで動いたが、2つのAPIとも応答が不正だった。API側の問題を疑う
+- 「住所検索でエラーが発生しました」：`google.script.run` の失敗側（`withFailureHandler`）に来た。サーバー側で例外が起きたということなので、権限やスコープの問題を疑う
 
-初回実行時やスコープ変更後は、GASの外部接続権限が必要です。<Term>UrlFetchApp</Term>を使うため、`appsscript.json` や再承認の確認も忘れないようにします。
+初回実行時やスコープ変更後は、GASの外部接続の権限（`https://www.googleapis.com/auth/script.external_request`）が必要です。<Term>UrlFetchApp</Term>を使うため、`appsscript.json` でスコープを固定している場合はこの権限を入れ、再承認が済んでいるかも確認します。
 
-## 今回の事例
+## よくある使い方
 
-古物商の現場入力Webアプリでは、郵便番号7桁の入力時に住所補完を行いました。その後、農産物受注販売システムでは、zipcloudがGASからだけ失敗するケースに遭遇し、予備APIへのフォールバックを追加して運用を安定させました。
+たとえば現場で使う入力Webアプリでは、郵便番号7桁を入れた時点で住所を補完すると、スマートフォンでの入力がかなり楽になります。一方で、運用を続けるうちに、zipcloud がGASから呼んだときだけ失敗する状態になることがあります。こうしたときに予備APIを用意しておけば、利用者に気づかれずに動き続けられます。
 
 住所補完は小さな便利機能に見えますが、外部API依存の機能です。APIが不安定でも入力作業を止めない設計にしておくことが重要です。
+
+## 使う場面／使わない場面
+
+- **使う場面**：入力の手間を減らしたいフォームで、住所が取れなくても手入力で続けられる場合
+- **使わない場面**：住所を正確にそろえることが業務の要になる場合（配送ラベルの自動作成など）。無料APIや静的JSONは、データの更新時期や提供の継続が保証されません。日本郵便の郵便番号データを自分で取り込んで持つか、有料のサービスを検討します
 
 ## 関連記事
 

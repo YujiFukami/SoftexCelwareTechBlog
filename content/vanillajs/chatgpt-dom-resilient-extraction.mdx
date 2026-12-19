@@ -5,9 +5,19 @@ slug: "chatgpt-dom-resilient-extraction"
 tags: ["Chrome拡張機能", "DOM", "ChatGPT", "セレクター"]
 description: "ChatGPTの画面構造変更で回答を取得できなくなった事例から、本文の根を読む、IDを祖先から得る、旧セレクターを段階的に残す調査手法を紹介します。"
 date: "2026-10-28"
+updated: "2026-12-19"
 ---
 
-画面の<Term>DOM</Term>を読むChrome拡張は、Webアプリ側のマークアップ変更で突然対象を見失うことがあります。2026年9月30日の調査では、ChatGPTの回答を識別するために使っていた複数の属性や要素が見つからなくなり、ページ自体は開いているのに「回答なし」と判定される状態が確認されました。
+画面の<Term>DOM</Term>（ブラウザが画面を組み立てている要素の木）を読むChrome拡張は、Webアプリ側のマークアップ変更で突然対象を見失うことがあります。2026年9月30日に調べたときは、ChatGPTの回答を識別するために使っていた複数の属性や要素が見つからなくなり、ページ自体は開いているのに「回答なし」と判定される状態になっていました。
+
+この記事では、画面が変わっても回答の本文を拾い続けるための、目印（セレクター）の選び方、変更の調べ方、古い目印の残し方をまとめます。
+
+**この記事の前提**
+
+- 対象：ChatGPTなどのWebアプリの画面から、Chrome拡張でテキストを読み取っている人
+- 必要な知識：`querySelectorAll` と `closest` を使ったDOMの操作
+- 動かす場所：Chrome拡張のコンテンツスクリプト（対象のページの中で動くスクリプト）。調査用のコードは、対象ページを開いた状態の開発者ツールのコンソールでも動きます
+- 確認した時期：2026年9月30日と10月23日の画面。ここに出てくる属性名やクラス名は、その時点の観測で、公開された仕様ではありません
 
 ## 最も深い回答本文を読む
 
@@ -19,27 +29,124 @@ const answerRoots = document.querySelectorAll(
 );
 ~~~
 
-メッセージのかたまり全体ではなく、本文を包む要素を読むことで、スケジュール名や画面上の補助見出しを回答本文へ混ぜずに済むことがあります。本文を見つけた後、祖先要素からdata-chatgpt-selection-message-idを探してメッセージIDを得ます。それがないケースでは、祖先のdata-chatgpt-search-message-idsに含まれるID一覧の末尾を候補として使う方法が観測されました。
+メッセージのかたまり全体ではなく、本文を包む要素を読むことで、スケジュール名や画面上の補助見出しを回答本文へ混ぜずに済むことがあります。本文を見つけた後、祖先要素から `data-chatgpt-selection-message-id` を探してメッセージIDを得ます。それがないケースでは、祖先の `data-chatgpt-search-message-ids` に含まれるID一覧の末尾を候補として使えることがありました。
 
 これらは公開APIの契約ではなく、2026年9月30日時点の画面DOM観測です。属性名や構造が変わる可能性があるため、製品コードでは取得時点を明示し、必ず実際の対象画面で再確認してください。
 
 ## 変更を早く見つける調査手順
 
-回答本文にだけ現れる既知の短い目印を使い、その文字列を含む最も深い要素を探します。SCRIPT、STYLE、NOSCRIPT、TEMPLATEや入力欄は除外し、対象要素から祖先へ向かってid、role、data-*、aria-*だけを記録します。本文全体や会話履歴を診断ログへ出さないことで、必要なDOM構造だけを共有できます。
+回答本文にだけ現れる既知の短い目印（マーカー文字列）を使い、その文字列を含む最も深い要素を探します。`SCRIPT`、`STYLE`、`NOSCRIPT`、`TEMPLATE` や入力欄は除外し、対象要素から祖先へ向かって `id`、`role`、`data-*`、`aria-*` だけを記録します。本文全体や会話履歴を診断ログへ出さないことで、必要なDOM構造だけを共有できます。
+
+たとえば、ChatGPTに「`TESTMARK` と `7Q` をハイフンでつないだ文字だけを返して」と頼み（依頼文そのものにマーカーが入らないようにするため）、その回答が出た画面の開発者ツールのコンソールで次を実行します。
+
+~~~js
+// マーカー文字列を含む最も深い要素から、祖先の目印だけを出す（本文は出さない）
+function inspectMarker(marker) {
+  const skip = 'script, style, noscript, template, textarea, input, [contenteditable="true"]';
+  const hits = [...document.querySelectorAll('body *')].filter(el =>
+    !el.closest(skip) && el.textContent.includes(marker)
+  );
+  // ほかの候補を中に含まない要素＝最も深い要素
+  const deepest = hits.filter(el => !hits.some(o => o !== el && el.contains(o)));
+  return deepest.map(el => {
+    const chain = [];
+    for (let n = el; n && n !== document.body; n = n.parentElement) {
+      const attrs = [...n.attributes]
+        .filter(a => a.name === 'id' || a.name === 'role' ||
+          a.name.startsWith('data-') || a.name.startsWith('aria-'))
+        .map(a => `${a.name}="${a.value.slice(0, 40)}"`);
+      chain.push(`${n.tagName.toLowerCase()} ${attrs.join(' ')}`.trim());
+    }
+    return chain;
+  });
+}
+console.log(JSON.stringify(inspectMarker('TESTMARK-7Q'), null, 2));
+~~~
+
+結果は「見つかった要素ごとに、内側から外側へ並んだ祖先の一覧」です。次のような形で出ます（値は架空の例）。
+
+~~~text
+[
+  [
+    "p",
+    "div data-markdown-text-style=\"assistant-message\"",
+    "div data-chatgpt-selection-message-id=\"msg-0001\"",
+    ...
+  ]
+]
+~~~
+
+この一覧を前回の結果と見比べると、どの階層の属性が変わったかがすぐ分かります。要素が2つ以上見つかった場合は、同じ文章が画面の複数箇所に出ている（プレビューや通知など）ので、どちらが回答本文かを属性で見分けます。
 
 見つからないときは、ページ全体のHTMLを保存する前に、本文候補の件数、属性名、親子関係を確認します。マーカー文字列がscript要素に埋め込まれた場合や、同じ文章が複数箇所に表示される場合も考慮します。
 
 ## フォールバックを段階化する
 
-DOM更新に備えて旧セレクターを一度に削除せず、新しい候補を優先順位の先頭に追加し、旧候補を後段のフォールバックとして残します。取得結果が複数ある場合は、著者種別、本文の空でなさ、祖先のターン識別子など複数条件で絞り込みます。仮のキーや画面表示用の連番はページを開き直すと変わる可能性があるため、永続IDとして扱わないようにします。
+DOM更新に備えて旧セレクターを一度に削除せず、新しい候補を優先順位の先頭に追加し、旧候補を後段のフォールバック（先の候補で見つからないときに使う予備）として残します。取得結果が複数ある場合は、著者種別、本文の空でなさ、祖先のターン識別子など複数条件で絞り込みます。仮のキーや画面表示用の連番はページを開き直すと変わる可能性があるため、永続IDとして扱わないようにします。
+
+コンテンツスクリプトでは、たとえば次のように書きます。上から順に試し、最初に本文が取れた目印を使います。どの目印で取れたかも返すと、画面が変わったときに気づけます。
+
+~~~js
+// 上ほど新しい観測。古い目印は消さずに下へ残す
+const ANSWER_SELECTORS = [
+  '[data-markdown-text-style="assistant-message"]', // 2026-09-30 に観測
+  '[class*="MarkdownRoot"]',                        // 2026-10-23 に観測
+  '[data-message-author-role="assistant"]',         // それ以前に使っていた目印
+];
+const EXCLUDE = 'form, textarea, [contenteditable="true"]';
+
+function findAnswers(root = document) {
+  for (const selector of ANSWER_SELECTORS) {
+    const nodes = [...root.querySelectorAll(selector)]
+      .filter(el => !el.closest(EXCLUDE) && el.innerText.trim() !== '');
+    const deepest = nodes.filter(el => !nodes.some(o => o !== el && el.contains(o)));
+    if (deepest.length) {
+      return {
+        selector,
+        answers: deepest.map(el => ({ id: getMessageId(el), text: el.innerText.trim() })),
+      };
+    }
+  }
+  return { selector: null, answers: [] }; // どれでも取れない＝画面が変わった合図
+}
+
+function getMessageId(el) {
+  const own = el.closest('[data-chatgpt-selection-message-id]');
+  if (own) return own.getAttribute('data-chatgpt-selection-message-id');
+  const list = el.closest('[data-chatgpt-search-message-ids]');
+  if (list) {
+    // 区切り文字は観測できた範囲での想定。実際の画面で確かめる
+    const ids = list.getAttribute('data-chatgpt-search-message-ids').split(/[\s,]+/).filter(Boolean);
+    return ids[ids.length - 1] || null;
+  }
+  return null; // IDが取れないときは、本文のハッシュなど別の手で重複を見分ける
+}
+~~~
+
+`selector` が `null` になったら、取得を止めて診断の手順に戻ります。ここで無理に広い要素（`main` 全体など）を読みに行くと、画面の見出しや入力欄の文字まで回答として保存してしまいます。
 
 ## 定期実行の回答を実行回ごとに分ける
 
-2026年10月23日の追加観測では、`[data-turn-key]`の外枠、`div[role="separator"] > time`の区切り、`[class*="MarkdownRoot"]`の本文候補が確認されました。クラスの大文字・小文字は区別されるため、小文字の`markdown`だけを探すと拾えない場合があります。これらも実装依存の観測であり、現在の画面に必ずある属性ではありません。
+ChatGPTのスケジュール実行（決まった時刻に同じ依頼を自動で送る機能）を使うと、1つの会話に、実行のたびの回答が積み重なります。これを実行回ごとに分けて取り出したいことがあります。
+
+2026年10月23日の追加観測では、`[data-turn-key]` の外枠、`div[role="separator"] > time` の区切り、`[class*="MarkdownRoot"]` の本文候補が確認されました。クラスの大文字・小文字は区別されるため、小文字の `markdown` だけを探すと拾えない場合があります。これらも実装依存の観測であり、現在の画面に必ずある属性ではありません。
 
 区切りと本文候補を文書順に並べ、「直前の区切りから次の区切りまで」を一回分として扱います。画面上の「今日」「昨日」の時刻は保存名の補助には使えますが、再取得時に表記が変わるので、新着判定のキーにはしません。メッセージIDと本文のハッシュを組み合わせ、同じ回答を二重に記録しないようにします。
 
-出典チップがbutton要素になっているケースでは、buttonを一括除外する前に、出典として残すものを識別します。入力欄の中にもMarkdown風の要素があるため、候補に含めないよう除外します。構造が判断できない場合は別の実行回へ混ぜず、診断結果を示して取得を止めます。
+~~~text
+区切り（time：昨日 9:00）
+  本文候補 A   ┐ 1回目
+  本文候補 B   ┘
+区切り（time：今日 9:00）
+  本文候補 C   ─ 2回目
+~~~
+
+出典チップ（回答の中の参照元のリンク）がbutton要素になっているケースでは、buttonを一括除外する前に、出典として残すものを識別します。入力欄の中にもMarkdown風の要素があるため、候補に含めないよう除外します。構造が判断できない場合は別の実行回へ混ぜず、診断結果を示して取得を止めます。
+
+## 使う場面／使わない場面
+
+- **使う場面**：自分の画面に表示された回答を、自分のために保存・整理する拡張を作るとき。公開APIでは取れない、画面上の情報が必要なとき
+- **使わない場面**：APIやエクスポート機能で同じものが取れるなら、そちらを使います。画面の構造は予告なく変わるので、止まると困る業務の中心には置きません。また、対象サービスの利用規約で自動取得が制限されていないかも先に確かめます
 
 ## まとめ
 

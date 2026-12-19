@@ -5,11 +5,19 @@ slug: "gas-dopost-line-webhook-app-routing"
 tags: ["GAS", "LINE", "Webhook", "Web API", "doPost"]
 description: "1つのGAS WebアプリURLで、LINE Webhookと既存アプリAPIから届くPOSTを本文の形で判定し、安全に処理を振り分ける実装パターンを解説します。"
 date: "2026-06-11"
+updated: "2026-12-19"
 ---
 
 <Term>Google Apps Script</Term>を外部Webアプリ用のAPIとして使っていると、同じGASプロジェクトでLINE公式アカウントから届く<Term>Webhook</Term>も受け取りたくなることがあります。
 
 どちらもGASの `doPost(e)` に届きますが、送られてくる<Term>JSON</Term>の形は異なります。そこで、入口で本文の形を判定し、LINE用処理と既存アプリAPI用処理へ振り分けます。
+
+**この記事の前提**
+
+- 対象：GASのWebアプリを、自作アプリのAPI（データの読み書き窓口）として使っていて、同じURLでLINEのWebhook（LINEからのお知らせの送り先）も受けたい人
+- 必要なもの：Googleアカウント、Webアプリとしてデプロイ済みのGASプロジェクト、LINE公式アカウントとMessaging APIのチャネル
+- 動かす場所：コードはApps Scriptのエディタ（script.google.com）に貼ります。最後の動作確認用の関数は、LINEにつながなくてもエディタの「実行」で試せます
+- 確認した時期：2026年12月。LINE側の送信内容は、LINE Developersの説明に沿っています。仕様は変わることがあるので、本番前に実際の受信ログでも確かめます
 
 ## 課題
 
@@ -108,11 +116,55 @@ function handleAppRequest_(e, body) {
 }
 ```
 
+### 動作確認用のコード
+
+上の実装例は、LINEのメッセージを受けたときの処理 `handleLineTextMessage_` を別に用意する前提です。まず振り分けだけを確かめたいときは、上の実装例と同じプロジェクトに次のコードを足します。`handleLineTextMessage_` は受け取った値をログに出すだけの仮のものです。
+
+```javascript
+// 仮のLINE処理：受け取った値をログに出すだけ
+function handleLineTextMessage_(replyToken, userId, text) {
+  console.log('LINE: userId=' + userId + ' text=' + text);
+}
+
+// doPost に、LINE風とアプリ風の本文を順に渡して結果を見る
+function testDoPostRouting() {
+  var lineBody = {
+    destination: 'Uxxxxxxxxxxxxxxxx',
+    events: [
+      {
+        type: 'message',
+        replyToken: 'dummy-reply-token',
+        source: { type: 'user', userId: 'U0000000000example' },
+        message: { type: 'text', text: 'R-20261219-ABCDE' }
+      }
+    ]
+  };
+  var appBody = { token: 'APP_API_TOKEN', action: 'createReservation', data: {} };
+
+  [lineBody, appBody].forEach(function (body) {
+    var e = { postData: { contents: JSON.stringify(body) } };
+    console.log('応答: ' + doPost(e).getContent());
+  });
+}
+```
+
+エディタの上の関数選択で `testDoPostRouting` を選んで「実行」を押します。実行ログに次のように出れば、振り分けは成功です。
+
+```text
+LINE: userId=U0000000000example text=R-20261219-ABCDE
+応答: OK
+応答: {"ok":true}
+```
+
+1件目はLINE用の処理を通って `OK`、2件目はアプリAPI用の処理を通ってJSONが返っています。値はすべて架空のものです。
+
 ## 初心者向けコード解説
 
 `parsePostBody_` を独立させることで、本文の読み取りと業務処理を分離しています。本文が空、またはJSONとして壊れている場合も、空オブジェクトを返すため、`doPost` 自体がすぐに停止しません。
 
 `Array.isArray(body.events)` は、単に `events` という名前があるかだけでなく、配列として届いているかを確認します。LINE用ハンドラーでは、イベントの種類とメッセージ形式を確認してから本文を使います。
+
+LINE Developersの画面でWebhook URLの「検証」を押したときは、中身が空の `events`（`[]`）が届くとされています。空でも配列なのでLINE用の処理へ進み、何もせずに `OK` を返します。「`events` が1件以上あるか」で判定すると、この検証の通信がアプリAPI側へ流れてしまうので、長さではなく配列かどうかで分けています。
 
 ## 注意点
 
@@ -127,6 +179,10 @@ function handleAppRequest_(e, body) {
 ## 再利用判断
 
 この分岐パターンは、1つのGAS Webアプリで複数種類のPOSTを扱う場合に再利用できます。ただし、送信元ごとの認証方法、エラー応答、処理時間は別々に設計してください。
+
+- 向いている場面：既存のアプリAPIがあり、試作や小さな運用でLINE連携を足したいとき
+- 向かない場面：LINEからの通信かどうかを確実に確かめたい（署名を検証したい）とき。GASだけでは難しいので、署名を検証できる中継サーバーを前に置きます
+- 向かない場面：送信元が3種類以上に増え、本文の形だけでは見分けにくいとき。URLのクエリ（`?source=line` など）や、Webアプリを分けることも考えます
 
 [今治Excel教室 予約管理アプリ](/tools/imabari-excel-booking)のように、既存の予約APIへLINE通知を追加する場合にも使える構成です。全体の構想は[予約管理アプリからLINEで顧客へ通知する仕組み](/articles/design-philosophy/booking-app-line-notification-idea)で整理しています。
 

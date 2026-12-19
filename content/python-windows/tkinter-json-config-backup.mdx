@@ -5,6 +5,7 @@ slug: "tkinter-json-config-backup"
 tags: ["Python", "tkinter", "JSON", "設定管理", "バックアップ"]
 description: "ユーザー資産になるconfig.jsonを安全にインポート、エクスポート、自動バックアップするConfigManagerの実装パターンです。"
 date: "2026-05-09"
+updated: "2026-12-19"
 ---
 
 ## はじめに
@@ -13,19 +14,28 @@ date: "2026-05-09"
 
 ショートカット、よく使うコマンド、画面設定、テンプレートなどを<Term>JSON</Term>に保存している場合、アプリ更新やPC移行のタイミングで「設定を移したい」「壊れたので戻したい」という要望が出ます。
 
-そのため、設定管理には読み込みと書き出しだけでなく、読み込み前の自動バックアップを入れておくと安心です。
+そのため、設定管理には読み込みと書き出しだけでなく、読み込み前の自動バックアップを入れておくと安心です。この記事では、その3つをまとめた設定管理クラスと、ボタン2つで試せる小さな画面の例を紹介します。
+
+**この記事の前提**
+
+- 対象：<Term>tkinter</Term>でWindows向けの小さなツールを作っていて、設定を<Term>JSON</Term>ファイルに保存している人
+- 必要なもの：Python 3.8以降（tkinterは標準のPythonに含まれます）。追加のライブラリは要りません
+- 動かす場所：2つの `.py` ファイルを同じフォルダーに置き、コマンドプロンプトなどで `python app.py` を実行します
+- 確認した時期：2026年12月、Windows 11 と Python 3.12 で動作を確認しました
 
 ## こんな場面で使えます
 
 - <Term>tkinter</Term>の設定画面を持つデスクトップツール
 - <Term>JSON</Term>設定をユーザーが長く使い続ける
-- ZIP配布でインストーラーを使わない
+- ZIPで配る（インストーラーを使わない）ため、設定の移行をアプリ側で用意する必要がある
 - 別PCへの設定移行をサポートしたい
 - 読み込みミスで現在設定を失わないようにしたい
 
+向かないのは、設定がウィンドウの位置や大きさ程度で、消えても困らない場合です。そのときは読み込み・書き出しの画面まで作らず、壊れていたら初期値で起動するだけで足ります。
+
 ## 実装コード
 
-設定管理クラスに、インポート、エクスポート、バックアップ作成をまとめます。
+設定管理クラスに、インポート、エクスポート、バックアップ作成をまとめます。次のコードを `config_manager.py` という名前で保存します。設定ファイルは、`actions`（ユーザーが登録した操作の一覧）という配列を持つ形を想定しています。
 
 ```python
 import json
@@ -58,7 +68,7 @@ class ConfigManager:
         with open(import_path, 'r', encoding='utf-8') as f:
             data = json.load(f)
 
-        if not isinstance(data.get('actions'), list):
+        if not isinstance(data, dict) or not isinstance(data.get('actions'), list):
             raise ValueError('actions が見つからないか、形式が正しくありません')
 
         backup_path = None
@@ -81,7 +91,85 @@ class ConfigManager:
         return backup_path
 ```
 
-UI側では、`filedialog.askopenfilename` と `filedialog.asksaveasfilename` を使ってファイルを選ばせます。読み込み前には確認ダイアログを出し、読み込み後は一覧や設定画面を再描画します。
+`import_from_file` は、次の順で動きます。
+
+1. 選ばれたファイルをJSONとして読む（壊れていればここで例外になり、今の設定には触らない）
+2. 中身の形を確かめる（`actions` の配列がなければ例外）
+3. 今の `config.json` を `config.backup.20261219_101530.json` のような日時付きの名前でコピーする
+4. 選ばれたファイルを `config.json` に上書きコピーし、読み直す
+
+確認とバックアップが済むまで今の設定を上書きしないので、途中で失敗しても元の設定が残ります。
+
+## 画面から使う例
+
+UI側では、`filedialog.askopenfilename` と `filedialog.asksaveasfilename` を使ってファイルを選ばせます。読み込み前には確認ダイアログを出し、読み込み後は一覧を描き直します。
+
+次のコードを `app.py` として `config_manager.py` と同じフォルダーに保存し、`python app.py` で起動します。初回は架空のサンプル設定で `config.json` を作ります。
+
+```python
+import json
+import os
+import tkinter as tk
+from tkinter import filedialog, messagebox
+
+from config_manager import ConfigManager
+
+CONFIG_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'config.json')
+
+# 初回だけ、架空のサンプル設定を作る
+if not os.path.exists(CONFIG_PATH):
+    sample = {'actions': [
+        {'name': 'メモ帳を開く', 'command': 'notepad.exe'},
+        {'name': '電卓を開く', 'command': 'calc.exe'},
+    ]}
+    with open(CONFIG_PATH, 'w', encoding='utf-8') as f:
+        json.dump(sample, f, ensure_ascii=False, indent=2)
+
+config = ConfigManager(CONFIG_PATH)
+config.load()
+
+root = tk.Tk()
+root.title('設定の読み込み・書き出し')
+listbox = tk.Listbox(root, width=40, height=8)
+listbox.pack(padx=10, pady=10)
+
+def refresh_list():
+    # 読み込み後は画面を描き直す（内部データだけ変えても画面は変わらない）
+    listbox.delete(0, tk.END)
+    for action in config.data.get('actions', []):
+        listbox.insert(tk.END, action.get('name', '(名前なし)'))
+
+def on_export():
+    path = filedialog.asksaveasfilename(
+        defaultextension='.json', filetypes=[('JSON', '*.json')],
+        initialfile='config_export.json')
+    if not path:
+        return
+    config.export_to_file(path)
+    messagebox.showinfo('書き出し', f'書き出しました:\n{path}')
+
+def on_import():
+    path = filedialog.askopenfilename(filetypes=[('JSON', '*.json')])
+    if not path:
+        return
+    if not messagebox.askyesno('読み込み', '今の設定を置き換えます。よろしいですか？\n（今の設定は自動でバックアップします）'):
+        return
+    try:
+        backup_path = config.import_from_file(path)
+    except (OSError, ValueError) as e:  # json.JSONDecodeError は ValueError の仲間
+        messagebox.showerror('読み込み失敗', f'読み込めませんでした。今の設定はそのままです。\n{e}')
+        return
+    refresh_list()
+    messagebox.showinfo('読み込み', f'読み込みました。\nバックアップ: {backup_path}')
+
+tk.Button(root, text='設定を書き出す', command=on_export).pack(fill='x', padx=10)
+tk.Button(root, text='設定を読み込む', command=on_import).pack(fill='x', padx=10, pady=(4, 10))
+
+refresh_list()
+root.mainloop()
+```
+
+起動すると、「メモ帳を開く」「電卓を開く」の2行が並んだ画面が出ます。「設定を書き出す」で保存したJSONの `name` を書き換えてから「設定を読み込む」で選ぶと、一覧が書き換えた名前に変わり、同じフォルダーに `config.backup.日時.json` ができていれば成功です。`actions` を持たないJSONや壊れたJSONを選んだ場合は、エラーの画面が出て、一覧もファイルも元のままになります。
 
 ## 設計のポイント
 
@@ -98,10 +186,19 @@ UI側では、`filedialog.askopenfilename` と `filedialog.asksaveasfilename` �
 - **スキーマ確認は最低限でも入れる**: `json.load` が成功しても、アプリが期待する構造とは限りません。
 - **読み込み後はUIを再描画する**: 内部データだけ更新して画面を更新し忘れると、ユーザーには反映されていないように見えます。
 - **公開配布用の設定に個人情報を入れない**: 個人パス、社内URL、顧客名、秘密情報が `config.json` に含まれていないか配布前に確認します。
+- **バックアップは増え続ける**: 読み込むたびに1つ増えます。古いものを消す処理は入れていないので、気になる場合は「新しい5件だけ残す」などを足します。また、同じ1秒の間に2回読み込むと同じ名前になり、先のバックアップが上書きされます。
+- **書き込めない場所に置かない**: `C:\Program Files` の下など、普通のユーザーが書き込めないフォルダーに置くと保存とバックアップで失敗します。ZIP配布で利用者が好きな場所に展開する形なら問題になりにくいです。
 
 ## 実際の活用事例
 
-Windows向けの<Term>tkinter</Term>ツールで、ユーザーが登録したショートカット設定を<Term>JSON</Term>で管理し、エクスポートとインポートを実装しました。読み込み前に自動バックアップを作ることで、設定移行時の失敗から戻せる運用にしています。
+Windows向けの<Term>tkinter</Term>ツールで、ユーザーが登録したショートカット設定を<Term>JSON</Term>で管理し、エクスポートとインポートを付けた例があります。読み込み前に自動バックアップを作るので、設定を移すときに間違ったファイルを選んでも、バックアップから戻せます。
+
+## 使う場面・使わない場面
+
+- 使う：ユーザーが時間をかけて登録した設定（ショートカット、定型文、テンプレート）を、PC移行やアプリ更新のあとも持ち越したいとき
+- 使う：設定ファイルを手で編集する利用者がいて、壊れたファイルを読み込ませる可能性があるとき
+- 使わない：設定項目が多く、版ごとに形が変わるアプリ。最低限の確認では足りないので、版番号を持たせて変換する仕組みや、`jsonschema` などでの検証を考えます
+- 使わない：複数のPCで設定を常に同期したいとき。手動の読み込み・書き出しより、共有フォルダーやクラウドに置く方が向きます
 
 ## まとめ
 

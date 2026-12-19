@@ -5,6 +5,7 @@ slug: "spreadsheet-id-without-hardcoding"
 tags: ["GAS", "Googleスプレッドシート", "スクリプトプロパティ", "Webアプリ"]
 description: "GASのコードへスプレッドシートIDを直書きせず、getActiveSpreadsheetとスクリプトプロパティを使い分けて対象シートを安全に取得する方法を解説します。"
 date: "2026-06-10"
+updated: "2026-12-19"
 ---
 
 ## はじめに
@@ -15,13 +16,20 @@ date: "2026-06-10"
 const spreadsheet = SpreadsheetApp.openById('ここにスプレッドシートIDを入れる');
 ```
 
-最初は動いていても、テンプレートからコードを貼り直したり、別環境へ再デプロイしたりしたときに、実際のIDがプレースホルダーへ戻ると処理全体が止まります。
+最初は動いていても、ひな形からコードを貼り直したり、別の環境へ置き直したりしたときに、IDが「ここにスプレッドシートIDを入れる」のような仮の文字（プレースホルダー）に戻ると、処理全体が止まります。出るエラーの文言は場面によって変わりますが、たとえば次のような形です。
 
 ```text
-Illegal spreadsheet id or key: ここにスプレッドシートIDを入れる
+Exception: Unexpected error while getting the method or property openById on object SpreadsheetApp.
 ```
 
 予約アプリや業務Webアプリでは、一覧取得、登録、更新など複数の処理が同じスプレッドシートを参照します。IDの設定ミスひとつで全機能が動かなくなるため、スプレッドシートの取得処理を1か所へまとめておくことが重要です。
+
+**この記事の前提**
+
+- 対象：GASでスプレッドシートを読み書きする処理やWebアプリを作っていて、IDの直書きをやめたい人
+- 必要なもの：Googleアカウントと、対象のスプレッドシートを編集できる権限
+- 動かす場所：Apps Script のエディタ（スプレッドシートの「拡張機能 → Apps Script」、または script.google.com）
+- 確認した時期：2026年12月
 
 ## この記事で解決できること
 
@@ -33,7 +41,7 @@ Illegal spreadsheet id or key: ここにスプレッドシートIDを入れる
 
 ## 実装コード
 
-スプレッドシートの取得を `getSpreadsheet_()`、シートの取得を `getSheet_()` にまとめます。
+スプレッドシートの取得を `getSpreadsheet_()`、シートの取得を `getSheet_()` にまとめます。関数名の末尾の `_` は、GASで「ほかの関数から呼ぶだけの内部用」を表す印です（エディタの実行メニューやWebアプリの外から呼べなくなります）。
 
 ```javascript
 function getSpreadsheet_() {
@@ -64,9 +72,38 @@ function getSheet_(name) {
 }
 ```
 
-取得処理では、最初に<Term>スクリプトプロパティ</Term>の `SPREADSHEET_ID` を確認します。値が設定されていれば、スタンドアロン型のプロジェクトとして `openById` で対象を開きます。
+取得処理では、最初に<Term>スクリプトプロパティ</Term>（プロジェクトごとに保存できる「名前と値」の設定）の `SPREADSHEET_ID` を確認します。値が設定されていれば、スタンドアロン型のプロジェクトとして `openById` で対象を開きます。
 
-値がなければ `getActiveSpreadsheet()` を使い、スプレッドシートにバインドされたプロジェクトの対象シートを取得します。どちらでも取得できない場合は、処理を曖昧に続行せずエラーにします。
+値がなければ `getActiveSpreadsheet()` を使い、スプレッドシートにバインドされた（付属している）プロジェクトなら、そのスプレッドシートを取得します。スタンドアロン型では `getActiveSpreadsheet()` が `null` を返すので、どちらでも取得できない場合は、処理を曖昧に続行せずエラーにします。
+
+プロパティが設定されていれば、コンテナバインド型でもプロパティの方が優先されます。バインド先とは別のファイルを使いたいときにも、同じ関数のまま切り替えられます。
+
+## 使用例：シートの中身をログに出す
+
+上の2つの関数と一緒に、次の関数を同じプロジェクトに貼ります。スプレッドシートに「予約」という名前のシートを作り、1行目に見出し、2行目以降に架空のデータ（例：`山田 太郎`、`2`、`窓側希望`）を入れておきます。
+
+```javascript
+function showReservations() {
+  const sheet = getSheet_('予約');
+  const values = sheet.getDataRange().getValues();
+
+  Logger.log('ファイル名: ' + sheet.getParent().getName());
+  Logger.log('件数: ' + (values.length - 1));
+  values.slice(1, 4).forEach(function (row) {
+    Logger.log(row.join(' / '));
+  });
+}
+```
+
+エディタ上部の関数の選択で `showReservations` を選んで「実行」を押します。初回は権限の許可を求められます。実行ログに次のような行が出れば成功です。
+
+```text
+ファイル名: 予約管理（テスト）
+件数: 1
+山田 太郎 / 2 / 窓側希望
+```
+
+日付や時刻のセルは `Date` として読まれ、ログでは長い英語表記になります。「シートが見つかりません: 予約」と出た場合は、シート名（前後の空白を含む）を確かめます。
 
 ## 既存コードを置き換える
 
@@ -106,7 +143,7 @@ GoogleドライブやApps Scriptの管理画面から単独で作成したプロ
 
 ## スクリプトプロパティへIDを設定する
 
-スタンドアロン型で使う場合は、Apps Scriptのプロジェクト設定からスクリプトプロパティを追加します。
+スタンドアロン型で使う場合は、Apps Scriptのエディタ左側の歯車（プロジェクトの設定）を開き、下の方の「スクリプト プロパティ」で追加します。
 
 | プロパティ | 値 |
 |---|---|
@@ -122,10 +159,10 @@ https://docs.google.com/spreadsheets/d/SPREADSHEET_ID/edit
 
 ## 動作確認
 
-取得対象を確認するため、一時的に次の関数を実行できます。
+取得対象を確認するため、一時的に次の関数を実行できます。エディタの実行メニューに出すため、この関数名には末尾の `_` を付けません。
 
 ```javascript
-function testGetSpreadsheet_() {
+function testGetSpreadsheet() {
   const spreadsheet = getSpreadsheet_();
   console.log(spreadsheet.getName());
   console.log(spreadsheet.getId());
@@ -142,6 +179,11 @@ function testGetSpreadsheet_() {
 - シート名の変更でも処理が止まるため、`getSheet_()` で存在確認とエラー通知を行う
 - 複数のスプレッドシートを操作する処理では、用途ごとにプロパティ名を分ける
 - スプレッドシートIDはパスワードではないが、公開コードへ不要に埋め込まない
+
+## 使う場面／使わない場面
+
+- **使う場面**：同じスプレッドシートを複数の関数やWebアプリから使うとき。ひな形のコードを別のファイルへ配ったり、テスト用と本番用でファイルを切り替えたりするとき
+- **使わない場面**：一度だけ動かす小さな関数なら、`getActiveSpreadsheet()` を直接呼ぶだけで足ります。扱うファイルが実行のたびに変わる場合（利用者が選んだファイルを開くなど）は、IDを引数で受け取る作りにします
 
 ## 関連記事
 

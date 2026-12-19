@@ -5,11 +5,19 @@ slug: "buffer-instagram-tiktok-scheduled-video"
 tags: ["Buffer", "Instagram", "TikTok", "Cloudinary", "GraphQL", "Node.js", "予約投稿"]
 description: "各SNSの公式APIを個別に実装せず、BufferのGraphQL APIで縦長動画を予約投稿する方法です。動画の置き場所にCloudinaryを使う構成、metadata指定のつまずき、無料プランの制限と二重予約の防止を整理します。"
 date: "2026-11-10"
+updated: "2026-12-19"
 ---
 
 InstagramリールとTikTokへ同じ縦長動画を予約投稿したいとき、各SNSの公式APIを個別に実装すると、審査や権限の準備が重くなります。
 
-ここでは投稿の窓口を<Term>Buffer</Term>にまとめ、動画ファイルは<Term>Cloudinary</Term>に置く構成を説明します。<Term>Node.js</Term>標準の`fetch`、`FormData`、`fs.openAsBlob`、`crypto`だけで実装できます。
+ここでは投稿の窓口を<Term>Buffer</Term>にまとめ、動画ファイルは<Term>Cloudinary</Term>に置く構成を説明します。<Term>Node.js</Term>標準の`fetch`、`FormData`、`fs.openAsBlob`、`crypto`だけで実装できます。<Term>Buffer</Term>は複数のSNSへの投稿をまとめて予約できるサービス、<Term>Cloudinary</Term>は画像や動画を置いて公開URLで配れるサービスです。
+
+**この記事の前提**
+
+- 対象：同じ縦長動画を、InstagramリールとTikTokへ決まった時刻に自動で出したい人
+- 必要なもの：BufferのアカウントとAPIキー、投稿先のチャンネル（Buffer上でつないだSNSアカウント）、CloudinaryのアカウントとAPIキー
+- 動かす場所：自分のPCの<Term>Node.js</Term> 20以降（`fs.openAsBlob`を使うため）。コマンドプロンプトなどから実行します
+- 確認した時期：2026年11月に動作を確認し、API上限などの数字は2026年12月に公式の説明で確認し直しました。各サービスの仕様や上限は変わることがあります
 
 ## 全体の流れ
 
@@ -17,11 +25,15 @@ InstagramリールとTikTokへ同じ縦長動画を予約投稿したいとき�
 2. 公開URLと投稿日時を<Term>Buffer</Term>の<Term>GraphQL</Term> APIへ渡して予約する
 3. 予約の結果を自分の記録と照合する
 
+3つの役割を分けるのがポイントです。Cloudinaryは「動画を置いてURLで渡す場所」、Bufferは「予約を受け付け、時刻になったら各SNSへ出す窓口」、自分の記録は「何をどこへ予約したかの控え」です。
+
 Buffer APIは動画ファイルそのものを受け取らないため、公開URLを用意する置き場所が必要です。URLは公開状態かつhttpsの直リンクで、予約時刻まで消えないものにします。期限付きの署名URLは、投稿時に切れていると失敗します。
 
 ## Cloudinaryへ署名付きでアップロードする
 
-SDKを使わなくても、並べたパラメータとAPI SecretのSHA-1で署名を作れば、アップロードできます。署名方法は[Cloudinaryの署名の説明](https://cloudinary.com/documentation/signatures)で確認できます。
+SDK（公式の部品集）を使わなくても、送るパラメータを名前順に並べ、末尾にAPI Secretをつないだ文字列のSHA-1（ハッシュ値）を「署名」として付ければアップロードできます。署名方法は[Cloudinaryの署名の説明](https://cloudinary.com/documentation/signatures)で確認できます。
+
+次のコードは抜粋です。`API_KEY`などの変数の定義を含めた全体は、後の「通して動かす例」に載せます。
 
 ~~~js
 import { createHash } from "node:crypto";
@@ -52,7 +64,7 @@ const uploaded = await res.json();
 
 ## Bufferで予約を作る
 
-`POST https://api.buffer.com`へ、`Authorization: Bearer <APIキー>`を付けて<Term>GraphQL</Term>のミューテーションを送ります。`dueAt`は協定世界時で指定します。例えば日本時間の19時は、同じ日の10時（UTC）です。
+`POST https://api.buffer.com`へ、`Authorization: Bearer APIキー`のヘッダーを付けて<Term>GraphQL</Term>のミューテーションを送ります。`dueAt`は協定世界時（UTC）で指定します。例えば日本時間の19時は、同じ日の10時（UTC）です。次の`input`は抜粋で、送り方は後の全体に載せます。
 
 ~~~graphql
 mutation($input: CreatePostInput!) {
@@ -76,6 +88,99 @@ const input = {
 };
 ~~~
 
+## 通して動かす例
+
+アップロードから予約までを1つにまとめたスクリプトです。`schedule.mjs`として保存し、キー類は環境変数で渡します（値は自分のものに置き換えます。コードに直接書かないでください）。
+
+~~~js
+// schedule.mjs  使い方: node schedule.mjs ./sample-video.mp4 2026-12-25T10:00:00.000Z
+import { createHash } from "node:crypto";
+import { openAsBlob } from "node:fs";
+import { basename } from "node:path";
+
+const {
+  CLOUDINARY_CLOUD_NAME, CLOUDINARY_API_KEY, CLOUDINARY_API_SECRET,
+  BUFFER_API_KEY, BUFFER_CHANNEL_ID,
+} = process.env;
+const [file, dueAt] = process.argv.slice(2);
+if (!file || !dueAt) throw new Error("動画ファイルと予約日時（UTC）を指定してください");
+
+// 1. Cloudinaryへ署名付きでアップロードし、公開URLを受け取る
+async function uploadToCloudinary(file) {
+  const params = {
+    overwrite: "true",
+    public_id: "sns/sample-video-v1",
+    timestamp: Math.floor(Date.now() / 1000),
+  };
+  const toSign = Object.keys(params).sort().map((k) => `${k}=${params[k]}`).join("&");
+  const signature = createHash("sha1").update(toSign + CLOUDINARY_API_SECRET).digest("hex");
+
+  const form = new FormData();
+  for (const [k, v] of Object.entries(params)) form.append(k, String(v));
+  form.append("api_key", CLOUDINARY_API_KEY);
+  form.append("signature", signature);
+  form.append("file", await openAsBlob(file), basename(file));
+
+  const res = await fetch(`https://api.cloudinary.com/v1_1/${CLOUDINARY_CLOUD_NAME}/video/upload`, {
+    method: "POST",
+    body: form,
+  });
+  const uploaded = await res.json();
+  if (!res.ok) throw new Error(`Cloudinary: ${uploaded.error?.message ?? res.status}`);
+  return uploaded.secure_url;
+}
+
+// 2. BufferのGraphQL APIで予約を作る
+const CREATE_POST = `
+mutation($input: CreatePostInput!) {
+  createPost(input: $input) {
+    ... on PostActionSuccess { post { id status dueAt } }
+    ... on MutationError { message }
+  }
+}`;
+
+async function schedulePost(videoUrl) {
+  const input = {
+    text: "架空のサンプル投稿です #sample",
+    channelId: BUFFER_CHANNEL_ID,
+    schedulingType: "automatic",
+    mode: "customScheduled",
+    dueAt,
+    assets: [{ video: { url: videoUrl, metadata: { thumbnailOffset: 0 } } }],
+    metadata: { instagram: { type: "reel", shouldShareToFeed: true } },
+    // TikTokの場合は metadata: { tiktok: { isAiGenerated: false } }
+  };
+  const res = await fetch("https://api.buffer.com", {
+    method: "POST",
+    headers: { "Content-Type": "application/json", Authorization: `Bearer ${BUFFER_API_KEY}` },
+    body: JSON.stringify({ query: CREATE_POST, variables: { input } }),
+  });
+  const json = await res.json();
+  if (json.errors) throw new Error(`Buffer: ${json.errors[0].message}`);
+  const result = json.data.createPost;
+  if (!result.post) throw new Error(`Buffer: ${result.message}`);
+  return result.post;
+}
+
+const videoUrl = await uploadToCloudinary(file);
+console.log("アップロード:", videoUrl);
+const post = await schedulePost(videoUrl);
+console.log("予約しました:", post.id, post.status, post.dueAt);
+~~~
+
+PowerShellなら、次のように環境変数を入れてから実行します。BufferのチャンネルIDは、Bufferの管理画面やAPIのチャンネル一覧で確認します。
+
+~~~powershell
+$env:CLOUDINARY_CLOUD_NAME = "your-cloud-name"
+$env:CLOUDINARY_API_KEY = "123456789012345"
+$env:CLOUDINARY_API_SECRET = "（Cloudinaryの管理画面で確認）"
+$env:BUFFER_API_KEY = "（Bufferで発行したAPIキー）"
+$env:BUFFER_CHANNEL_ID = "（予約先のチャンネルID）"
+node schedule.mjs .\sample-video.mp4 2026-12-25T10:00:00.000Z
+~~~
+
+`アップロード: https://res.cloudinary.com/...`と`予約しました: （投稿ID） ...`の2行が出て、Bufferの予約一覧に日本時間19時の投稿が並べば成功です。試すときは、後で書くとおり遠い日付で予約してすぐ取り消すと安全です。
+
 ## つまずきやすい点
 
 `metadata.instagram.type`は配列ではなく1つの値で渡します。2026年11月の確認では、型の資料に`[PostType]!`と読める記載があっても、配列で渡すと「Enum "PostType" cannot represent non-string value」で失敗しました。
@@ -91,12 +196,12 @@ TikTokをビジネスアカウントへ切り替えると、法人の確認を�
 
 ## 無料プランの制限を前提にする
 
-2026年11月に確認した無料プランの主な制限は次のとおりです。料金や上限は変わることがあるため、利用前に[Bufferの開発者向け情報](https://developers.buffer.com/)と契約画面を確認してください。
+無料プランの主な制限は次のとおりです（チャンネル数と予約件数は2026年11月、APIの回数は2026年12月に[Bufferの上限の説明](https://developers.buffer.com/guides/api-limits.html)で確認）。料金や上限は変わることがあるため、利用前に[Bufferの開発者向け情報](https://developers.buffer.com/)と契約画面を確認してください。
 
 - つなげるチャンネルは3つまで
 - 予約は1チャンネルにつき10件まで
-- APIは1チャンネルあたり30日1,000回、15分150回まで
-- 429が返ったら`Retry-After`の秒数だけ待つ
+- APIは15分150回、24時間600回まで（アカウント全体で数えます）。30日では1チャンネルあたり1,000回（最大3,000回）まで
+- 上限を超えるとHTTP 429が返ります。そのときは応答の`Retry-After`ヘッダーにある秒数だけ待ってからやり直す
 
 Cloudinaryの無料プランも、月間クレジットや1ファイルあたりの容量に上限があります。投稿済みの動画は、`/video/destroy`へ`public_id`と署名を送ると削除できます。
 
@@ -105,6 +210,13 @@ Cloudinaryの無料プランも、月間クレジットや1ファイルあたり
 予約の前に「動画の番号、媒体、版」の組み合わせで自分の記録を照合します。このとき、失敗した記録まで「予約済み」と判定すると、原因を直した後にやり直せません。Bufferの投稿IDを持たない記録は、二重予約の判定から外します。
 
 APIキーは必要な権限に絞ります。予約の用途なら`account:read`、`posts:read`、`posts:write`で足ります。動作確認は、遠い日付で予約してすぐ取り消す方法にすると、実際に公開せずに予約と取り消しの両方を試せます。
+
+## 使う場面・使わない場面
+
+- 使う：同じ縦長動画を複数のSNSへ、決まった時刻に予約したいとき。各SNSのAPI審査を自分で通す必要がありません
+- 使う：投稿数が少なく、無料プランの上限（1チャンネル10件の予約など）に収まるとき
+- 使わない：媒体ごとの細かい設定まで自動にしたいとき。Bufferの`metadata`で指定できない項目は、各SNSの画面か公式APIで設定することになります
+- 使わない：1日に大量の動画を予約するとき。無料プランの上限にすぐ届くので、有料プランか各SNSの公式APIを検討します
 
 ## 関連記事
 

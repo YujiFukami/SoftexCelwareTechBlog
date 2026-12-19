@@ -5,9 +5,10 @@ slug: "vsto-dev-environment-new-pc"
 tags: ["VSTO", "Visual Studio", "MSBuild", "ClickOnce", "コード署名", "PC移行"]
 description: "PCを入れ替えた後にVSTOアドインをビルドするまでの手順です。Visual Studio 2026のワークロード、.NET SDKが見つからないエラー、署名証明書の警告、ビルドで配布版のアドインがリボンから消える問題と回避方法をまとめます。"
 date: "2026-11-16"
+updated: "2026-12-19"
 ---
 
-PCを入れ替えた後、<Term>VSTO</Term>アドインをビルドしようとして、次の4つでつまずきました。
+PCを入れ替えた後、<Term>VSTO</Term>アドイン（Excelなどに機能を足す、.NET Frameworkで作るアドイン）をビルドしようとすると、次の4つでつまずきやすくなります。
 
 1. Visual Studioが入っていない
 2. インストール直後のシェルから<Term>MSBuild</Term>を実行すると、.NET SDKが見つからない
@@ -16,6 +17,13 @@ PCを入れ替えた後、<Term>VSTO</Term>アドインをビルドしようと�
 
 順に対処方法を説明します。
 
+**この記事の前提**
+
+- 対象：古いPCで作っていたVSTOアドインのソースを、新しいPCでビルドしたい人
+- 必要なもの：Visual Studio 2026（Community版で可）、アドインのソース、署名に使うpfxファイルとそのパスワード
+- 動かす場所：コマンドの例は、`bash`と書いたものがGit Bash、`powershell`と書いたものがPowerShellです。Visual Studioの画面からビルドする場合も、起きることは同じです
+- 確認した時期：2026年11月、Windows 11 と Visual Studio 2026（バージョン18）の組み合わせで起きたことをもとにしています
+
 ## 1. Visual Studio 2026のインストール
 
 [Visual Studioのダウンロードページ](https://visualstudio.microsoft.com/ja/downloads/)からCommunityを入れ、次のワークロードを選びます。
@@ -23,13 +31,13 @@ PCを入れ替えた後、<Term>VSTO</Term>アドインをビルドしようと�
 - .NET デスクトップ開発
 - Microsoft 365 開発
 
-Visual Studio 2026では、以前の「Office/SharePoint 開発」が「Microsoft 365 開発」という名前になっています。右側のオプションで、「Visual Studio Tools for Office (VSTO)」と「.NET Framework 4.8 開発ツール」にチェックが入っていることを確認します。
+2026年11月の確認では、Visual Studio 2026のインストーラーで、以前の「Office/SharePoint 開発」が「Microsoft 365 開発」という名前で表示されていました。表示名は版によって変わることがあるので、見つからないときは「Office」や「VSTO」で探します。右側のオプションで、「Visual Studio Tools for Office (VSTO)」と「.NET Framework 4.8 開発ツール」にチェックが入っていることを確認します。
 
 ## 2. .NET SDKが見つからない（MSB4236）
 
-SDK形式のプロジェクト（`<Project Sdk="Microsoft.NET.Sdk">`）は、`dotnet`をPATHから探します。Visual Studioのインストールで`C:\Program Files\dotnet`は入りますが、**インストール前から起動していたシェルは、PATHが古いまま**です。
+エラーの番号はMSB4236で、「SDKが見つからない」という意味です。SDK形式のプロジェクト（`.csproj`の先頭が`<Project Sdk="Microsoft.NET.Sdk">`で始まる形）は、ビルドのときに`dotnet`をPATH（コマンドを探すフォルダーの一覧）から探します。Visual Studioのインストールで`C:\Program Files\dotnet`は入りますが、**インストール前から起動していたシェルは、PATHが古いまま**です。
 
-エディターやターミナルを再起動すれば解消します。再起動せずに試す場合は、PATHを足して実行します。
+エディターやターミナルを再起動すれば解消します。再起動せずに試す場合は、PATHを足して実行します（Git Bashの例です。`MyAddin`は架空のプロジェクト名です）。
 
 ~~~bash
 export PATH="/c/Program Files/dotnet:$PATH"
@@ -45,11 +53,24 @@ export PATH="/c/Program Files/dotnet:$PATH"
 Import-PfxCertificate -FilePath ".\MyAddin_Key.pfx" -CertStoreLocation Cert:\CurrentUser\My
 ~~~
 
-これは、配布先のPCで行う信頼済み発行元への登録とは別の作業です。開発用のPCでは、署名用の個人ストアと、実行を許可する信頼済み発行元の両方が必要です。
+pfxにパスワードを付けている場合は、`-Password (Read-Host -AsSecureString)`を足して実行し、表示される入力欄にパスワードを入れます。取り込めたかどうかは、次のコマンドで証明書の一覧に出るかで確かめます。
+
+~~~powershell
+Get-ChildItem Cert:\CurrentUser\My | Select-Object Subject, Thumbprint, NotAfter
+~~~
+
+プロジェクトの署名設定にある拇印（Thumbprint）と同じ値の行があれば成功です。
+
+これは、配布先のPCで行う信頼済み発行元への登録とは別の作業です。ビルドと署名に要るのは個人ストアだけですが、その開発用PCにも配布版を入れて使う場合は、配布先と同じく信頼済み発行元への登録も必要です。
 
 ## 4. ビルドすると配布版のアドインがリボンから消える
 
-VSTOプロジェクトのビルドは、`RegisterOfficeAddin`という処理で、レジストリの`HKCU\Software\Microsoft\Office\Excel\Addins\<名前>`を、ビルドしたファイルを指すように書き換えます。<Term>ClickOnce</Term>で配布版を入れているPCでは、配布版が読み込まれなくなります。さらに、リビルドやクリーンを行うと、このキーごと削除されます。
+VSTOプロジェクトのビルドは、`RegisterOfficeAddin`という処理で、レジストリの`HKCU\Software\Microsoft\Office\Excel\Addins\アドイン名`を、ビルドしたファイルを指すように書き換えます。Excelは起動時にこのキーを見て、どのアドインをどこから読むかを決めます。そのため、<Term>ClickOnce</Term>で配布版を入れているPCでは、配布版が読み込まれなくなります。さらに、クリーンを行うと、このキーごと削除されます。リビルドも内部でクリーンを行うので、配布版の登録は残りません。
+
+<figure>
+  <img src="/articles/vsto/vsto-dev-environment-new-pc/registry-overwrite.png" alt="ClickOnceで入れた配布版の登録が、ビルドで開発中のファイルを指すように書き換わり、クリーンでキーごと削除されてリボンから消える流れを3段階で示した図" />
+  <figcaption>ビルドすると、Excelが読むアドインの場所が開発中のファイルに書き換わり、クリーンでは登録そのものが消えます（名前とURLは架空の例）。</figcaption>
+</figure>
 
 コンパイルの確認だけをしたいときは、登録処理を飛ばします。
 
@@ -57,13 +78,29 @@ VSTOプロジェクトのビルドは、`RegisterOfficeAddin`という処理で�
 MSBuild.exe MyAddin.csproj -t:Build -p:Configuration=Debug "-p:PrepareForRunDependsOn=CopyFilesToOutputDirectory"
 ~~~
 
-コマンドラインで指定したプロパティは、プロジェクトファイルの定義より優先されるので、登録処理が依存関係から外れます。
+`PrepareForRunDependsOn`は、ビルドの最後に「実行の準備」として何を行うかを並べたプロパティです。コマンドラインで指定したプロパティは、プロジェクトファイルの定義より優先されるので、ファイルのコピーだけが残り、登録処理が外れます。
 
-消えてしまった場合は、レジストリの`Manifest`を配布元のURL（`https://.../MyAddin.vsto`）に、`LoadBehavior`を3に戻すと復旧します。ClickOnceのキャッシュが残っていれば、再インストールは必要ありません。
+消えてしまった場合は、レジストリの`Manifest`を配布元のURLに、`LoadBehavior`を3に戻すと復旧します。ClickOnceのキャッシュが残っていれば、再インストールは必要ありません。PowerShellでは次のように書き戻します（アドイン名とURLは架空の例です。自分の配布元に置き換え、Excelを閉じてから実行します）。
+
+~~~powershell
+$key = "HKCU:\Software\Microsoft\Office\Excel\Addins\MyAddin"
+if (-not (Test-Path $key)) { New-Item -Path $key -Force | Out-Null }
+Set-ItemProperty -Path $key -Name Manifest -Value "https://example.com/addin/MyAddin.vsto"
+Set-ItemProperty -Path $key -Name LoadBehavior -Value 3 -Type DWord
+Get-ItemProperty -Path $key | Select-Object Manifest, LoadBehavior
+~~~
+
+最後の行で`Manifest`が配布元のURL、`LoadBehavior`が3と表示され、Excelを起動して配布版のタブがリボンに出れば復旧しています。キーごと消えていた場合は、`FriendlyName`（表示名）などほかの値も消えています。リボンに出ないときは、配布元のページから入れ直す方が確実です。
 
 ## 確認
 
 `-t:Rebuild -p:Configuration=Release`でビルドし、MSB3327の警告が消えれば準備完了です。ただし、上のとおりリビルドは配布版の登録を消すので、配布版を使っているPCでは実行後に登録を確認してください。
+
+## 使う場面・使わない場面
+
+- 使う：PCの入れ替えや再セットアップの後、既存のVSTOアドインをもう一度ビルドできる状態に戻したいとき
+- 使う：開発用のPCで、配布版のアドインも普段使いしているとき（4番の対策が特に効きます）
+- 使わない：これから新しくOfficeのアドインを作る場合。VSTOはWindows版のOfficeでしか動かないので、Mac版やWeb版でも使いたいなら、Office アドイン（JavaScriptで作る形式）も検討します
 
 ## 関連記事
 
