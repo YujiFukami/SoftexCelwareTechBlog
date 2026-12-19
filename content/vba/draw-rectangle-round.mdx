@@ -5,6 +5,7 @@ slug: "draw-rectangle-round"
 tags: ["Excel VBA", "汎用プロシージャ", "Shape", "図形描画", "UI"]
 description: "Excel VBAのShapes.AddShapeで角丸四角形を描く汎用関数です。左上の座標と幅、高さを指定して図形を作り、負の幅や高さを渡しても正しい位置に描けるようにする方法を解説します。"
 date: "2026-05-27"
+updated: "2026-12-19"
 ---
 
 ## 概要
@@ -12,6 +13,13 @@ date: "2026-05-27"
 `DrawRectangleRound`は、指定した位置とサイズで角丸四角形の<Term>Shape</Term>を作成する汎用関数です。戻り値として作成した図形を返すため、呼び出し側で文字、色、`OnAction`などを続けて設定できます。
 
 [選択セルに追従する増減ボタン](/articles/vba/event-show-move-spin-button)では、増加・減少ボタン用の角丸図形を作成するために使っています。
+
+**この記事の前提**
+
+- 対象：Excelのシート上に、VBAでボタンやラベル代わりの図形を作りたい人
+- 必要なもの：Windows版のExcel（デスクトップ版）。マクロ有効ブック（.xlsm）で保存します
+- 動かす場所：VBE（Alt + F11）で「挿入 → 標準モジュール」を追加し、関数と使用例を貼ります。使用例の `AddRunButton` は、VBEでカーソルを置いて F5 で実行します
+- 座標と大きさの単位：ポイント（1ポイントは約0.35mm）。シートの左上が0です
 
 ## 使う場面
 
@@ -23,12 +31,26 @@ date: "2026-05-27"
 ## 使用例
 
 ```vba
-Dim btn As Shape
-Set btn = DrawRectangleRound(100, 50, 80, 30, ActiveSheet)
+Sub AddRunButton()
+    Dim btn As Shape
 
-btn.TextFrame2.TextRange.Text = "実行"
-btn.OnAction = "RunMacro"
+    ' 左から100pt、上から50ptの位置に、幅80pt・高さ30ptの角丸四角形を作る
+    Set btn = DrawRectangleRound(100, 50, 80, 30, ActiveSheet)
+
+    btn.Name = "btnRun"
+    btn.TextFrame2.TextRange.Text = "実行"
+    btn.OnAction = "RunMacro"
+End Sub
+
+' 図形をクリックしたときに動くマクロ
+Sub RunMacro()
+    MsgBox "ボタンが押されました。"
+End Sub
 ```
+
+`AddRunButton` を実行すると、アクティブなシートに「実行」と書かれた角丸の図形ができます。シートに戻って図形をクリックし、「ボタンが押されました。」と出れば成功です。もう一度 `AddRunButton` を実行すると、同じ位置に図形がもう1つ重なってできます。
+
+セルに合わせて置きたいときは、`Range("B2").Left` と `Range("B2").Top` を左上の座標として渡します。
 
 ## コピー可能な実装コード
 
@@ -39,6 +61,17 @@ btn.OnAction = "RunMacro"
 この関数では、`Left`、`Top`、`Width`、`Height`を受け取り、`Shapes.AddShape`で`msoShapeRoundedRectangle`を作成します。
 
 特徴は、`Width`や`Height`が負の値でも処理できるようにしている点です。幅や高さが負の場合は、基準点が右上、左下、右下のどこにあるかを判定し、実際に描画する`DrawLeft`、`DrawTop`、`DrawWidth`、`DrawHeight`へ変換しています。
+
+たとえば `Left` が100、`Top` が50のとき、幅と高さの符号によって、実際に描かれる四角形は次のようになります。
+
+| 渡す幅・高さ | 基準点（100, 50）の位置 | 実際の左上 | 実際の大きさ |
+| --- | --- | --- | --- |
+| 80, 30 | 左上 | （100, 50） | 80 × 30 |
+| -80, 30 | 右上 | （20, 50） | 80 × 30 |
+| 80, -30 | 左下 | （100, 20） | 80 × 30 |
+| -80, -30 | 右下 | （20, 20） | 80 × 30 |
+
+マウスでドラッグした始点と終点から四角形を作るときのように、終点が始点の左や上に来る場合でも、引き算した値をそのまま渡せます。
 
 `Sheet`を省略した場合は`ActiveSheet`に描画します。明示的に対象シートを渡せるため、別シートへ図形を作る処理にも使えます。
 
@@ -53,6 +86,8 @@ btn.OnAction = "RunMacro"
 - 負の幅や高さには対応していますが、幅または高さが0の図形は実用上扱いづらくなります。
 - 作成後の文字、色、`OnAction`、図形名は呼び出し側で設定します。
 - 大量に図形を作る場合は、名前付けと削除条件を決めておくと管理しやすくなります。
+- 引数は `ByRef ... As Double` です。`Long` や `Integer` で宣言した変数をそのまま渡すと、「ByRef 引数の型が一致しません」というコンパイルエラーになります。`Double` の変数を使うか、`CDbl(x)` のように変換して渡します。数値をじかに書く場合や、`Range("B2").Left` のような値を渡す場合は問題ありません。
+- 向かない場面：ボタンが1〜2個で位置も変わらないなら、「挿入 → 図形」で手で置いた方が早いです。図形が増えすぎるとシートが重くなるため、一覧の行ごとにボタンを作るような使い方は避け、選択中の行にだけボタンを出す形（[増減ボタンの記事](/articles/vba/event-show-move-spin-button)の方法）を検討します。
 
 ## 軽いまとめ
 

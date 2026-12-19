@@ -8,7 +8,7 @@ Public Function GetClipText() As String
 'https://www.softex-celware.com/post/getcliptext
     
     '処理
-    'クリップボードに格納されているのが画像以外の場合のエラー回避
+    'クリップボードに文字列以外（画像など）が格納されている場合のエラー回避
     On Error Resume Next
     Dim Output As String
     Dim Clip   As New DataObject

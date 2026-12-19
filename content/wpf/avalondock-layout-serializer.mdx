@@ -10,11 +10,18 @@ updated: "2026-12-19"
 
 ## はじめに
 
-<Term>AvalonDock</Term> を使うと、Visual Studio や VS Code のようなペイン型 UI を <Term>WPF</Term> で作れます。ユーザーがペイン位置やタブ順を調整できる一方で、毎回初期配置に戻ると使い勝手が悪くなります。
+<Term>AvalonDock</Term> を使うと、Visual Studio や VS Code のように、画面をいくつかの区画（ペイン）に分け、ドラッグで並べ替えたり、別ウィンドウとして切り離したり（フローティング）できる UI を <Term>WPF</Term> で作れます。ユーザーがペイン位置やタブ順を調整できる一方で、アプリを起動し直すたびに初期配置に戻ると使い勝手が悪くなります。
 
-`XmlLayoutSerializer` を使うと、<Term>AvalonDock</Term> のレイアウトを XML として保存し、次回起動時に復元できます。
+`XmlLayoutSerializer` を使うと、<Term>AvalonDock</Term> のレイアウト（どのペインがどこに、どの大きさで、どのタブ順で並んでいるか）を XML ファイルに保存し、次回起動時に元に戻せます。
 
 この記事のコードは、NuGet パッケージ `Dirkster.AvalonDock` の 4.x（名前空間 `AvalonDock`）を対象にしています。旧 Xceed 版（名前空間 `Xceed.Wpf.AvalonDock`）や 5.x では、名前空間や保存まわりの作りが異なります。
+
+**この記事の前提**
+
+- 対象：WPF で AvalonDock を使った画面を作っていて、ユーザーが変えた配置を次回起動時にも残したい人
+- 必要なもの：Visual Studio と WPF のプロジェクト、NuGet パッケージ `Dirkster.AvalonDock` 4.x（この記事は 4.74.1 を前提にしています）
+- 動かす場所：画面部品 `MainView`（`MainView.xaml` と `MainView.xaml.cs`）に書き、それをメインウィンドウに置いて起動します
+- 確認した時期：2026年12月。後半の「Callback を省略した場合」の振る舞いは、4.74.1 のソースを読んで確かめた内容です
 
 ## こんな場面で使えます
 
@@ -26,66 +33,78 @@ updated: "2026-12-19"
 
 ## 実装コード
 
-保存先は `%LOCALAPPDATA%` 配下にします。ユーザーごとの設定で、アプリ本体の更新にも巻き込まれにくい場所です。
+この記事のコードは、次の4つを合わせると動く形になります。
+
+1. `MainView.xaml.cs`：保存（下のコード）
+2. 同じ `MainView` クラスに足す：復元（その次のコード）
+3. `MainView.xaml`：画面の定義（「実装パターン」の節の XAML）
+4. メインウィンドウ：`MainView` を置く（「実装パターン」の節の最後）
+
+保存先は `%LOCALAPPDATA%`（ふつうは `C:\Users\<ユーザー名>\AppData\Local`）の下にします。ユーザーごとの設定を置く場所で、アプリ本体の更新にも巻き込まれにくい場所です。
 
 ```csharp
 using AvalonDock.Layout.Serialization;
 using System.IO;
 using System.Xml;
 
-public partial class MainView : System.Windows.Controls.UserControl
+namespace MyApp
 {
-    private bool _layoutInitialized;
-
-    private static readonly string LayoutPath =
-        Path.Combine(
-            System.Environment.GetFolderPath(
-                System.Environment.SpecialFolder.LocalApplicationData),
-            "MyApp",
-            "layout.xml");
-
-    public MainView()
+    public partial class MainView : System.Windows.Controls.UserControl
     {
-        InitializeComponent();
-        Loaded += (_, __) =>
+        private bool _layoutInitialized;
+
+        private static readonly string LayoutPath =
+            Path.Combine(
+                System.Environment.GetFolderPath(
+                    System.Environment.SpecialFolder.LocalApplicationData),
+                "MyApp",
+                "layout.xml");
+
+        public MainView()
         {
-            // Loaded はテーマ変更などで複数回来ることがあるため、初回だけ処理する
-            if (_layoutInitialized) return;
-            _layoutInitialized = true;
+            InitializeComponent();
+            Loaded += (_, __) =>
+            {
+                // Loaded はテーマ変更などで複数回来ることがあるため、初回だけ処理する
+                if (_layoutInitialized) return;
+                _layoutInitialized = true;
 
-            LoadLayout();
+                LoadLayout();
 
-            // 保存はウィンドウを閉じるときに行う（Unloaded はアプリ終了時に来ないことがある）
-            var window = System.Windows.Window.GetWindow(this);
-            if (window != null) window.Closing += (s, e) => SaveLayout();
-        };
-    }
+                // 保存はウィンドウを閉じるときに行う（Unloaded はアプリ終了時に来ないことがある）
+                var window = System.Windows.Window.GetWindow(this);
+                if (window != null) window.Closing += (s, e) => SaveLayout();
+            };
+        }
 
-    public void SaveLayout()
-    {
-        try
+        public void SaveLayout()
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(LayoutPath));
+            try
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(LayoutPath));
 
-            var serializer = new XmlLayoutSerializer(DockManager);
-            using (var writer = XmlWriter.Create(LayoutPath, new XmlWriterSettings
+                var serializer = new XmlLayoutSerializer(DockManager);
+                using (var writer = XmlWriter.Create(LayoutPath, new XmlWriterSettings
+                {
+                    Indent = true,
+                    Encoding = System.Text.Encoding.UTF8
+                }))
+                {
+                    serializer.Serialize(writer);
+                }
+            }
+            catch
             {
-                Indent = true,
-                Encoding = System.Text.Encoding.UTF8
-            }))
-            {
-                serializer.Serialize(writer);
+                // レイアウト保存失敗でアプリを止めない
             }
         }
-        catch
-        {
-            // レイアウト保存失敗でアプリを止めない
-        }
+
+        // ここに、次の LoadLayout と FindByContentId を書く
     }
 }
 ```
 
-復元時は `ContentId` を使って既存のコンテンツインスタンスを差し戻します。次のメソッドも同じ `MainView` クラスの中に書きます。
+復元するときは、XML に書かれた `ContentId`（各ペインに付ける識別用の名前）を手がかりに、今の画面にある部品（`paneProjects` などのインスタンス）を元の位置へ戻します。次のメソッドも同じ `MainView` クラスの中に書きます。
 
 ```csharp
 public void LoadLayout()
@@ -125,7 +144,7 @@ private object FindByContentId(string contentId)
 
 ## 実装パターン
 
-XAML 側では、復元対象の `LayoutAnchorable` や `LayoutDocument` に `ContentId` を必ず設定します。
+XAML 側では、復元対象の `LayoutAnchorable`（ツール用のペイン）や `LayoutDocument`（文書用のタブ）に `ContentId` を必ず設定します。`x:Class` の `MyApp.MainView` は、C# 側の `namespace MyApp` と `MainView` クラスに合わせます。
 
 ```xaml
 <UserControl x:Class="MyApp.MainView"
@@ -160,6 +179,26 @@ NuGet は次のように追加します。2026年12月時点では版を指定�
 Install-Package Dirkster.AvalonDock -Version 4.74.1
 ```
 
+これは Visual Studio の「ツール → NuGet パッケージ マネージャー → パッケージ マネージャー コンソール」で実行します。コマンドラインなら `dotnet add package Dirkster.AvalonDock --version 4.74.1` でも追加できます。
+
+最後に、メインウィンドウ（`MainWindow.xaml`）に `MainView` を置きます。
+
+```xaml
+<Window x:Class="MyApp.MainWindow"
+        xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+        xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
+        xmlns:local="clr-namespace:MyApp"
+        Title="MyApp" Width="1000" Height="600">
+  <local:MainView />
+</Window>
+```
+
+### 動いたかの確かめ方
+
+1. アプリを起動し、「Modules」のタブを右側へドラッグするなど、配置を変えます
+2. ウィンドウを閉じます。`%LOCALAPPDATA%\MyApp\layout.xml` ができていることを確かめます
+3. もう一度起動し、変えた配置のまま開けば成功です。`layout.xml` を消して起動すると、XAML に書いた初期配置に戻ります
+
 ## 設計のポイント
 
 `ContentId` は、保存された XML と現在の画面部品を結びつけるキーです。これがないと、復元時にどのペインへどのコンテンツを入れるべきか判断できません。
@@ -181,6 +220,11 @@ Install-Package Dirkster.AvalonDock -Version 4.74.1
 コードビューア、プロジェクトツリー、検索結果、詳細ペインを持つ解析ツールでは、ユーザーによって使いやすい配置が異なります。<Term>AvalonDock</Term> のレイアウト保存を入れておくと、作業者が調整した画面を次回も維持できます。
 
 サポート時には「画面配置がおかしくなったら `%LOCALAPPDATA%\MyApp\layout.xml` を削除する」と案内できるため、復旧手順もシンプルです。
+
+## 使う場面／使わない場面
+
+- **使う場面**：ユーザーが自分でペインを並べ替える前提の画面（コードビューア、解析ツール、監視画面など）で、起動のたびに配置をやり直させたくないとき
+- **使わない場面**：ペインの配置を固定して見せたい画面では、レイアウト保存を入れず、XAML の初期配置だけで十分です。また、版を上げたときに古い `layout.xml` が合わなくなることがあるため、大きく画面構成を変えた版では、保存ファイル名を変える（例：`layout_v2.xml`）などして古いファイルを読まないようにします
 
 ## まとめ
 

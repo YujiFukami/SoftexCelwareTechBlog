@@ -5,6 +5,7 @@ slug: "spreadsheet-db-api-external-webapp"
 tags: ["GAS", "Googleスプレッドシート", "Web API", "CRUD", "業務アプリ"]
 description: "Googleスプレッドシートを簡易データベースとして使い、GASをAPIサーバー化して外部Webアプリから一覧取得・登録・更新・論理削除を行う構成を解説します。"
 date: "2026-06-03"
+updated: "2026-12-19"
 image: "/articles/gas/spreadsheet-db-api/apps-script-code.jpg"
 ---
 
@@ -12,7 +13,14 @@ image: "/articles/gas/spreadsheet-db-api/apps-script-code.jpg"
 
 この記事では、外部WebアプリからGAS APIへアクセスし、スプレッドシート上の顧客DBへ一覧取得、個別取得、登録、更新、<Term>論理削除</Term>を行う実装パターンをまとめます。
 
-以前まとめた[Googleスプレッドシートを簡易DBとして使うMVP構成のアイデア](/articles/design-philosophy/google-sheets-simple-db-mvp)は構想寄りの記事でした。今回は、その考え方を実装に落とした記事です。
+以前まとめた[Googleスプレッドシートを簡易DBとして使うMVP構成のアイデア](/articles/design-philosophy/google-sheets-simple-db-mvp)は構想寄りの記事でした。この記事は、その考え方を実際に動くコードにしたものです。
+
+**この記事の前提**
+
+- 対象：スプレッドシートにデータを置いたまま、自分で作ったWebアプリから読み書きしたい人
+- 必要なもの：Googleアカウント、スプレッドシートの編集権限、<Term query="Node.js">Node.js</Term>（18以降。`fetch` を標準で使うため）
+- 動かす場所：`Code.gs` はスプレッドシートの「拡張機能 → Apps Script」に貼り、Webアプリとして公開します。`server.js` と `.env` は手元のパソコンの同じフォルダに置き、`node server.js` で動かします
+- 確認した時期：2026年12月。GASのWebアプリの公開方法や上限は変わることがあるため、公式ドキュメントもあわせて確認してください
 
 ## 全体構成
 
@@ -31,6 +39,11 @@ GoogleスプレッドシートDB
 重要なのは、ブラウザ側JavaScriptからGAS APIを直接呼び出さないことです。GAS側の認証に使う<Term>API_TOKEN</Term>をブラウザへ置くと、利用者から見えてしまいます。
 
 そのため、ブラウザからは自分のWebアプリ側APIへアクセスし、Webアプリ側APIが<Term>API_TOKEN</Term>を付けてGASへ中継します。
+
+<figure>
+  <img src="/articles/gas/spreadsheet-db-api-external-webapp/data-flow.png" alt="ブラウザの画面から自分のサーバーのWebアプリ側APIへ依頼し、サーバーがAPI_TOKENを付けてGAS Web APIへ中継し、GASが顧客DBシートとログシートを読み書きして結果を返す流れの図" />
+  <figcaption>依頼は①から④の順に流れます。API_TOKEN を持つのは自分のサーバーとGASだけで、ブラウザには結果だけが返ります。</figcaption>
+</figure>
 
 <figure>
   <img src="/articles/gas/spreadsheet-db-api/apps-script-code.jpg" alt="GASにスプレッドシートDB用のAPIコードを貼り付ける画面" />
@@ -152,6 +165,29 @@ Webアプリ側では、ブラウザから受けたリクエストをGAS APIへ�
 Webアプリ側APIの中継サンプルです。
 
 <CopyCode language="javascript" filename="server.js" src="/articles/gas/spreadsheet-db-api/server.js" />
+
+## 手元で動かして確かめる
+
+GAS側とWebアプリ側をつないで、実際に1件登録して一覧を取るまでの手順です。
+
+1. GASエディタで「デプロイ → 新しいデプロイ」を選び、種類を「ウェブアプリ」、次のユーザーとして実行を「自分」、アクセスできるユーザーを「全員」にして公開します。表示された `https://script.google.com/macros/s/.../exec` のURLを控えます
+2. 手元のフォルダに `server.js` と `.env` を置き、`.env` の `GAS_API_URL` に控えたURLを、`GAS_API_TOKEN` にスクリプトプロパティと同じ値を入れます
+3. そのフォルダで `node server.js` を実行します。`Local app: http://localhost:3000` と出れば起動しています
+4. 別のターミナル（Git Bash など）で、次のように呼びます
+
+```bash
+# 1件登録する
+curl -X POST http://localhost:3000/api/customers \
+  -H "Content-Type: application/json" \
+  -d '{"name":"サンプル顧客","email":"sample@example.com","status":"有効"}'
+
+# 一覧を取る
+curl http://localhost:3000/api/customers
+```
+
+登録が成功すると `{"ok":true,"result":{"id":"..."}}` のように、発行された<Term>UUID</Term>が返ります。一覧では、登録した顧客が配列で返り、スプレッドシートの `顧客DB` に1行増え、`ログ` シートに `create` と `list` の `success` が残ります。
+
+`API_TOKENが正しくありません。` と返る場合は、`.env` とスクリプトプロパティの値がずれています。コードを直したあとは、GAS側で「デプロイを管理」から新しいバージョンを出さないと、公開中のURLには反映されない点にも注意します。
 
 ## APIリクエストの例
 

@@ -1,15 +1,15 @@
 ﻿Public Function GetFileListInZip(ByVal FolderPath As String) As Variant
-'ZIPファイル内のファイル一覧を1始まりの二次元配列で取得
+'フォルダ内とZIPファイル内のファイル一覧を1始まりの二次元配列で取得
 '20260521
 
 '引数
-'zipFilePath・・・ZIPファイルのフルパス
+'FolderPath・・・対象フォルダのパス（サブフォルダの中も調べる）
 '
 '返り値:
 'Variant配列
 'arr(1 To 件数, 1 To 2)
 '
-'1列目 : ZIP内でのファイルパス
+'1列目 : 対象フォルダから見たパス（ZIP内は「ZIP名\ZIP内のフォルダ」、直下のファイルは空文字）
 '2列目 : ファイル名
 '
 '備考:
@@ -331,7 +331,7 @@ ErrHandler:
     End If
     On Error GoTo 0
 
-    Err.Raise errNo, "F__GetFolderZipFileList2D", errMsg
+    Err.Raise errNo, "GetFileListInZip", errMsg
 
 End Function
 

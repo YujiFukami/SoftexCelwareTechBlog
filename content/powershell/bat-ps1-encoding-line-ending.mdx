@@ -16,10 +16,17 @@ updated: "2026-12-19"
 
 原因になりやすいのは、文字コードと改行コードです。この記事では、`.ps1`は<Term>UTF-8 BOM</Term>付き、`.bat`はASCII + <Term>CRLF</Term>で作る、という実務向けのルールに整理します。
 
+**この記事の前提**
+
+- 対象：PowerShellのスクリプト（`.ps1`）と、それを起動する`.bat`を作って、Windowsの利用者に渡す人
+- 必要なもの：Windows 10／11と、標準で入っているWindows PowerShell 5.1（`powershell.exe`）。PowerShell 7（`pwsh.exe`）の話は補足だけです
+- 動かす場所：確認用のコマンドは、Git BashなどのBash環境で動かすものと、PowerShellで動かすものの両方を載せています
+- 確認した時期：2026年12月
+
 ## この記事で解決できること
 
 - 日本語入り`.ps1`がWindows PowerShell 5.1で文字化けする問題を避ける
-- `.bat`がLF改行で壊れ、謎の1文字コマンドエラーになる問題を避ける
+- `.bat`がLF改行で壊れ、行の一部の短い文字列がコマンドとして実行されてエラーになる問題を避ける
 - `powershell.exe`がPATHから見つからない環境でも起動できるようにする
 - ダブルクリック実行で即終了したときに、エラーを確認できるようにする
 - AIで生成したPowerShellツールをWindows利用者へ渡す前に確認する
@@ -37,9 +44,9 @@ updated: "2026-12-19"
 
 ## ps1の日本語が文字化けして構文エラーになる
 
-Windows PowerShell 5.1、つまり`powershell.exe`は、BOMなしの`.ps1`を<Term>CP932</Term>として読むことがあります。
+Windows PowerShell 5.1、つまり`powershell.exe`は、BOM（ファイルの先頭に付く、UTF-8であることを示す3バイトの印）が無い`.ps1`を、OSの既定の文字コードで読みます。日本語のWindowsでは、この既定の文字コードは<Term>CP932</Term>（Shift_JIS系）です。
 
-AIツールがBOMなしUTF-8で`.ps1`を保存すると、日本語の`「」`や`（）`が化けて、次のような構文エラーになることがあります。
+AIツールがBOMなしUTF-8で`.ps1`を保存すると、UTF-8の日本語がCP932として読まれて、日本語の`「」`や`（）`が化けます。文字の区切りがずれて、本来の引用符やかっこが別の文字に飲み込まれるため、次のような構文エラーになることがあります。
 
 ```text
 「クリチE�Eボ�Eドを解析」をクリチE��してください"
@@ -56,6 +63,22 @@ mv tmp.ps1 MyScript.ps1
 head -c 6 MyScript.ps1 | xxd
 # 先頭が ef bb bf ならOK
 ```
+
+Bash環境が無い場合は、エディタで保存し直すのが手軽です。Windows 11のメモ帳なら「名前を付けて保存」の文字コードで「UTF-8 (BOM 付き)」を、VS Codeなら画面右下の文字コード表示から「エンコード付きで保存」→「UTF-8 with BOM」を選びます。
+
+PowerShellで直す場合は、次のように書きます（パスは架空の例です。.NETのメソッドに渡すので、フルパスで指定します）。
+
+```powershell
+$path = "C:\Tools\MyScript.ps1"
+$text = [System.IO.File]::ReadAllText($path)
+$utf8Bom = New-Object System.Text.UTF8Encoding $true
+[System.IO.File]::WriteAllText($path, $text, $utf8Bom)
+
+# 確認：239 187 191 と表示されればBOM付き
+[System.IO.File]::ReadAllBytes($path)[0..2]
+```
+
+`ReadAllText`は文字コードを指定しないとUTF-8として読むので、BOMなしUTF-8のファイルでも正しく読み込めます。
 
 PowerShell 7の`pwsh.exe`はBOMなしUTF-8も扱いやすいですが、利用者環境でWindows PowerShell 5.1を使う可能性があるなら、BOM付きにしておくほうが安全です。
 
@@ -79,6 +102,14 @@ if errorlevel 1 pause
 ```bash
 xxd run.bat | head -3
 # 各行末に 0d 0a があればCRLF
+```
+
+PowerShellで確かめる場合は、CR（13）とLF（10）の数を比べます。同じ数ならCRLFです。VS Codeで開いて、画面右下の表示が「CRLF」になっているかを見る方法でもかまいません。
+
+```powershell
+$bytes = [System.IO.File]::ReadAllBytes("C:\Tools\run.bat")
+"CR: " + @($bytes | Where-Object { $_ -eq 13 }).Count
+"LF: " + @($bytes | Where-Object { $_ -eq 10 }).Count
 ```
 
 もしBashのヒアドキュメントで作る場合は、最後にCRLFへ変換します。
@@ -110,13 +141,13 @@ sed -i 's/\r*$/\r/' run.bat
 
 ## PowerShellから実行するときはドットスラッシュを付ける
 
-PowerShell上でカレントフォルダのスクリプトを実行するとき、`run.bat`だけでは実行されないことがあります。
+PowerShell上でカレントフォルダ（いま開いているフォルダ）のスクリプトを実行するとき、`run.bat`だけでは実行されません。
 
 ```powershell
 run.bat
 ```
 
-PowerShellでは、セキュリティ上の理由でカレントディレクトリのスクリプトを暗黙に実行しません。次のように`.\`を付けます。
+PowerShellでは、セキュリティ上の理由でカレントディレクトリのスクリプトを暗黙に実行しません。名前だけで呼ぶと「認識されません」というエラーになります。次のように`.\`を付けます。
 
 ```powershell
 .\run.bat
@@ -170,6 +201,11 @@ Add-Type -AssemblyName System.Drawing
 
 - [.NET で Shift-JIS / CP932 を扱う Encoding.RegisterProvider](/articles/vsto/shiftjis-register-provider)
 - [Electronアプリのソースコード納品でGitHubを使うときのbat自動化](/articles/electron/github-source-delivery)
+
+## 使う場面／使わない場面
+
+- **使う場面**：AIツールやMac・Linuxで作った`.ps1`と`.bat`を、日本語Windowsの利用者にダブルクリックで使ってもらうとき。誰の環境で動くか分からない配布物ほど、このルールが効きます
+- **使わない場面**：利用者全員がPowerShell 7（`pwsh.exe`）で実行すると決まっている場合は、`.ps1`のBOMは必須ではありません。また、ランチャーが要らず、PowerShellから直接`.ps1`を実行してもらう運用なら、`.bat`のルールは関係ありません
 
 ## まとめ
 

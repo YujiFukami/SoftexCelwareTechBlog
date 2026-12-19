@@ -5,6 +5,7 @@ slug: "excel-vba-sql-server-express-concurrent-workbook"
 tags: ["アイデア", "Excel VBA", "SQL Server Express", "ADO", "同時編集対策"]
 description: "Excelマクロ付きブックを操作画面、SQL Server Expressを共通データベースとして分離し、rowversionで古い画面からの上書きを検出する構想を整理します。"
 date: "2026-06-02"
+updated: "2026-12-19"
 image: "/articles/design-philosophy/excel-vba-sql-server-express-concurrent-workbook/cover.png"
 ---
 
@@ -13,6 +14,13 @@ image: "/articles/design-philosophy/excel-vba-sql-server-express-concurrent-work
 Excelマクロ付きブックは、現場の業務改善では今でも強力です。一方で、ブックの中に業務データを持たせたまま複数人で使うと、ファイル共有の競合や古い画面からの上書きが起きやすくなります。
 
 そこで、Excelは入力画面・操作画面として使い、データは<Term>SQL Server Express</Term>に集約する構成を考えます。さらに<Term>rowversion</Term>を使うことで、同じデータを複数のExcelブックで開いたときの更新競合を検出できるようにします。
+
+**この記事の前提**
+
+- 対象：共有フォルダのExcelマクロブックを複数人で使っていて、上書きや競合に困っている人
+- 必要なもの：Windows のPC、Excel（デスクトップ版）、<Term>SQL Server Express</Term>（無料版）と、テーブルを作るための SQL Server Management Studio
+- 動かす場所：SQLは SQL Server Management Studio で実行し、VBAはExcelブックの標準モジュールに置きます
+- 位置づけ：構想と小さな検証の段階の整理です（2026年12月時点）。記事内のコードは考え方を示す例で、本番の業務でそのまま使える完成品ではありません
 
 <figure>
   <a href="/articles/design-philosophy/excel-vba-sql-server-express-concurrent-workbook/cover.png" target="_blank" rel="noreferrer">
@@ -54,7 +62,7 @@ Excel側は、一覧表示、検索、入力フォーム、編集画面、帳票
 
 ## 最小検証の構成
 
-今回のメモでは、商品マスタ `T_商品` を題材にして、次のような最小構成を想定しています。
+ここでは、商品マスタ `T_商品` を題材にして、次のような最小構成を考えます。
 
 - <Term>SQL Server Express</Term>をローカルPCに構築する
 - SQL Server Management Studioでデータベースと `T_商品` テーブルを作る
@@ -64,11 +72,27 @@ Excel側は、一覧表示、検索、入力フォーム、編集画面、帳票
 
 最初から大きな販売管理システムや在庫管理システムを作るのではなく、商品マスタの読み込みと更新だけに絞ると、構成の有効性を確認しやすくなります。
 
+テーブルは、たとえば次のように作ります。`ROWVERSION` 型の列は、行を登録・更新するたびに SQL Server が自動で新しい値に変えます。アプリ側で値を入れる必要はありません。
+
+```sql
+CREATE TABLE T_商品 (
+    商品ID INT           NOT NULL PRIMARY KEY,
+    商品名 NVARCHAR(100) NOT NULL,
+    単価   INT           NOT NULL DEFAULT 0,
+    RowVer ROWVERSION
+);
+```
+
 ## rowversionで古い画面からの上書きを検出する
 
 複数人編集で特に怖いのは、古い画面からの上書きです。
 
 たとえば、Excel AとExcel Bが同じ商品を読み込んだとします。その後、Excel Bが先に商品名を変更して保存します。この時点で、<Term>SQL Server Express</Term>上の `RowVer` は新しい値に変わります。
+
+<figure>
+  <img src="/articles/design-philosophy/excel-vba-sql-server-express-concurrent-workbook/rowversion-timeline.png" alt="Excel AとExcel Bが同じ商品を同じRowVerで読み込み、Excel Bが先に保存してRowVerが変わったあと、Excel Aが古いRowVerで保存しようとして0件更新になる流れを時間順に示した図" />
+  <figcaption>①から④の順に進む例です。RowVer の値は説明のために短く書いています（実際は8バイトの値）。Excel A の保存は条件に合わず、何も書き込まれません。</figcaption>
+</figure>
 
 その後、Excel Aが古い `RowVer` のまま保存しようとした場合、次のように更新条件へ読み込み時の `RowVer` を含めます。
 
@@ -89,6 +113,54 @@ Excel Aが持っている `@OldRowVer` は、すでにDB上の値と一致しま
 
 これは<Term>楽観ロック</Term>の考え方です。編集中ずっとデータをロックするのではなく、保存時に「読み込んだときの状態から変わっていないか」を<Term>rowversion</Term>で確認します。
 
+### VBAから保存するときの例（抜粋）
+
+Excel VBA から<Term>ADO</Term>でこの更新を行う関数の例です。接続（Connection を開く処理）と、一覧の読み込み・画面への表示は省いた抜粋です。接続文字列は、SQL Server の入れ方や認証の方法で変わるため載せていません。
+
+```vba
+' 抜粋：conn は開いた ADODB.Connection、oldRowVer は読み込み時に
+' rs.Fields("RowVer").Value で取っておいた値（バイト配列）
+' 参照設定は不要（CreateObject で ADO を使う）
+Public Function SaveProductName(ByVal conn As Object, ByVal productId As Long, _
+                                ByVal newName As String, ByVal oldRowVer As Variant) As Boolean
+    Const adCmdText As Long = 1
+    Const adInteger As Long = 3
+    Const adBinary As Long = 128
+    Const adVarWChar As Long = 202
+    Const adParamInput As Long = 1
+    Const adExecuteNoRecords As Long = &H80
+
+    Dim cmd As Object
+    Dim affected As Long
+
+    Set cmd = CreateObject("ADODB.Command")
+    Set cmd.ActiveConnection = conn
+    cmd.CommandType = adCmdText
+    ' ADO では @名前 ではなく ? で値の場所を書き、Append した順に当てはめる
+    cmd.CommandText = "UPDATE T_商品 SET 商品名 = ? WHERE 商品ID = ? AND RowVer = ?"
+    cmd.Parameters.Append cmd.CreateParameter("ProductName", adVarWChar, adParamInput, 100, newName)
+    cmd.Parameters.Append cmd.CreateParameter("ProductId", adInteger, adParamInput, , productId)
+    cmd.Parameters.Append cmd.CreateParameter("OldRowVer", adBinary, adParamInput, 8, oldRowVer)
+
+    cmd.Execute affected, , adExecuteNoRecords
+
+    ' 1件更新できれば成功。0件なら、他の端末が先に更新している
+    SaveProductName = (affected = 1)
+End Function
+```
+
+呼び出し側では、戻り値で表示を分けます。
+
+```vba
+If SaveProductName(conn, 101, "ボールペン 黒 0.5mm", oldRowVer) Then
+    MsgBox "保存しました。"
+Else
+    MsgBox "他の端末で先に更新されています。再読み込みしてください。"
+End If
+```
+
+上の SQL で書いた `@ProductName` のような名前付きの値は、SQL Server Management Studio で試すときの書き方です。VBA の ADO から送るときは `?` を使い、値は `CreateParameter` で渡します。値を文字列でつなげて SQL を組み立てると、商品名に `'` が入っただけで失敗したり、意図しない SQL が動いたりするため避けます。
+
 ## この構成が向いている場面
 
 この構成は、次のような業務ツールで検討しやすいです。
@@ -100,6 +172,12 @@ Excel Aが持っている `@OldRowVer` は、すでにDB上の値と一致しま
 - まずは社内PCや小規模環境で技術検証したい
 - 将来的に履歴管理や権限管理へ拡張したい
 
+反対に、次のような場合は別の手を考えた方がよいです。
+
+- 社外や外出先のスマホからも使いたい：Excelを配る形より、Webアプリやクラウドのデータベースの方が向きます
+- 利用者が1〜2人で、同時に編集することがほとんどない：ブックのままでも困らないことが多く、SQL Server を管理する手間の方が大きくなります
+- PCにSQL Serverを入れたり、社内ネットワークの設定を変えたりできない環境：まずはこの構成が許されるか、管理者に確認が必要です
+
 <Term>Excel VBA</Term>は、業務担当者が見慣れた画面を作りやすい技術です。そこに<Term>SQL Server Express</Term>を組み合わせると、「Excelらしい操作感」と「DBによるデータ管理」を分けて考えられます。
 
 ## 本番運用へ広げるときの注意点
@@ -110,7 +188,7 @@ Excel Aが持っている `@OldRowVer` は、すでにDB上の値と一致しま
 - 接続文字列の管理
 - Windows認証やSQL Server認証の扱い
 - 共有PCや複数PCから接続する場合のネットワーク設定
-- <Term>SQL Server Express</Term>の制限に収まるデータ量か
+- <Term>SQL Server Express</Term>の制限に収まるデータ量か（1つのデータベースの上限は、SQL Server 2022 Express までが10GB、SQL Server 2025 Express が50GB。2026年12月時点）
 - 更新処理を<Term>トランザクション</Term>で守る必要があるか
 - 監査ログや変更履歴を残す必要があるか
 - Excelブック側の配布、更新、バージョン管理をどうするか

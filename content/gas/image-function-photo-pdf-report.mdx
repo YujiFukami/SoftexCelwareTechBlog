@@ -16,6 +16,13 @@ updated: "2026-12-19"
 
 この記事では、画像を<Term>DriveApp</Term>でDriveへ保存し、スプレッドシート側には<Term>IMAGE関数</Term>を入れて表示させ、その状態でPDF出力する実装パターンを紹介します。
 
+**この記事の前提**
+
+- 対象：GASで写真付きの報告書（工事・点検・現場記録など）をPDFにしたい人
+- 必要なもの：Googleアカウント、帳票のテンプレートにするスプレッドシートの編集権限、写真を保存するGoogleドライブのフォルダ
+- 動かす場所：スプレッドシートの「拡張機能 → Apps Script」で開くエディタに、この記事の関数をまとめて貼ります。スマホから写真を受け取るWebアプリの部分は[工事現場向け写真付き報告書Webアプリ](/articles/gas/construction-photo-report-webapp)で扱い、この記事ではドライブにある写真を使って試します
+- 確認した時期：2026年12月。thumbnail URL とPDFのエクスポートURLは、Googleが公式に説明していない仕様です
+
 ## この記事で解決できること
 
 - スマホ写真付きの工事報告書、点検報告書、現場記録をPDF化する
@@ -215,6 +222,41 @@ const SLOTS = [
 
 画像セルも説明文セルも、結合セルの場合は左上セルだけへ値を入れます。複数セル範囲に`setValue()`すると、意図せず文字が複数列へばらまかれることがあります。
 
+## まとめて動かして確かめる
+
+ここまでの関数（`saveImageFile_`、`getOrCreateFolder_`、`setImageFormulaIntoCell_`、`getCellDisplayRange_`、`waitForImageFormulaRender_`、`exportRangeToPdf_`）と`SLOTS`を同じ`Code.gs`に貼り、次の関数を足して実行します。スマホからのアップロードの代わりに、ドライブに置いた写真1枚を使って流れを確かめるための関数です。
+
+```javascript
+function testPhotoReportPdf() {
+  // 架空の値。自分のフォルダIDと写真のファイルIDに書き換える
+  const FOLDER_ID = 'YOUR_FOLDER_ID';
+  const SAMPLE_IMAGE_ID = 'YOUR_SAMPLE_IMAGE_FILE_ID';
+
+  const ss = SpreadsheetApp.getActiveSpreadsheet();
+  const sheet = ss.getSheetByName('報告書'); // 帳票テンプレートのシート
+  const folder = DriveApp.getFolderById(FOLDER_ID);
+
+  // 1. 写真をドライブに保存して、表示用のURLを作る
+  const blob = DriveApp.getFileById(SAMPLE_IMAGE_ID).getBlob();
+  const saved = saveImageFile_(folder, blob, 'photo-001.jpg');
+
+  // 2. 1つ目の写真枠に IMAGE 関数を入れ、下のセルに説明を書く
+  const slot = SLOTS[0];
+  setImageFormulaIntoCell_(sheet, saved.url, slot.imageCell);
+  sheet.getRange(slot.textCells[0]).setValue('北側外壁 補修後');
+  sheet.getRange(slot.textCells[1]).setValue('2026/12/01 撮影');
+
+  // 3. 画像の読み込みを待ってから、使う範囲だけPDFにする
+  waitForImageFormulaRender_();
+  const pdf = exportRangeToPdf_(ss, sheet, folder, '写真報告書_テスト.pdf', 'A1:E16');
+  Logger.log(pdf.getUrl());
+}
+```
+
+初回はドライブとスプレッドシート、外部への接続の許可を求められるので、承認します。実行ログにPDFのURLが出て、指定したフォルダに「写真報告書_テスト.pdf」ができ、開いたPDFのB2の枠に写真が入っていれば成功です。写真が空欄の場合は、`waitForImageFormulaRender_`の待ち時間を延ばして試します。
+
+`報告書`シートには、`SLOTS`で指定したセル（B2、B3など）がある帳票の枠を先に作っておきます。`A1:E16`は、この記事の`SLOTS`の6枠が収まる範囲の例です。
+
 ## 注意点・ハマりポイント
 
 - `IMAGE`関数で表示する画像は、PDF出力処理からアクセスできる必要があります。
@@ -225,6 +267,12 @@ const SLOTS = [
 - PDF出力前に`SpreadsheetApp.flush()`と待機を入れないと、PDF上で画像が抜けることがあります。
 - PDF出力範囲を広げすぎると、空白ページや大きな余白が出ます。
 - シートのメモや注釈がPDFの別ページに出ることがあるため、`printnotes=false`を付けます。
+
+## この方法が向く場面・向かない場面
+
+- 向く場面：写真が1報告あたり数枚から十数枚で、スプレッドシートで作った帳票の見た目をそのままPDFにしたいとき
+- 向かない場面：社外に出せない写真を扱うとき。この方法は画像を「リンクを知っている全員が閲覧可」にするため、共有の設定が許されない場合は、写真を小さくしてから`insertImage`で貼る方法や、Googleドキュメントに画像を入れてPDFにする方法を検討します
+- 向かない場面：数十件の報告書を一度にPDFにするとき。1件ごとに待ち時間と出力の時間がかかるため、GASの実行時間の上限（1回6分）に近づきます。件数を分けて実行する仕組みが必要です
 
 ## 関連記事
 

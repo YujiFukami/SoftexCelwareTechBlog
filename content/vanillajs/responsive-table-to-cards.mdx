@@ -5,15 +5,21 @@ slug: "responsive-table-to-cards"
 tags: ["バニラJS", "CSS", "レスポンシブ", "テーブル", "スマホ対応"]
 description: "PCでは通常テーブル、スマホでは行単位のカード表示に切り替えて、計算結果表の横切れを防ぐCSSパターンです。"
 date: "2026-05-29"
+updated: "2026-12-19"
 ---
 
 ## はじめに
 
-PC向けの横長テーブルは、スマートフォンでは横スクロールになりやすいです。
+PC向けの横長の表をスマートフォンで開くと、横スクロールになり、右側の列が画面の外に隠れがちです。見積や計算結果の表では、「金額」は見えても「計算式」や「備考」が見えない、ということが起きます。
 
-見積や計算結果の表では、横スクロールよりも1行ずつカード化した方が読みやすい場合があります。
+この記事では、HTMLの表はそのままにして、スマホの幅のときだけCSSで1行を1枚のカードに並べ替える方法を紹介します。[ココナラ見積・手取り・予算逆算ツール](/tools/coconala-fee-calculator)でも使っている形です。
 
-この記事では、[ココナラ見積・手取り・予算逆算ツール](/tools/coconala-fee-calculator)で使った、スマホ幅だけ表をカード表示に変換するCSSパターンを整理します。
+**この記事の前提**
+
+- 対象：業務用の画面や計算ツールで、列の多い表をスマホでも読みやすくしたい人
+- 必要なもの：HTMLとCSSの基本（`@media`による画面幅での切り替え）。JavaScriptは使いません
+- 動かす場所：ブラウザ。下の「そのまま試せる見本」をHTMLファイルに保存して開けば確かめられます
+- 確認した時期：2026年12月（デスクトップ版のChromeで、画面幅を変えて確認）
 
 ## 使う場面
 
@@ -22,11 +28,22 @@ PC向けの横長テーブルは、スマートフォンでは横スクロール
 - 横スクロールで重要な列が隠れると困る画面
 - <Term>レスポンシブデザイン</Term>で計算結果を見やすくしたい場合
 
+## 直す前と後の見え方
+
+同じ表を、PCの幅とスマホの幅で表示すると次のようになります。
+
+<figure>
+  <img src="/articles/vanillajs/responsive-table-to-cards/table-vs-cards.png" alt="同じ表をPC幅とスマホ幅で表示した比較画像。PC幅では通常の表、スマホ幅の直す前は横スクロールで計算式と備考の列が隠れ、直した後は1行が1枚のカードになって全部の項目が見えている" />
+  <figcaption>上はPC幅（740px）で、ふつうの表のままです。下の左はスマホ幅（360px）でCSSを足す前、右は足した後です。直した後は1行が1枚のカードになり、各セルの左に列の見出しが付きます（ヘッドレスの Chrome で描画）。</figcaption>
+</figure>
+
 ## 基本方針
 
-PCでは通常の`table`として表示し、スマホ幅では`table`、`thead`、`tbody`、`tr`、`td`をブロック表示に切り替えます。
+PCでは通常の`table`として表示し、スマホ幅では`table`、`thead`、`tbody`、`tr`、`td`をブロック表示（`display: block`。要素を縦に1つずつ積む表示）に切り替えます。
 
-`thead`を隠す代わりに、`td::before`へ列見出しを出します。
+ブロック表示にすると、表の「列をそろえて横に並べる」働きがなくなり、各行（`tr`）が縦に積まれた箱になります。その箱に枠線を付ければ、1行が1枚のカードに見えます。
+
+`thead`（列の見出しの行）は隠し、代わりに各セルの`td::before`（セルの中身の前に付け足す文字）へ列見出しを出します。
 
 ```css
 @media (max-width: 720px) {
@@ -59,11 +76,13 @@ PCでは通常の`table`として表示し、スマホ幅では`table`、`thead`
 }
 ```
 
+`.table-wrap`は、表を囲む`div`です。PC幅で表を横スクロールさせるために付けていた`overflow`や枠線を、スマホ幅では外しています。`var(--line)`は枠線の色を入れたCSS変数で、自分のサイトの色に置き換えます。
+
 これで、1行が1枚のカードのように表示されます。
 
 ## セルに見出しを付ける
 
-`thead`を非表示にする場合でも、各セルの意味は残す必要があります。
+`thead`を非表示にする場合でも、各セルの意味は残す必要があります。見出しがないと、カードに「10,000円」「入力値」と値だけが並び、どれが何の値か分からなくなります。
 
 ```css
 @media (max-width: 720px) {
@@ -85,15 +104,68 @@ PCでは通常の`table`として表示し、スマホ幅では`table`、`thead`
 }
 ```
 
+`td`を2列のグリッドにして、左の列（幅7.5文字分）に`::before`の見出し、右の列に値を置いています。`td:nth-child(2)`は「行の中で2番目のセル」という意味で、列の順番と見出しの文字を1対1で対応させています。
+
 これにより、スマホでも「金額」「計算式」「備考」の意味を失わずに読めます。
+
+## そのまま試せる見本
+
+次のHTMLを`table-cards.html`のような名前で保存し、ブラウザで開きます。ウィンドウの幅を720px以下に狭めると（または開発者ツールのスマホ表示に切り替えると）、表がカードに変われば成功です。上の比較画像は、このファイルを表示したものです。
+
+見出しは、次の節で説明する`data-label`属性から出しています。金額などの値は架空のものです。
+
+```html
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>表をカードに変える見本</title>
+<style>
+  body { font-family: sans-serif; margin: 16px; color: #1e293b; }
+  /* PC幅：ふつうの表。狭いときは枠の中で横スクロール */
+  .table-wrap { overflow-x: auto; border: 1px solid #cbd5e1; border-radius: 6px; }
+  table { border-collapse: collapse; width: 100%; min-width: 640px; }
+  th, td { padding: 8px 10px; border-bottom: 1px solid #cbd5e1; text-align: left; }
+  th { background: #f1f5f9; }
+
+  /* スマホ幅：1行を1枚のカードにする */
+  @media (max-width: 720px) {
+    .table-wrap { overflow: visible; border: 0; }
+    table, thead, tbody, tr, td { display: block; width: 100%; min-width: 0; }
+    thead { display: none; }
+    tr { margin-bottom: 10px; border: 1px solid #cbd5e1; border-radius: 6px; background: #fff; overflow: hidden; }
+    td { display: grid; grid-template-columns: 7.5em minmax(0, 1fr); gap: 8px; box-sizing: border-box; }
+    td::before { content: attr(data-label); color: #64748b; font-weight: 700; }
+  }
+</style>
+</head>
+<body>
+  <div class="table-wrap">
+    <table>
+      <thead>
+        <tr><th>項目</th><th>金額</th><th>計算式</th><th>備考</th></tr>
+      </thead>
+      <tbody>
+        <tr><td data-label="項目">見積金額</td><td data-label="金額">10,000円</td><td data-label="計算式">入力値</td><td data-label="備考">税込</td></tr>
+        <tr><td data-label="項目">手数料</td><td data-label="金額">2,000円</td><td data-label="計算式">10,000円 × 20%</td><td data-label="備考">架空の率</td></tr>
+        <tr><td data-label="項目">手取り</td><td data-label="金額">8,000円</td><td data-label="計算式">10,000円 − 2,000円</td><td data-label="備考">受け取る額</td></tr>
+      </tbody>
+    </table>
+  </div>
+</body>
+</html>
+```
+
+PC幅で`table`に付けている`min-width: 640px`は、列が細くなりすぎないための下限です。これをスマホ幅で`min-width: 0`に戻さないと、カードが画面からはみ出します。`td`の`box-sizing: border-box`は、`width: 100%`に余白（`padding`）が足されて右にはみ出すのを防ぐためのものです。
 
 ## 向いている表と向かない表
 
 この方法は、列数と列の意味が固定されている表に向いています。
 
-一方、ユーザー操作で列数が変わる表や、列見出しが動的に変わる表では、CSSの`nth-child`だけでは管理しにくくなります。
+一方、ユーザー操作で列数が変わる表や、列見出しが動的に変わる表では、CSSの`nth-child`だけでは管理しにくくなります。列の順番が変わると、見出しと値の対応がずれるためです。
 
-その場合は、`data-label`属性を使って、HTML側から見出しを渡す方法もあります。
+その場合は、`data-label`属性を使って、HTML側から見出しを渡す方法もあります。上の見本もこの形です。
 
 ```html
 <td data-label="金額">11,605円</td>
@@ -105,12 +177,15 @@ td::before {
 }
 ```
 
+`attr(data-label)`は、そのセルの`data-label`属性の値を文字として取り出します。表をJavaScriptで組み立てる場合は、セルを作るときに見出しも一緒に入れておけば、列が増減しても見出しがずれません。
+
 ## 注意点
 
 - PC側の`min-width`をスマホ幅で解除する
 - `thead`を隠す場合でも、`td::before`で列名を補う
 - 強調行や警告行は、スマホ表示でも意味が残るように背景色や上線を調整する
-- 表をカード化しても、読み上げやコピー用途で不自然にならないようにする
+- `table`や`tr`の`display`を変えると、ブラウザによってはスクリーンリーダー（画面の読み上げソフト）が表として扱わなくなることがあります。読み上げで使われる画面では、実際に読み上げて確かめるか、`role="table"`・`role="row"`・`role="cell"`などを付けて表であることを補う方法を検討します
+- `::before`で足した見出しは、セルの文字をコピーしたときに含まれないことがあります。コピーして使う表では、コピーした結果も確かめます
 
 ## 実例
 
@@ -118,8 +193,13 @@ td::before {
 
 公開アプリは[こちら](https://coconala-fee-calculator.vercel.app/)、ソースは[GitHub](https://github.com/YujiFukami/coconala-fee-calculator)で確認できます。
 
+## 使う場面／使わない場面
+
+- **使う場面**：列が4〜6列ほどで、行ごとに読む表（見積の内訳、計算結果、設定の一覧など）。スマホでも全部の項目を読ませたいとき
+- **使わない場面**：行数が多く、列どうしを見比べる表（月別の売上の一覧など）。カードにすると縦に長くなり、比べにくくなります。この場合は、左端の列を固定した横スクロール（`position: sticky`）や、スマホでは列を絞って詳細を別画面に出す方が向きます
+
 ## まとめ
 
 横長テーブルをスマートフォンでそのまま表示すると、重要な列が隠れやすくなります。
 
-列数が固定された計算結果表なら、スマホ幅だけ行単位のカード表示に変換することで、読みやすさを保ちながらPC表示も維持できます。
+列数が固定された計算結果表なら、スマホ幅だけ行単位のカード表示に変換することで、読みやすさを保ちながらPC表示も維持できます。要点は、表の要素を`display: block`にすることと、隠した見出しを`::before`（`nth-child`か`data-label`）で各セルに付け直すことの2つです。

@@ -16,6 +16,13 @@ Python/<Term query="tkinter">tkinter</Term>アプリをEXE化して配布する�
 
 <Term>PyInstaller</Term>のEXE埋め込みアイコンと、tkinterのウィンドウアイコンは別に設定する必要があります。この記事では、同じICOファイルを両方に使うための構成を整理します。
 
+**この記事の前提**
+
+- 対象：Pythonとtkinterで作った画面付きのツールを、Windows向けにEXEにして配る人
+- 必要なもの：Windows、Python 3、PyInstaller 6 系（`pip install pyinstaller`）、アイコン用のICOファイル
+- 動かす場所：`.spec` はPyInstallerでEXEを作るときの設定ファイル、Pythonのコードはアプリ本体（`main.py`）に書きます。EXE化はコマンドプロンプトやPowerShellで行います
+- 確認した時期：2026年12月（PyInstaller の公式ドキュメントで、`sys._MEIPASS` と `--add-data` の書き方を確認）
+
 ## こんな場面で使えます
 
 - Python/<Term>tkinter</Term>アプリをWindows向けにEXE配布する
@@ -49,7 +56,14 @@ main_exe = EXE(
 )
 ```
 
-`icon='MyTool.ico'` はEXE自体のアイコン用です。`datas=[('MyTool.ico', '.')]` は、実行中の<Term>tkinter</Term>アプリからICOファイルを読み込むために必要です。
+`icon='MyTool.ico'` はEXE自体のアイコン用です。`datas=[('MyTool.ico', '.')]` は、実行中の<Term>tkinter</Term>アプリからICOファイルを読み込むために必要です。`('MyTool.ico', '.')` は「`MyTool.ico` を、EXEの中の一番上の場所（`.`）に入れる」という意味です。`.spec` の中の相対パスは、`.spec` ファイルがあるフォルダが基準です。
+
+2つの指定が、それぞれどこに効くかを図にすると次のようになります。
+
+<figure>
+  <img src="/articles/python-windows/pyinstaller-tkinter-icon/icon-two-routes.png" alt="1つのICOファイルを2つの経路で使う図。EXEのiconに指定するとEXEファイル自体の見た目に効き、datasで同梱して実行時に読み込むと起動したウィンドウの左上のアイコンに効く" />
+  <figcaption>① の icon 指定はEXEファイル自体の見た目に、② の datas で同梱したICOは、起動後にコードで読み込んだウィンドウに効きます。片方だけでは、どちらかが既定のアイコンのまま残ります（模式図）。</figcaption>
+</figure>
 
 ### tkinter側で同じICOを適用する
 
@@ -85,6 +99,68 @@ apply_window_icon(root)
 
 設定画面やサブウィンドウにも同じ関数を使えば、アイコン表示を統一できます。
 
+`get_resource_path` は、PyInstallerで作ったEXEとして動いているときは `sys._MEIPASS`（PyInstallerが同梱ファイルを置いた場所。1ファイル形式では起動時に作られる一時フォルダ、フォルダ形式では `_internal` フォルダ）を基準にし、`python main.py` で動かしているときは `main.py` のあるフォルダを基準にします。
+
+### そのまま試せる最小の例
+
+次の3つのファイルを同じフォルダに置きます。
+
+```text
+MyTool/
+  main.py
+  MyTool.spec
+  MyTool.ico
+```
+
+`MyTool.spec` は上の「specでICOを同梱し、EXEにも埋め込む」のコードそのままです。`main.py` は次の内容にします。
+
+```python
+import os
+import sys
+import tkinter as tk
+
+ICON_FILE_NAME = 'MyTool.ico'
+
+def get_resource_path(file_name):
+    base_dir = getattr(sys, '_MEIPASS', os.path.dirname(os.path.abspath(__file__)))
+    return os.path.join(base_dir, file_name)
+
+def apply_window_icon(window):
+    icon_path = get_resource_path(ICON_FILE_NAME)
+    if not os.path.exists(icon_path):
+        return
+    try:
+        window.iconbitmap(icon_path)
+    except (tk.TclError, OSError):
+        pass
+
+def open_settings():
+    settings = tk.Toplevel(root)
+    settings.title('設定')
+    apply_window_icon(settings)
+    tk.Label(settings, text='設定画面です', padx=40, pady=20).pack()
+
+root = tk.Tk()
+root.title('MyTool')
+apply_window_icon(root)
+tk.Button(root, text='設定を開く', command=open_settings, padx=20, pady=10).pack(padx=40, pady=30)
+root.mainloop()
+```
+
+まず `python main.py` で動かし、ウィンドウ左上と「設定を開く」で出る画面の左上が、どちらも `MyTool.ico` の絵になっていることを確かめます。次に、このフォルダで次のコマンドを実行してEXEを作ります。
+
+```text
+pyinstaller MyTool.spec
+```
+
+`dist` フォルダにできた `MyTool.exe` が、エクスプローラーで `MyTool.ico` の絵で表示され、ダブルクリックで開いたウィンドウの左上も同じ絵なら成功です。
+
+`.spec` を使わずにコマンドだけで作る場合は、次のように書けます（`--add-data` の区切りは `:` です）。
+
+```text
+pyinstaller --onefile --windowed --name MyTool --icon MyTool.ico --add-data "MyTool.ico:." main.py
+```
+
 ## 設計のポイント
 
 | 設計判断 | 理由 |
@@ -103,7 +179,13 @@ apply_window_icon(root)
 
 ## 実際の活用事例
 
-Windows向けの<Term>tkinter</Term>常駐ツールで、EXE、ランチャー、設定画面の見た目をそろえるためにこの構成を使いました。特にタスクバーに固定して使うツールでは、アイコンの統一だけで利用者の認識しやすさがかなり変わります。
+Windows向けに常駐させる<Term>tkinter</Term>のツールで、EXE、ランチャー、設定画面の見た目をそろえるのに向いた構成です。タスクバーに固定して使うツールでは、どのボタンが自分のツールかをアイコンで見分けるため、アイコンがそろっているだけで迷いにくくなります。
+
+## 使う場面／使わない場面
+
+- **使う場面**：tkinterの画面を持つツールを、EXEにして人に配るとき。ウィンドウが複数あるときほど、共通の関数にしておく効果があります
+- **使わない場面**：画面を持たないコマンドラインのツール。EXEの `icon` 指定だけで足り、`datas` での同梱やウィンドウ側の処理は要りません
+- **ほかの方法**：Windows以外でも動かしたい場合は、ICOの代わりにPNGを `iconphoto` で設定する方法が向きます。`root.iconbitmap(default=icon_path)` と書くと、そのあと作るウィンドウにも同じアイコンが使われるので、ウィンドウごとに呼ぶ手間を減らせます
 
 ## まとめ
 

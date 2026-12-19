@@ -5,7 +5,7 @@ slug: "wait-by-doevents"
 tags: ["Excel VBA", "汎用プロシージャ", "DoEvents", "待機処理", "UI"]
 description: "TimerとDoEventsを使い、指定ミリ秒だけExcelの応答を残しながら待機するExcel VBA汎用プロシージャを解説します。"
 date: "2026-05-27"
-updated: "2026-12-03"
+updated: "2026-12-19"
 ---
 
 ## 概要
@@ -13,6 +13,13 @@ updated: "2026-12-03"
 `WaitByDoEvents`は、`Timer`と`DoEvents`を使って、指定したミリ秒だけ待機する汎用プロシージャです。
 
 [ChangePushedButtonColor](/articles/vba/change-pushed-button-color)では、図形ボタンの色を一瞬だけ変えてから元に戻すための短時間待機に使っています。
+
+**この記事の前提**
+
+- 対象：マクロの途中で0.1秒ほど待ち、その間に画面の変化（色の切り替えなど）を見せたい人
+- 必要なもの：Windows版のExcel（マクロ有効ブック .xlsm）
+- 動かす場所：実装コードと使用例は、VBE（Alt+F11）で「挿入 → 標準モジュール」を選んで作ったモジュールに貼ります
+- 確認した時期：2026年12月。Windows版Excelで動かして確かめました。待ち時間の誤差はパソコンによって変わります
 
 ## 使う場面
 
@@ -31,6 +38,30 @@ Call WaitByDoEvents(100)
 ActiveSheet.Shapes("Button1").Fill.ForeColor.RGB = rgbLightGray
 ```
 
+そのまま試せる形にしたのが次のコードです。図形を1つ作って赤と灰色に3回点滅させ、1回の待ちに実際どれだけかかったかをイミディエイトウィンドウ（VBEで Ctrl+G）に出します。実装コードと同じ標準モジュールに貼り、シートが見える状態で `WaitByDoEvents_Test` を実行します（VBEでSubの中にカーソルを置いてF5）。
+
+```vba
+Sub WaitByDoEvents_Test()
+    Dim shp As Shape
+    Set shp = ActiveSheet.Shapes.AddShape(msoShapeRoundedRectangle, 20, 20, 120, 40)
+    shp.TextFrame2.TextRange.Text = "点滅テスト"
+
+    Dim I As Long
+    Dim StartTime As Double
+    For I = 1 To 3
+        shp.Fill.ForeColor.RGB = rgbRed
+        StartTime = Timer
+        Call WaitByDoEvents(200)
+        Debug.Print "待った時間：" & Format(Timer - StartTime, "0.000") & " 秒"
+
+        shp.Fill.ForeColor.RGB = rgbLightGray
+        Call WaitByDoEvents(200)
+    Next
+End Sub
+```
+
+図形が赤と灰色に3回切り替わり、イミディエイトウィンドウに「待った時間：0.2xx 秒」が3行出れば成功です。指定した時間を「超えたら」抜ける作りなので、少しだけ長めになります。試したあとの図形は手で削除してください。
+
 ## コピー可能な実装コード
 
 <CopyCode language="vba" filename="WaitByDoEvents.bas" src="/articles/vba/wait-by-doevents.bas" />
@@ -42,6 +73,8 @@ ActiveSheet.Shapes("Button1").Fill.ForeColor.RGB = rgbLightGray
 `MillSecond / 1000`でミリ秒を秒に変換し、指定時間を超えたら`Exit Do`でループを抜けます。
 
 ループ内で`DoEvents`を呼ぶことで、Excelが完全に固まったように見えにくくなります。
+
+`Timer`の値は少しずつ刻んで増えるため、待ち時間はぴったりにはなりません。この環境では`Timer`の刻みが約4ミリ秒（1/256秒）で、100ミリ秒を指定すると約0.102秒、10ミリ秒を指定すると約0.012秒でした。数ミリ秒単位の正確さが必要な用途には向きません。
 
 ## DoEventsとは
 
@@ -68,7 +101,22 @@ VBAで処理が終わるまで待つ方法は、主に3つあります。
 
 - 長時間待機には向きません。
 - `DoEvents`中に別のイベントが動く可能性があるため、重要な排他制御には使いません。
-- 日付をまたぐほど長く待つ用途では、`Timer`の扱いに注意が必要です。
+- `Timer`は午前0時に0へ戻ります。0時の直前に呼ぶと、`Timer - StartTime`がマイナスになって条件を満たさず、ループから抜けなくなります（次の日の同じ時刻まで回り続けます）。深夜にも動くマクロで使う場合は、ループの中の判定を次のように変えておきます。
+
+```vba
+        '待ち時間を超えたら抜ける（0時をまたいだときは1日分の秒数を足す）
+        Dim Elapsed As Double: Elapsed = Timer - StartTime
+        If Elapsed < 0 Then Elapsed = Elapsed + 86400
+        If Elapsed > MillSecond / 1000 Then
+            Exit Do
+        End If
+```
+
+## 向かない場面
+
+- 1秒以上待つとき：待っている間ずっとCPUを使うので、`Application.Wait`の方が向きます
+- 待っている間に、ユーザーにシートを触られたくないとき：`DoEvents`がクリックやキー入力も通すため、途中でセルを書き換えられることがあります
+- 「処理が終わるまで待つ」ような用途：時間で待つのではなく、終わったかどうかを確かめる作りにします
 
 ## 軽いまとめ
 

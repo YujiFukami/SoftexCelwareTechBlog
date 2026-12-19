@@ -5,7 +5,7 @@ slug: "get-shape-by-name"
 tags: ["Excel VBA", "汎用プロシージャ", "Shape", "図形", "エラー回避"]
 description: "指定したワークシート上から名前一致のShapeを取得し、見つからない場合はNothingを返すExcel VBA汎用関数を解説します。"
 date: "2026-05-27"
-updated: "2026-12-03"
+updated: "2026-12-19"
 ---
 
 ## 概要
@@ -13,6 +13,13 @@ updated: "2026-12-03"
 `GetShapeByName`は、指定したワークシートから、指定名の<Term>Shape</Term>を取得する汎用関数です。図形が見つからない場合はエラーで止めず、`Nothing`を返します。
 
 [選択セルに追従する増減ボタン](/articles/vba/event-show-move-spin-button)では、「減少ボタン」「増加ボタン」が既に存在するかを確認するために使っています。
+
+**この記事の前提**
+
+- 対象：シート上の図形（四角形やボタン代わりの図形）を、名前で探して操作するマクロを書く人
+- 必要なもの：Windows版のExcel（マクロ有効ブック .xlsm）
+- 動かす場所：実装コードと使用例は、VBE（Alt+F11）で「挿入 → 標準モジュール」を選んで作ったモジュールに貼ります
+- 確認した時期：2026年12月。Windows版Excelで動かして確かめました
 
 ## 使う場面
 
@@ -23,16 +30,27 @@ updated: "2026-12-03"
 
 ## 使用例
 
-```vba
-Dim shp As Shape
-Set shp = GetShapeByName(ActiveSheet, "増加ボタン")
+「増加ボタン」という名前の図形を探し、無ければ作る例です。実装コードと同じ標準モジュールに貼り、シートを開いた状態で `GetShapeByName_Test` を実行します（VBEでSubの中にカーソルを置いてF5）。
 
-If shp Is Nothing Then
-    MsgBox "対象の図形が見つかりません"
-Else
-    shp.Visible = msoTrue
-End If
+```vba
+Sub GetShapeByName_Test()
+    Dim shp As Shape
+    Set shp = GetShapeByName(ActiveSheet, "増加ボタン")
+
+    If shp Is Nothing Then
+        '無ければ作って名前を付ける
+        Set shp = ActiveSheet.Shapes.AddShape(msoShapeRoundedRectangle, 20, 20, 80, 30)
+        shp.Name = "増加ボタン"
+        shp.TextFrame2.TextRange.Text = "＋"
+        Debug.Print "作成しました"
+    Else
+        shp.Visible = msoTrue
+        Debug.Print "既にあります：" & shp.Name
+    End If
+End Sub
 ```
+
+1回目はシートの左上に「＋」の図形ができ、イミディエイトウィンドウ（VBEで Ctrl+G）に「作成しました」と出ます。2回目からは図形が増えず、「既にあります：増加ボタン」と出れば成功です。
 
 ## コピー可能な実装コード
 
@@ -40,7 +58,7 @@ End If
 
 ## 初心者向けコード解説
 
-`Sheet.Shapes(ShapeName)`は、指定名の図形が存在しない場合にエラーになります。そこで`On Error Resume Next`で一時的にエラーを無視し、取得できなければ`Output`は`Nothing`のままにしています。
+`Sheet.Shapes(ShapeName)`は、指定名の図形が存在しない場合に実行時エラー（「指定した名前のアイテムが見つかりませんでした」など）になります。そこで`On Error Resume Next`で一時的にエラーを無視し、取得できなければ`Output`は`Nothing`のままにしています。
 
 取得後は`On Error GoTo 0`で通常のエラー処理に戻します。この戻し忘れをすると、後続処理のエラーまで無視してしまうため注意が必要です。
 
@@ -65,9 +83,16 @@ End If
 ## 注意点
 
 - `Sheet`には、対象図形が存在するワークシートを渡します。
-- 図形名が重複しない前提で使います。
+- 図形名が重複しない前提で使います。Excelでは同じ名前の図形を2つ作れてしまい、その場合はどちらか1つしか取れません（この環境では先に作った方が返りました）。
+- 名前の大文字・小文字は区別されません。この環境では `"button1"` で `Button1` が取れました。
+- 引数 `ShapeName` は `ByRef ... As String` です。`Variant` 型の変数をそのまま渡すと「ByRef 引数の型が一致しません」というコンパイルエラーになるので、`String` 型の変数に入れてから渡します。文字列を直接書く（`"増加ボタン"`）場合は問題ありません。
 - 見つからない場合は`Nothing`が返るため、呼び出し側で必ず確認します。
 - `On Error Resume Next`は関数内ですぐ解除し、後続処理のエラーを隠さないようにします。
+
+## 向かない場面
+
+- 図形が必ずある前提の処理（無ければ設定ミスとして止めたい処理）では、この関数を使わず `Shapes("名前")` でエラーにした方が、間違いに早く気づけます
+- 名前が分からない図形（クリックされた図形など）を取りたいときは、[GetShapePushed](/articles/vba/get-shape-pushed)のように `Application.Caller` から取る方法を使います
 
 ## 軽いまとめ
 
