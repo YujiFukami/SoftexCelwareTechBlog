@@ -5,21 +5,44 @@ slug: "playwright-electron-run-as-node"
 tags: ["Electron", "Playwright", "VS Code", "環境変数", "テスト"]
 description: "VS Codeの拡張機能として動くAIエージェントなどから、PlaywrightでElectronアプリを起動すると「Process failed to launch!」になる原因と対処です。原因は引き継がれた環境変数ELECTRON_RUN_AS_NODEでした。"
 date: "2026-11-25"
-updated: "2026-12-08"
+updated: "2026-12-19"
 ---
 
-VS Codeの拡張機能として動くAIエージェント（Claude Codeなど）から、<Term>Playwright</Term>の`_electron.launch()`を実行すると、`Error: Process failed to launch!`となり、<Term>Electron</Term>アプリを起動できないことがありました。
+VS Codeの拡張機能として動くAIエージェント（Claude Codeなど）から、<Term>Playwright</Term>の`_electron.launch()`を実行すると、`Error: Process failed to launch!`となり、<Term>Electron</Term>アプリを起動できないことがあります。この記事では、その原因になる環境変数と、起動のときだけ取り除く書き方、あわせて保存・開くの画面をテストのときだけ差し替える方法を説明します。
+
+**この記事の前提**
+
+- 対象：VS Codeの中のAIエージェントやターミナルから、PlaywrightでElectronアプリを動かして確かめたい人
+- 必要なもの：Node.js、Electronアプリのプロジェクト（`npm install`済み）、`playwright-core`
+- 動かす場所：Windowsのパソコンで、Node.jsのスクリプト（`.mjs`）として実行します
+- 確認した時期：2026年11〜12月（Windows 11）
 
 ## 原因
 
-VS Codeの拡張機能のプロセスには、環境変数`ELECTRON_RUN_AS_NODE=1`が設定されていて、子プロセスにも引き継がれます。この変数があると、Electronはただの<Term>Node.js</Term>として動くので、ウィンドウが開きません。
+VS Codeの拡張機能のプロセスには、環境変数`ELECTRON_RUN_AS_NODE=1`が設定されていて、そこから起動したプログラム（子プロセス）にも引き継がれます。VS Code自体がElectronで作られていて、拡張機能などを「ただのNode.js」として動かす仕組みの中で、この変数が設定されると見られます。
 
-利用者のPCでも、同じ原因で「白い画面が一瞬出て閉じる」ことがあります。配布物の起動用`.bat`で、この変数を消してから起動する対策を入れています。
+この変数があると、Electronはただの<Term>Node.js</Term>として動くので、ウィンドウが開きません。つまり、VS Code → 拡張機能 → AIエージェント → Playwright → 自分のElectronアプリ、と順に引き継がれた変数が、最後のアプリの起動を邪魔しています。
+
+いまの環境に設定されているかは、PowerShellで次のように確かめられます。`1`と出れば設定されています。
+
+~~~powershell
+$env:ELECTRON_RUN_AS_NODE
+~~~
+
+利用者のPCでも、同じ原因で「白い画面が一瞬出て閉じる」ことがあります（何かのアプリがこの変数を設定したままにしている場合など）。配布物を`.bat`から起動する場合は、`set ELECTRON_RUN_AS_NODE=`の行でこの変数を消してから起動すると防げます。
 
 ## 対処：起動時の環境変数から取り除く
 
+`electron.launch()`の`env`に、今の環境変数からこの変数だけを除いたものを渡します。
+
+作業用のフォルダ（例：`C:\work\e2e`）で`npm install playwright-core`を実行し、次のファイルを`check.mjs`として保存します。パスとセレクタ（`#some-ready-element`）は、自分のアプリに合わせて書き換えます。
+
 ~~~js
+// check.mjs
 import { _electron as electron } from "playwright-core";
+import { mkdirSync } from "node:fs";
+
+mkdirSync("shots", { recursive: true });
 
 const app = await electron.launch({
   executablePath: "C:\\dev\\my-app\\node_modules\\electron\\dist\\electron.exe",
@@ -34,21 +57,26 @@ const page = await app.firstWindow();
 page.on("pageerror", (e) => console.log("pageerror", e.message));
 await page.waitForSelector("#some-ready-element");
 await page.screenshot({ path: "shots/01.png" });
+console.log("起動できました");
 await app.close();
 ~~~
 
-`electron-builder`や、アプリを起動するnpmスクリプトを実行するときも、先にPowerShellで`Remove-Item Env:ELECTRON_RUN_AS_NODE`を実行しておきます。
+`node check.mjs`で実行します。アプリのウィンドウが開いて閉じ、`起動できました`と表示され、`shots/01.png`に画面が保存されれば成功です。
+
+`electron-builder`や、アプリを起動するnpmスクリプトを実行するときも、先にPowerShellで`Remove-Item Env:ELECTRON_RUN_AS_NODE`を実行しておきます（そのPowerShellの中だけで消え、ほかには影響しません）。
 
 ## 運用のポイント
 
-- `playwright-core`はプロジェクトに入れず、作業用の一時フォルダにインストールして使うと、納品物を汚さない
+- `playwright-core`はアプリのプロジェクトに入れず、上のような作業用のフォルダにインストールして使うと、アプリの`package.json`や配布物を変えずに済む
 - Windowsでは実際にウィンドウが表示されるので、仮想ディスプレイなどは不要
-- 開発版（`electron.exe`とプロジェクトフォルダ）と、ビルド済みのEXEの両方で、同じスクリプトを使い回せる。環境変数で切り替える
+- 開発版（`electron.exe`とプロジェクトフォルダ）と、ビルド済みのEXEの両方で、同じスクリプトを使い回せる。`executablePath`と`args`を環境変数から読むようにしておくと、実行時に切り替えられる
 - データを変える操作をするので、テスト用のデータベースで行い、終わったら元に戻す
 
 ## 保存・開くの画面を、確かめのときだけ差し替える
 
-`dialog.showSaveDialog`や`dialog.showOpenDialog`はOSの画面なので、Playwrightでは押せません。`app.evaluate`でメインプロセスの`dialog`を差し替えると、アプリのコードを1行も変えずに、本当の保存の流れを通して確かめられます。
+`dialog.showSaveDialog`や`dialog.showOpenDialog`はOSの画面なので、Playwrightでは押せません。`app.evaluate`でメインプロセス（Electronでウィンドウや保存の画面を管理する側）の`dialog`を差し替えると、アプリのコードを1行も変えずに、本当の保存の流れを通して確かめられます。
+
+次のコードは、上の`check.mjs`の`firstWindow()`のあとに足す抜粋です。保存ボタンを押す操作は、アプリに合わせて書きます。
 
 ~~~js
 await app.evaluate(({ dialog }, savePath) => {
@@ -60,23 +88,36 @@ await app.evaluate(({ dialog }, savePath) => {
   dialog.showOpenDialog = async () => ({ canceled: false, filePaths: [savePath] });
 }, "C:/work/test/本棚A.json");
 
-// …保存のボタンを押す…
+// 保存のボタンを押す（例）
+await page.click("#save-button");
 
 // 保存の画面に出した名前を確かめる
 const asked = await app.evaluate(() => globalThis.__asked);
+console.log(asked);
 ~~~
 
 `app.evaluate`の第1引数には、メインプロセスで`require("electron")`した結果が渡されるので、`dialog`をそのまま書き換えられます。
 
-「利用者が保存の画面で別の名前を付けた」場合に、付けた名前が画面や出力に反映されるかは、この差し替えでしか確かめられません。環境変数で保存先を固定するやり方では、名前を付ける場合を通らないためです。
+この差し替えは、アプリが`dialog.showSaveDialog(win, options)`のようにウィンドウを渡して呼んでいる場合の形です。ウィンドウを渡さずに`dialog.showSaveDialog(options)`と呼んでいる場合は、1つ目の引数が`options`になるので、`o`の取り出し方を合わせます。
+
+「利用者が保存の画面で別の名前を付けた」場合に、付けた名前が画面や出力に反映されるかは、この差し替えで確かめるのが手軽です。環境変数で保存先を固定するやり方では、名前を付ける場合を通らないためです。
 
 ## `Process failed to launch!`が環境変数のせいではないとき
 
-`ELECTRON_RUN_AS_NODE`を消しても同じエラーになる場合は、Electron本体が入っていない可能性があります。`npm install`のあとの処理が走らず、`node_modules/electron/dist`が空のことがありました。次のコマンドで本体を取得し、`node_modules/electron/path.txt`ができれば直っています。
+`ELECTRON_RUN_AS_NODE`を消しても同じエラーになる場合は、Electron本体が入っていない可能性があります。`npm install`のあとの処理（Electron本体のダウンロード）が走らず、`node_modules/electron/dist`が空のことがあります。アプリのプロジェクトフォルダで次のコマンドを実行して本体を取得し、`node_modules/electron/path.txt`ができれば直っています。
 
 ~~~bash
 node node_modules/electron/install.js
 ~~~
+
+## 使う場面・使わない場面
+
+- **使う場面**：VS Codeの中のAIエージェントやターミナルから、Electronアプリを自動で起動して画面を確かめたいとき。保存・開くの流れまで含めて確かめたいとき
+- **使わない場面**：普通のPowerShellやコマンドプロンプト（VS Codeの外）から実行していて、`$env:ELECTRON_RUN_AS_NODE`が空なら、この対処は要りません。エラーが続くときは、最後の節のElectron本体の有無を先に確かめます
+
+## まとめ
+
+VS Codeの拡張機能から起動したプロセスには`ELECTRON_RUN_AS_NODE=1`が引き継がれ、Electronアプリがウィンドウを開けなくなります。Playwrightでは`env`からこの変数を除いて起動し、手で実行するときは`Remove-Item Env:ELECTRON_RUN_AS_NODE`で消してから起動します。
 
 ## 関連記事
 

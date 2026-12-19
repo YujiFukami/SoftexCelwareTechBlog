@@ -5,12 +5,20 @@ slug: "booking-app-line-notification-idea"
 tags: ["アイデア", "予約システム", "LINE通知", "Google Apps Script", "業務改善"]
 description: "予約管理アプリのメール通知を残しながら、希望者へ予約確定・変更・キャンセル・前日リマインドをLINEでも届ける連携構成を整理します。"
 date: "2026-06-11"
+updated: "2026-12-19"
 image: "/articles/design-philosophy/booking-app-line-notification-idea/cover.png"
 ---
 
 予約管理アプリでは、予約完了メールを送っていても、利用者がメールを見落とすことがあります。そこで考えられるのが、メール通知を残しながら、希望者にはLINEでも予約情報を届ける仕組みです。
 
 この記事は、[今治Excel教室 予約管理アプリ](/tools/imabari-excel-booking)へLINE通知を追加する場合の、**まだ実装前の構想・アイデア整理**です。現在のアプリにLINE通知機能が実装済みという意味ではありません。
+
+**この記事の前提**
+
+- 対象：小規模な予約アプリ（教室・個人サービスなど）に、LINEでの通知を足したいと考えている人
+- 使う仕組み：LINE公式アカウントと<Term>LINE Messaging API</Term>（プログラムからLINEのメッセージを送ったり、届いたメッセージを受け取ったりする公式の仕組み）。予約アプリ本体は Next.js と Google Apps Script（GAS）で作られている想定です
+- 記事の状態：構想です。コードは考え方を示すスケッチで、本番で動かしたものではありません
+- 確認した時期：2026年12月。料金や送信できる通数はLINE側で変わることがあるので、作る前に公式の情報を確かめてください
 
 <figure>
   <a href="/articles/design-philosophy/booking-app-line-notification-idea/cover.png" target="_blank" rel="noreferrer">
@@ -35,11 +43,13 @@ image: "/articles/design-philosophy/booking-app-line-notification-idea/cover.png
 
 LINEは便利ですが、ブロックや連携失敗で届かない可能性があります。予約控えとして残しやすいメールを基本通知にし、LINEを見落とし防止の補助通知として扱う方が、運用上のトラブルを抑えやすくなります。
 
+なお、以前よく使われていた「LINE Notify」は2025年3月末で終了しています。これから作る場合は、LINE公式アカウントと Messaging API を使います。
+
 ## 想定する全体構成
 
 既存の予約アプリでは、<Term>Next.js</Term>の画面から予約内容を送り、<Term>Google Apps Script</Term>のWeb APIを経由して<Term>Googleスプレッドシート</Term>へ保存する構成を採用しています。
 
-LINE連携を追加する場合も、予約画面はNext.js、予約保存と通知処理はGASという役割分担を維持すると整理しやすくなります。
+LINE連携を追加する場合も、予約画面はNext.js、予約保存と通知処理はGASという役割分担を維持すると整理しやすくなります。ただし、LINEからの<Term>Webhook</Term>（LINEで友だち追加やメッセージがあったときに、LINE側からこちらのURLへ送られてくる知らせ）は、Next.jsのサーバーで受けます。理由は後の「Webhookの受け口はNext.jsに置く」で説明します。
 
 ```text
 予約者
@@ -52,61 +62,126 @@ GAS Web API
   └─ LINE Messaging APIで通知
 
 LINE公式アカウント
-  ↓ Webhook
-GAS Webアプリ
+  ↓ Webhook（署名付き）
+Next.js サーバー（署名を確かめる）
+  ↓ サーバー専用トークンを付けて中継
+GAS Web API
   ↓
-予約番号・メールアドレス・LINE userIdを紐づけて保存
+連携コードとLINE userIdを予約に紐づけて保存
 ```
 
-この分担では、<Term>Webアプリ</Term>側は予約日時の選択やLINE連携ボタンの表示に集中できます。GAS側には、予約保存、メール送信、Webhook受信、LINE通知、定期リマインドといった自動処理を集約できます。
+この分担では、<Term>Webアプリ</Term>側は予約日時の選択やLINE連携ボタンの表示に集中できます。GAS側には、予約保存、メール送信、LINE通知、定期リマインドといった自動処理を集約できます。
 
 予約アプリ本体の構成は、[Next.jsとGASスプレッドシートDBで予約アプリを作る構成](/articles/nextjs/nextjs-gas-spreadsheet-booking-app)で詳しく整理しています。
 
 ## LINE通知で難しいのは顧客との紐づけ
 
-メールは予約フォームへ入力されたメールアドレスに送れます。一方、LINEで予約者本人へ通知するには、その人のLINE userIdが必要です。
+メールは予約フォームへ入力されたメールアドレスに送れます。一方、LINEで予約者本人へ通知するには、その人のLINE userId（LINE公式アカウントから見た、利用者ごとのID。電話番号やLINE IDとは別のもの）が必要です。
 
 LINE公式アカウントを友だち追加してもらうだけでは、予約表のどの顧客と結びつくのか判断できません。そのため、予約情報とLINE userIdを安全に紐づける手順が必要です。
 
-### 初期案: 予約番号をLINEで送ってもらう
+### 初期案: 連携コードをLINEで送ってもらう
 
-初期実装では、予約完了画面で予約番号を案内し、友だち追加後にその番号をLINEへ送ってもらう方法が考えられます。
+初期実装では、予約完了画面で連携用のコードを案内し、友だち追加後にそのコードをLINEへ送ってもらう方法が考えられます。
 
 ```text
 予約完了
   ↓
-予約番号「R-20260611-001」を表示
+連携コード「K7Q2-M9XD」を表示（予約ごとに作る、推測しにくい使い捨ての文字列）
   ↓
 予約者がLINE公式アカウントを友だち追加
   ↓
-予約番号をLINEで送信
+連携コードをLINEで送信
   ↓
-Webhookで予約番号とLINE userIdを受信
+WebhookでコードとLINE userIdを受信
   ↓
-予約データと紐づける
+予約データと紐づけ、コードを使用済みにする
 ```
 
-この方法は、利用者に予約番号を送ってもらう手間がある一方、仕組みを小さく始めやすい点が利点です。まずは連携の利用率や問い合わせ内容を確認し、その後に操作を減らす判断ができます。
+ここで送ってもらうのは、`R-20260611-001`のような予約番号ではなく、別に作った連携コードにします。予約番号は日付と連番なので推測でき、他人の予約番号を送ると、その人の予約の通知を受け取れてしまうためです。連携コードは1回使ったら無効にし、有効期限（たとえば24時間）も付けます。考え方は[GAS Webアプリで本人限定表示をトークンURLで実現する](/articles/gas/gas-webapp-private-token-url)のトークンと同じです。
+
+この方法は、利用者にコードを送ってもらう手間がある一方、仕組みを小さく始めやすい点が利点です。まずは連携の利用率や問い合わせ内容を確認し、その後に操作を減らす判断ができます。
 
 ### 発展案: LIFFやLINEログインで自動連携する
 
-より滑らかな操作にする場合は、予約完了画面のボタンからLIFFやLINEログインを使う連携ページを開き、予約情報とLINE userIdを自動で紐づける方法があります。
+より滑らかな操作にする場合は、予約完了画面のボタンからLIFF（LINEアプリの中で開くWebページの仕組み）やLINEログインを使う連携ページを開き、予約情報とLINE userIdを自動で紐づける方法があります。
 
-ただし、この方法では認証処理、状態管理、連携失敗時の復旧など、設計する範囲が広がります。最初から作り込まず、手動の予約番号連携で運用を確かめてから検討する方が現実的です。
+ただし、この方法では認証処理、状態管理、連携失敗時の復旧など、設計する範囲が広がります。最初から作り込まず、手動の連携コードで運用を確かめてから検討する方が現実的です。
 
 ## GASへ通知処理を集約する理由
 
 今回のような小規模予約アプリでは、GASを通知処理の中継役として使うと、既存構成を活かせます。
 
 - 予約データを保存しているスプレッドシートを直接読み書きできる
-- Webアプリとして公開し、LINEのWebhook受信先にできる
 - <Term>UrlFetchApp</Term>からLINE Messaging APIを呼び出せる
-- 時間主導型トリガーで前日リマインドを実行できる
+- 時間主導型トリガー（決まった時刻に関数を動かす設定）で前日リマインドを実行できる
 - 予約保存、メール送信、LINE通知のログをまとめやすい
 
-一方で、LINEのチャネルアクセストークンやチャネルシークレットは、ブラウザへ公開してはいけません。GASのスクリプトプロパティなど、外部から見えない場所で管理する必要があります。
+GASからLINEへ送る部分は、たとえば次の形になります（構想段階のスケッチです）。
 
-また、Webhookを受け取る場合は、受信した内容をそのまま信用せず、署名検証、入力値検証、重複イベントへの対処、実行ログの保存を含めて設計します。
+```javascript
+// LINEの1人へテキストを送る。チャネルアクセストークンはスクリプトプロパティに置く
+function pushLineMessage_(userId, text) {
+  const token = PropertiesService.getScriptProperties().getProperty("LINE_CHANNEL_ACCESS_TOKEN")
+  const res = UrlFetchApp.fetch("https://api.line.me/v2/bot/message/push", {
+    method: "post",
+    contentType: "application/json",
+    headers: { Authorization: "Bearer " + token },
+    payload: JSON.stringify({ to: userId, messages: [{ type: "text", text: text }] }),
+    muteHttpExceptions: true,
+  })
+  if (res.getResponseCode() !== 200) {
+    // 失敗を記録し、メールで届いているかを運営者が確かめられるようにする
+    throw new Error("LINE送信に失敗しました: HTTP " + res.getResponseCode() + " " + res.getContentText())
+  }
+}
+
+// 使い方の例: pushLineMessage_("U1234...（架空のuserId）", "【予約確定】12/24(木) 10:30〜 のご予約を承りました。")
+```
+
+LINEのチャネルアクセストークンやチャネルシークレット（LINE公式アカウントをプログラムから操作するための秘密の値）は、ブラウザへ公開してはいけません。GASのスクリプトプロパティや Next.js の環境変数など、外部から見えない場所で管理します。
+
+### Webhookの受け口はNext.jsに置く
+
+LINEはWebhookを送るとき、本文から作った署名を`x-line-signature`というヘッダーに付けます。受け取る側は、チャネルシークレットで同じ計算をして一致を確かめ、LINEから来た本物の知らせかどうかを判断します。
+
+ところが、GASの`doPost(e)`の`e`には、リクエストのヘッダーが含まれません。そのため、GASだけでは署名を確かめられません。そこで、署名の確認はNext.jsのRoute Handler（サーバー側でリクエストを受ける関数）で行い、確かめたあとでGASへ中継する分担にします。
+
+```typescript
+// app/api/line-webhook/route.ts（構想段階のスケッチ）
+import crypto from "node:crypto"
+
+export async function POST(request: Request) {
+  // 署名は「受け取ったままの本文」で計算するので、JSONとして読む前に文字列で受け取る
+  const body = await request.text()
+  const signature = request.headers.get("x-line-signature") ?? ""
+  const expected = crypto
+    .createHmac("sha256", process.env.LINE_CHANNEL_SECRET ?? "")
+    .update(body)
+    .digest("base64")
+
+  const a = Buffer.from(signature)
+  const b = Buffer.from(expected)
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+    return new Response("invalid signature", { status: 401 })
+  }
+
+  // 確かめた中身だけを、サーバー専用トークンを付けてGASへ渡す
+  await fetch(process.env.GAS_API_URL ?? "", {
+    method: "POST",
+    headers: { "Content-Type": "text/plain;charset=utf-8" },
+    body: JSON.stringify({
+      token: process.env.GAS_API_TOKEN,
+      action: "lineWebhook",
+      events: JSON.parse(body).events,
+    }),
+  })
+
+  return new Response("OK")
+}
+```
+
+署名の確認のほかにも、受信した内容をそのまま信用せず、入力値の検証、同じイベントが2回届いたときの対処（イベントごとのIDで処理済みかを確かめる）、実行ログの保存を含めて設計します。
 
 ## 段階的に追加する
 
@@ -116,7 +191,7 @@ Webhookで予約番号とLINE userIdを受信
 | --- | --- | --- |
 | 1 | 予約完了メールの安定化 | 予約受付・変更・キャンセル時に正しい内容が届くか |
 | 2 | 講師側へのLINE通知 | 新規予約を固定の通知先へ確実に届けられるか |
-| 3 | 希望する予約者へのLINE通知 | 予約番号とLINE userIdを正しく紐づけられるか |
+| 3 | 希望する予約者へのLINE通知 | 連携コードとLINE userIdを正しく紐づけられるか |
 | 4 | 前日リマインド | 二重送信や送信漏れを防げるか |
 | 5 | LIFF・LINEログイン連携 | 操作を減らしても安全に本人を識別できるか |
 
@@ -149,13 +224,20 @@ LINEへ送る候補は、利用者が次の行動を判断するために必要�
 - 個人情報の保存範囲と利用案内
 - LINE公式アカウント側の利用料金・送信上限・最新仕様
 
+料金については、2026年12月時点の公式の料金ページでは、無料の「コミュニケーションプラン」で送れるメッセージは月200通まで（追加購入はできない）とされています。プログラムから送るメッセージもこの通数に数えられます。予約1件につき確定とリマインドで2通送るなら、月100件の予約で上限に達する計算なので、予約数に合わせて有料プランも検討します。
+
 予約枠そのものには同時予約対策も必要です。スプレッドシートを予約データの保存先にする際の注意点は、[GASでGoogleスプレッドシートを簡易DB化し外部WebアプリからCRUDする構成](/articles/gas/spreadsheet-db-api-external-webapp)も参考になります。
+
+## 使う場面／使わない場面
+
+- **使う場面**：予約者の多くが普段LINEを使っていて、メールの見落としによる無断キャンセルや問い合わせを減らしたいとき。予約が月に数十件程度で、まずは無料の範囲で試したいとき
+- **使わない場面**：予約者の多くがLINEを使わない場合や、通知の内容に機微な個人情報を含めざるを得ない場合。また、連携の仕組みを保守できる人がいないなら、まずはメールの件名や送信タイミングを見直し、前日のリマインドメールを足す方が手軽です
 
 ## まとめ
 
 予約管理アプリへLINE通知を追加する場合は、メールを置き換えるのではなく、**希望者向けの補助通知として併用する構成**が現実的です。
 
-要点は、予約者とLINE userIdを正しく紐づけること、秘密情報を外部へ出さないこと、送信失敗時にも予約内容を確認できることです。最初は講師側通知や予約番号による連携から小さく試し、利用状況を見ながら前日リマインドや自動連携へ広げます。
+要点は、予約者とLINE userIdを推測できない連携コードで正しく紐づけること、Webhookの署名を確かめられる場所で受けること、秘密情報を外部へ出さないこと、送信失敗時にも予約内容を確認できることです。最初は講師側通知や連携コードによる連携から小さく試し、利用状況を見ながら前日リマインドや自動連携へ広げます。
 
 この仕組みは、現時点では今治Excel教室 予約管理アプリに対する構想・アイデア段階です。実装時には、LINE Developersの最新仕様、利用条件、送信上限を確認したうえで設計します。
 
@@ -166,3 +248,6 @@ LINEへ送る候補は、利用者が次の行動を判断するために必要�
 - [30分コマの週グリッド予約UIをNext.jsで実装する](/articles/nextjs/weekly-booking-grid-30-minute-slots)
 - [GASでGoogleスプレッドシートを簡易DB化し外部WebアプリからCRUDする構成](/articles/gas/spreadsheet-db-api-external-webapp)
 - [Googleスプレッドシートを簡易DBとして使うMVP構成のアイデア](/articles/design-philosophy/google-sheets-simple-db-mvp)
+- [GAS Webアプリで本人限定表示をトークンURLで実現する](/articles/gas/gas-webapp-private-token-url)
+- [LINE Developers: Webhookの署名を検証する](https://developers.line.biz/ja/docs/messaging-api/verify-webhook-signature/)
+- [LINE公式アカウント 料金プラン](https://www.lycbiz.com/jp/service/line-official-account/plan/)

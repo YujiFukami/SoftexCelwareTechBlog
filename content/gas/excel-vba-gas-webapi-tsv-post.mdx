@@ -5,6 +5,7 @@ slug: "excel-vba-gas-webapi-tsv-post"
 tags: ["GAS", "Excel VBA", "Web API", "TSV", "UTF-8", "業務アプリ連携"]
 description: "Excel VBAからGAS WebアプリへTSVを直接POSTするときの認証、302リダイレクト、UTF-8、全行検証、LockServiceの定石をまとめます。"
 date: "2026-07-09"
+updated: "2026-12-19"
 ---
 
 ## はじめに
@@ -12,18 +13,38 @@ date: "2026-07-09"
 <Term>Excel VBA</Term>で作った入力ブックから、<Term>Google Apps Script</Term>の<Term>Web API</Term>へデータを直接渡したい場面があります。
 CSVを一度書き出してGoogle Driveへ置く方法でも動きますが、アップロード忘れ、置き場所ミス、読込タイミングのズレが起きやすくなります。
 
-この記事では、Excel VBAからGAS Webアプリへ<Term>TSV</Term>を直接POSTする実務向けの構成を整理します。
+この記事では、Excel VBAからGAS Webアプリへ<Term>TSV</Term>（タブ区切りのテキスト）を直接POSTする実務向けの構成を整理します。ボタン1つで、シートの表がそのままスプレッドシートへ取り込まれる形を目指します。
+
+**この記事の前提**
+
+- 対象：Excelで入力した表を、手作業のアップロードなしでGoogleスプレッドシートへ送りたい人
+- 必要なもの：Windows版のExcel（`MSXML2.ServerXMLHTTP`と`ADODB.Stream`を使うため、Mac版では動きません）、取込先のGoogleスプレッドシートと、そのスプレッドシートに付いた Apps Script
+- 動かす場所：GAS側のコードは、スプレッドシートの「拡張機能 → Apps Script」に貼り、ウェブアプリとしてデプロイします。VBA側は、VBE（Alt+F11）で標準モジュールを追加して貼ります
+- 確認した時期：2026年12月。VBA側の送信と文字コードは、この環境のExcel（Microsoft 365）でテスト用の受け口に送って確かめています
 
 ## 先に押さえる定石
 
 | 論点 | 定石 | 理由 |
 |---|---|---|
-| 認証 | トークンを本文に入れる | GASの`doPost`では任意ヘッダーを前提にしにくいため |
-| HTTPクライアント | `MSXML2.ServerXMLHTTP.6.0` | GASの`/exec`で302リダイレクトが絡むため |
+| 認証 | トークンを本文に入れる | GASの`doPost(e)`の`e`からは、リクエストヘッダーを読めないため |
+| HTTPクライアント | `MSXML2.ServerXMLHTTP.6.0` | IEのキャッシュや設定の影響を受けにくく、待ち時間も`setTimeouts`で決められる |
 | Content-Type | `text/plain;charset=utf-8` | 生文字列を`e.postData.contents`で受けやすい |
 | データ形式 | TSV | VBA側でJSONライブラリを増やさずに済む |
 | 応答 | `OK\t件数\t年月` のようなプレーンテキスト | VBA側のパースが簡単 |
 | 文字コード | UTF-8バイト配列 | 日本語をそのまま`send`すると文字化けしやすい |
+
+トークンは、GASの<Term>スクリプトプロパティ</Term>とVBA側の両方に持たせる合言葉です。一致しない送信は受け付けません。
+
+## 送ってから返事が来るまで
+
+GASのWebアプリ（`/exec`）にPOSTすると、GASは`doPost`を実行したあと、すぐに結果を返さず、302（「結果はこちら」という転送の合図）で別のURLを返します。
+
+<figure>
+  <img src="/articles/gas/excel-vba-gas-webapi-tsv-post/post-redirect-flow.png" alt="Excel VBAがGASの/execへPOSTし、doPostが動いてシートに書いたあと302で転送先が返り、ServerXMLHTTPが転送先をGETで開いて、doPostの返した本文を200で受け取るまでの流れの図" />
+  <figcaption>VBAから見えるのは最後の応答（200と本文）だけです。転送先を開くのはGETになりますが、書き込みは最初のPOSTの時点で終わっています。</figcaption>
+</figure>
+
+この環境（2026年12月）でテスト用の受け口に302付きのPOSTを送って確かめたところ、`MSXML2.ServerXMLHTTP.6.0`も`MSXML2.XMLHTTP.6.0`も、転送先をGETで自動的に開きました。転送そのものはどちらでもたどれます。それでも`ServerXMLHTTP`を選ぶのは、`XMLHTTP`がInternet Explorer（WinINet）のキャッシュやセキュリティ設定の上で動くためです。PCごとの設定で動きが変わる心配が少ないほうを使います。
 
 ## リクエスト形式
 
@@ -38,13 +59,15 @@ action: importRows
 2026/02/01	サンプル担当者B	13:00	18:00	通常
 ```
 
+この例のように、行の終わりの空欄（区分2）が送られてこない行もあります。後で出てくるGAS側の`importRows_`では、見出しの列数まで空欄で埋めてからシートに書きます。
+
 日付は`2026/02/01`のようなスラッシュ形式にしておくと、JavaScript側でローカル日付として扱いやすくなります。
-`2026-02-01`はUTC解釈で日付がずれることがあるため、業務日付では注意が必要です。
+`2026-02-01`の形は、`new Date("2026-02-01")`がUTC（世界標準時）の0時として読むため、日本時間では同じ日の9時になります。0時と比べる処理や、時差がマイナスの地域では日付が前日にずれるので、業務日付では注意が必要です。
 
 ## GAS側の受け口
 
 GAS側では、本文を正規化してヘッダー部分とTSV部分へ分けます。
-UTF-8 BOMが残ると先頭キーが`token`ではなくなり認証に失敗するため、先頭BOMも除去します。
+UTF-8 BOM（ファイルの先頭に付く、目に見えない3バイトの印）が残ると先頭キーが`token`ではなくなり認証に失敗するため、先頭BOMも除去します。
 
 ```js
 function doPost(e) {
@@ -88,7 +111,20 @@ function parseRequest_(e) {
   if (rows.length < 2) throw new Error("データ行がありません");
   return { headers, headerRow: rows[0], dataRows: rows.slice(1) };
 }
+
+function checkApiToken_(token) {
+  const expected = PropertiesService.getScriptProperties().getProperty("API_TOKEN");
+  if (!expected || token !== expected) throw new Error("認証に失敗しました");
+}
+
+function textOut_(text) {
+  return ContentService.createTextOutput(text).setMimeType(ContentService.MimeType.TEXT);
+}
 ```
+
+`API_TOKEN`は、Apps Script エディタの「プロジェクトの設定 → スクリプト プロパティ」に保存します。
+
+エラーも`NG\t理由`の形で返しているのは、例外をそのまま外へ出すと、GASがエラー画面のHTMLを返し、VBA側で理由が読めなくなるためです。
 
 ## 書き込みは全行検証のあと
 
@@ -97,24 +133,50 @@ function parseRequest_(e) {
 
 ```js
 function importRows_(headerRow, dataRows) {
+  const width = headerRow.length;
+  let month = "";
+
   const rows = dataRows.map((row, index) => {
-    if (!row[0]) throw new Error(index + 2 + "行目: 日付が空です");
-    return row;
+    const lineNo = index + 2; // TSVの見出しを1行目として数える
+    if (row.length > width) {
+      throw new Error(lineNo + "行目: 列が見出しより多くなっています");
+    }
+    // 末尾の空欄が送られてこない行もあるので、見出しの列数まで空欄で埋める
+    const filled = row.concat(Array(width - row.length).fill(""));
+    if (!/^\d{4}\/\d{2}\/\d{2}$/.test(filled[0])) {
+      throw new Error(lineNo + "行目: 日付の形が違います（例: 2026/02/01）");
+    }
+    const rowMonth = filled[0].slice(0, 7).replace("/", "-");
+    if (month && rowMonth !== month) {
+      throw new Error(lineNo + "行目: 違う月の行が混ざっています");
+    }
+    month = rowMonth;
+    return filled;
   });
 
   const lock = LockService.getScriptLock();
-  if (!lock.tryLock(30000)) throw new Error("処理中です");
+  if (!lock.tryLock(30000)) throw new Error("ほかの取込が処理中です。少し待ってから送り直してください");
 
   try {
     const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName("取込");
-    sheet.getRange(2, 1, rows.length, rows[0].length).setValues(rows);
+    // 前回の取込を消してから、今回の行をまとめて書く
+    if (sheet.getLastRow() > 1) {
+      sheet.getRange(2, 1, sheet.getLastRow() - 1, sheet.getLastColumn()).clearContent();
+    }
+    sheet.getRange(2, 1, rows.length, width).setValues(rows);
     SpreadsheetApp.flush();
-    return { imported: rows.length, month: "2026-02" };
+    return { imported: rows.length, month: month };
   } finally {
     lock.releaseLock();
   }
 }
 ```
+
+`setValues`は、渡す2次元配列のどの行も同じ列数でないとエラーになります。上の例の「区分2」のように末尾の空欄が欠けた行がそのまま混ざると、書き込みの段階で失敗するので、先に列数をそろえています。
+
+<Term>LockService</Term>は、同じ時間に2人が送ったときに、片方の書き込みが終わるまでもう片方を待たせる仕組みです。30秒待っても順番が来なければ、`NG`を返して送り直してもらいます。
+
+取込先の「取込」シートには、1行目に`日付`・`担当者`・`開始`・`終了`・`区分1`・`区分2`の見出しを入れておきます。
 
 ## VBA側はServerXMLHTTPとUTF-8変換を使う
 
@@ -159,6 +221,103 @@ End Function
 
 `payload`は`Byte()`ではなく`Variant`で受けます。この理由は、[VBAでCOMに配列を渡すときはVariantで受ける](/articles/vba/vba-com-array-variant-boundary)で整理しています。
 
+`Utf8Bytes`と`Utf8Decode`は、[VBAのUTF-8エンコード・デコードをADODB.Streamで行う](/articles/vba/utf8bytes-utf8decode)の実装コードを同じブックの標準モジュールに貼って使います。
+
+`stage`は、どの段階で失敗したかをエラーメッセージに付けるための変数です。たとえば`[UTF-8変換] ...`なら送る前、`[send] HTTP 404`なら届いたものの宛先が違う、というように、どこで止まったのかが分かります。
+
+この関数は待ち時間を指定していないので、`ServerXMLHTTP`の既定の待ち時間（受信は30秒）で打ち切られます。行数が多く、GAS側の処理が長くなる場合は、`http.Open`の前に`http.setTimeouts 5000, 5000, 10000, 120000`のように受信の待ち時間を延ばします。
+
+### シートの表を送る使用例
+
+次のコードは、作業中のブックの「送信」シートにある表（A1から続く範囲）をTSVにして送り、結果をメッセージで表示します。上の`PostToGas`と同じ標準モジュールに貼り、`GAS_URL`と`API_TOKEN`を自分のものに書き換えて、`SendSheetToGas`を実行します。
+
+```vb
+Public Sub SendSheetToGas()
+    ' 自分のWebアプリのURLとトークンに書き換える（下は架空の例）
+    Const GAS_URL As String = "https://script.google.com/macros/s/（デプロイID）/exec"
+    Const API_TOKEN As String = "sample-token-1234"
+
+    Dim body As String
+    Dim result As String
+    Dim parts() As String
+
+    body = "token: " & API_TOKEN & vbLf & _
+           "action: importRows" & vbLf & _
+           "---" & vbLf & _
+           RangeToTsv(ThisWorkbook.Worksheets("送信").Range("A1").CurrentRegion)
+
+    result = PostToGas(GAS_URL, body)
+    parts = Split(result, vbTab)
+
+    If parts(0) = "OK" Then
+        MsgBox parts(1) & "件を送りました（" & parts(2) & "）", vbInformation
+    Else
+        MsgBox "取り込めませんでした: " & result, vbExclamation
+    End If
+End Sub
+
+' 範囲を、1行1レコードのTSV文字列にする
+Private Function RangeToTsv(ByVal rng As Range) As String
+    Dim lines() As String
+    Dim fields() As String
+    Dim r As Long
+    Dim c As Long
+
+    ReDim lines(1 To rng.Rows.Count)
+    ReDim fields(1 To rng.Columns.Count)
+
+    For r = 1 To rng.Rows.Count
+        For c = 1 To rng.Columns.Count
+            fields(c) = CellToText(rng.Cells(r, c))
+        Next c
+        lines(r) = Join(fields, vbTab)
+    Next r
+
+    RangeToTsv = Join(lines, vbLf)
+End Function
+
+' セル1つを送る文字にする（日付は yyyy/mm/dd、時刻は h:mm）
+Private Function CellToText(ByVal cell As Range) As String
+    Dim v As Variant
+    Dim fmt As String
+    Dim minutes As Long
+    Dim s As String
+
+    v = cell.Value
+    fmt = LCase$(cell.NumberFormat)
+
+    If IsError(v) Then
+        Err.Raise vbObjectError + 514, "CellToText", cell.Address(False, False) & " がエラー値です"
+    ElseIf IsEmpty(v) Then
+        s = ""
+    ElseIf VarType(v) <> vbString And InStr(fmt, "h") > 0 And InStr(fmt, "y") = 0 And InStr(fmt, "d") = 0 Then
+        ' 時刻だけのセル。.Value は小数で返るので、分に直して組み立てる（24:00 も 24:00 のまま）
+        minutes = CLng(Round(CDbl(cell.Value2) * 1440))
+        s = (minutes \ 60) & ":" & Format$(minutes Mod 60, "00")
+    ElseIf VarType(v) = vbDate Then
+        s = Format$(v, "yyyy/mm/dd")
+    Else
+        s = CStr(v)
+    End If
+
+    ' タブや改行が入っていると、TSVの列や行がずれるので空白にする
+    s = Replace(s, vbTab, " ")
+    s = Replace(s, vbCr, " ")
+    CellToText = Replace(s, vbLf, " ")
+End Function
+```
+
+「送信」シートに次のような表を作って実行し、「2件を送りました（2026-02）」と出て、スプレッドシートの「取込」シートに2行が入れば成功です。
+
+| 日付 | 担当者 | 開始 | 終了 | 区分1 | 区分2 |
+|---|---|---|---|---|---|
+| 2026/02/01 | サンプル担当者A | 9:00 | 12:30 | 通常 | |
+| 2026/02/01 | サンプル担当者B | 13:00 | 18:00 | 通常 | |
+
+この環境（Microsoft 365、2026年12月）でこの表をテスト用の受け口へ送ったところ、本文は`2026/02/01⇥サンプル担当者A⇥9:00⇥12:30⇥通常⇥`（⇥はタブ）の形で、日本語も化けずに届きました。
+
+時刻のセルを特別に扱っているのは、時刻だけの書式のセルでは`.Value`が日付型ではなく小数（9:00なら0.375）で返り、そのまま送ると`0.375`になってしまうためです。`24:00`の扱いは[Excelの時刻セルはDate型として扱い24:00を壊さず送る](/articles/vba/excel-time-cell-date-24hour)も参考にしてください。
+
 ## 注意点
 
 - APIトークンは利用者向けURLのトークンと分ける
@@ -166,6 +325,11 @@ End Function
 - 日付と時刻は送信前後で形式を固定する
 - GAS側で行数上限、年月混在、必須列を検証する
 - Excel側、通信側、GAS側の単体テストを分けておく
+
+## 使う場面／使わない場面
+
+- **使う場面**：Excelで作った月ごとの表や日報を、決まった人がボタン1つでスプレッドシートへ送りたいとき。送る行が数百行程度までで、送る人が少ないとき
+- **使わない場面**：数万行を一度に送る場合（GASの1回の実行時間に上限があるため、分けて送るか別の取込方法にします）や、Mac版Excelから送りたい場合。また、Googleスプレッドシートを使う人が直接入力できるなら、Excelを経由しない方が手順は少なくなります
 
 ## 関連記事
 

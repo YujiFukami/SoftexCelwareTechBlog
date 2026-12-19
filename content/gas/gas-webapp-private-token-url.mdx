@@ -5,14 +5,22 @@ slug: "gas-webapp-private-token-url"
 tags: ["GAS", "Webアプリ", "トークン", "アクセス制御", "Googleスプレッドシート"]
 description: "GAS Webアプリでログインなしに本人用画面を見せるとき、氏名などの推測可能なURLではなく1人1トークンで表示対象を絞る考え方をまとめます。"
 date: "2026-07-09"
+updated: "2026-12-19"
 ---
 
 ## はじめに
 
-<Term>Google Apps Script</Term>のWebアプリを使うと、メールでURLを送って個別の画面を見てもらう仕組みを作れます。
+<Term>Google Apps Script</Term>のWebアプリを使うと、メールでURLを送って個別の画面を見てもらう仕組みを作れます。たとえば、スタッフ一人ひとりに「自分のシフト表」や「自分の提出状況」をログインなしで見てもらう、といった使い方です。
 ただし、`?name=sample`のように推測できる値で表示対象を切り替えると、URLを書き換えるだけで他人の情報が見えてしまいます。
 
-この記事では、ログイン不要のGAS Webアプリで「本人向け表示」を実現するための、トークンURL方式を整理します。
+この記事では、ログイン不要のGAS Webアプリで「本人向け表示」を実現するための、トークンURL方式を整理します。ここでいうトークンは、1人ずつに配る、推測しにくいランダムな文字列のことです。
+
+**この記事の前提**
+
+- 対象：GASのWebアプリで、相手ごとに違う内容をログインなしで見せたい人
+- 必要なもの：Googleアカウントと、対応表を置くGoogleスプレッドシート
+- 動かす場所：コードはスプレッドシートの「拡張機能 → Apps Script」に貼ります。Webアプリは「実行ユーザー：自分」「アクセスできるユーザー：全員」でデプロイする想定です
+- 確認した時期：2026年12月
 
 ## 推測可能な識別子をURLへ置かない
 
@@ -33,7 +41,7 @@ https://script.google.com/macros/s/.../exec?name=sample-user
 https://script.google.com/macros/s/.../exec?t=<利用者ごとのトークン>
 ```
 
-<Term>Googleスプレッドシート</Term>側に、表示対象とトークンの対応表を持ちます。
+<Term>Googleスプレッドシート</Term>側に、表示対象とトークンの対応表を持ちます。次のコードでは「設定」シートの1行目を見出しにし、A列に表示対象、B列にメール、C列にトークンを置きます。
 
 | 表示対象 | メール | トークン |
 |---|---|---|
@@ -41,7 +49,7 @@ https://script.google.com/macros/s/.../exec?t=<利用者ごとのトークン>
 | サンプルB | sample-b.example.invalid | `t_a91c3f2b8d40` |
 
 トークンは、既存分を再生成しないことが重要です。
-一度メールで配ったURLが、勝手に無効化されてしまうためです。
+一度メールで配ったURLが、勝手に無効化されてしまうためです。次の`ensureTokens`は、C列が空の行にだけトークンを作ります。新しい人を表に足したあとに、エディタから実行します。
 
 ```js
 function newToken_() {
@@ -64,6 +72,8 @@ function ensureTokens() {
   }
 }
 ```
+
+`Utilities.getUuid()`はランダムなID（UUID）を作る関数です。その先頭12文字（16進数）を使うと、組み合わせは約280兆通りになり、URLを順番に試して当てるのは現実的ではありません。より長くしたい場合は`slice`の数を増やします。
 
 `setNumberFormat("@")`を先に入れる理由は、[GASでシートに書くトークンは書式なしテキストに固定する](/articles/gas/gas-sheet-token-plain-text)で詳しく整理しています。
 
@@ -89,7 +99,47 @@ function doGet(e) {
     .setTitle("個別表示")
     .addMetaTag("viewport", "width=device-width, initial-scale=1");
 }
+
+// トークンが一致する行を探す。見つからなければ null
+function findTargetByToken_(token) {
+  if (!token) return null; // 空のトークンを、トークン未発行の行と一致させない
+
+  const sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName("設定");
+  const values = sheet.getDataRange().getValues();
+
+  for (let row = 1; row < values.length; row++) {
+    if (String(values[row][2]).trim() === token) {
+      return { name: String(values[row][0]) };
+    }
+  }
+  return null;
+}
+
+// 本人に見せる内容を作る（ここでは名前だけ。実際は本人の行だけを集めて渡す）
+function buildPrivateView_(target) {
+  return { found: true, name: target.name };
+}
 ```
+
+`findTargetByToken_`の最初の`if (!token) return null;`は省かないでください。`?t=`を付けずに開かれたとき、空の文字列が「まだトークンを作っていない行」の空欄と一致して、その人の画面が出てしまうことがあるためです。
+
+画面のHTMLは、Apps Script エディタの「ファイルを追加 → HTML」で`Index`という名前で作ります。
+
+```html
+<!DOCTYPE html>
+<html>
+  <head><base target="_top"></head>
+  <body>
+    <? if (data.found) { ?>
+      <h1><?= data.name ?> さんの画面</h1>
+    <? } else { ?>
+      <p><?= data.message ?></p>
+    <? } ?>
+  </body>
+</html>
+```
+
+`<?= ?>`は、値をHTMLとして安全な形に変えてから埋め込む書き方です。デプロイした`/exec`のURLに`?t=t_7e00b2b1fd1a`を付けて開き、「サンプルA さんの画面」と出れば成功です。`?t=`を付けずに開くと「URLが正しくありません。」と出ます。
 
 旧方式の`?name=`を互換のために残すと、そこが抜け穴になります。
 トークン方式へ移行する場合は、旧パラメータ経路を削除します。
@@ -97,7 +147,7 @@ function doGet(e) {
 ## `/dev`ではなく`/exec`をメールへ載せる
 
 `ScriptApp.getService().getUrl()`は、実行場所によって`/dev`を返すことがあります。
-`/dev`は編集権限者向けのURLなので、利用者へ送るメールには向きません。
+`/dev`は、保存した最新のコードをすぐ試すためのテスト用URLで、スクリプトの編集権限を持つ人しか開けません。利用者へ送るメールには向きません。
 
 実務では、デプロイ済みの`/exec` URLを設定シートへ保存し、それを正としてメール本文を作る方が安全です。
 
@@ -106,7 +156,12 @@ function doGet(e) {
 この方式は、強いログイン認証ではありません。
 URLが転送されたり、ブラウザ履歴から見られたりすれば、トークンを持つ人として閲覧できます。
 
-機微度が高い情報では、Googleログイン必須の構成や、別の認証方式を検討します。
+漏れたと分かったときは、その人のC列を空にして`ensureTokens`を実行し、新しいURLを送り直します。古いトークンはその時点で使えなくなります。
+
+## 使う場面／使わない場面
+
+- **使う場面**：シフト表や提出状況のように、他人に見られても被害が小さく、ログインの手間をなくしたい情報を、決まった相手に見せるとき
+- **使わない場面**：給与、健康、成績など機微度が高い情報や、閲覧だけでなく書き換えもさせる画面。Googleアカウントでのログインを必須にする構成（Webアプリの「アクセスできるユーザー」を組織内に絞るなど）や、別の認証方式を検討します
 
 ## 関連記事
 

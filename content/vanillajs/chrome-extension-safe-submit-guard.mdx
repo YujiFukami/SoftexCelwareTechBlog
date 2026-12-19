@@ -5,29 +5,169 @@ slug: "chrome-extension-safe-submit-guard"
 tags: ["Chrome拡張機能", "送信確認", "イベント", "セキュリティ"]
 description: "ページの送信操作を調査し、捕捉フェーズで確認を挟み、ネイティブ確認ダイアログの結果を限定的に検出する構成と二重送信を避ける注意点を解説します。"
 date: "2026-09-25"
+updated: "2026-12-19"
 ---
 
-重要な送信操作を拡張機能から補助するとき、送信元の通信を理解せずクリックだけを自動化すると、意図しない登録や二重送信につながります。調査、確認、結果の記録を段階に分けます。
+業務で使うWebサービスの「登録」や「送信」のボタンは、押し間違えると取り消せないことがあります。そこで、Chrome拡張で押す前に確認を挟みたくなります。ただ、そのボタンが裏で何を送っているかを知らないまま、クリックを止めたり押し直したりすると、意図しない登録や二重送信につながります。
 
-## 最初に通信を送らず挙動を調べる
+この記事では、送信の仕組みを調べる、確認を挟む、結果を記録する、の3段階に分けて組む方法をまとめます。
 
-調査用コードでfetch、XHR、sendBeacon、WebSocket、フォーム送信などを観測し、操作順と送信内容の関係を整理します。外部へ送信しないことを確かめるには、DevToolsのOffline状態などを使い、隔離した検証環境で試します。リクエスト本文やCSRF値をログや共有資料へ出さないでください。ページの通信関数を差し替えると正常動作しなくなる場合があります。検証後はタブを閉じてから通常接続へ戻します。
+**この記事の前提**
+
+- 対象：自分や社内で使うWebサービスに、Chrome拡張（Manifest V3）で「送信前の確認」を足したい人
+- 必要な知識：DOM のイベント（クリックが要素から要素へ伝わる仕組み）と、content script（ページに差し込むスクリプト）
+- 動かす場所：確認を挟むコードは content script。調べる作業は Chrome の開発者ツール
+- 確認した時期：2026年12月（下のコードは、テスト用のページに読み込んでヘッドレスの Chrome で動きを確かめたもの）
+
+## 最初に、送信の仕組みを調べる
+
+確認を挟む前に、ボタンを押したときに何が起きるかを調べます。
+
+- 開発者ツールの「ネットワーク」タブを開き、「ログを保持」をオンにしてボタンを押すと、fetch や XHR（ページの裏で行われる通信）、フォームの送信、画面の移動が順番に記録されます
+- 本当に送られては困る場合は、同じタブの通信の設定を「オフライン」にしてから押します。テスト用の環境があれば、そちらで試します
+- ページの `fetch` などを書き換えて通信を見張る方法もありますが、ページの側（MAIN world）で動かす必要があり、ページが正常に動かなくなることがあります。まずは開発者ツールで足りるかを確かめます
+
+記録された中身（送った本文や、CSRF トークンと呼ばれる不正送信よけの値）は、ログや共有の資料に貼らないでください。調べ終わったら、そのタブを閉じてから通信の設定を元に戻します。開いたまま戻すと、止めていた送信が動き出すことがあるからです。
+
+ここで「ボタン1回の押下で何が送られるか」「確認のダイアログ（`window.confirm`）がページ側にもあるか」を押さえておくと、次の段階の作りを決められます。
 
 ## 捕捉フェーズで確認を挟む
 
-ページ読み込みの早い段階でcapture listenerを登録し、対象の送信クリックに対してpreventDefaultとstopImmediatePropagationを使い、元のハンドラーへ到達する前に確認画面を出します。Shadow DOMのパネルなど、ページUIと区別できる表示を用意します。
+クリックは、`window` → `document` → … → ボタン、と外側から内側へ伝わり（捕捉フェーズ）、その後で内側から外側へ戻ります（バブリングフェーズ）。ページのクリック処理の多くはボタンかその近くで動くので、`window` の捕捉フェーズで先に受け取れば、ページの処理より前に止められます。
 
-利用者が続行を選んだ場合だけ、一回限りの許可フラグを立て、元のボタンを再クリックします。再クリックを一度だけ通す仕組みにすると二重実行を管理しやすくなります。ページ遷移後の再注入では、古いリスナーが残らないよう登録済み状態を管理します。
+止めたら、ページとはっきり見分けられる確認パネルを出します。利用者が「続行」を選んだときだけ、1回限りの許可を立てて元のボタンを押し直します。
 
-## ネイティブconfirmは狭く扱う
+### 使用例
 
-同期的なwindow.confirmの結果を後から検出する方式では、ダイアログ表示中にイベントループが止まり、利用者がOKを押した後に予約済み処理が再開する挙動を利用できます。タイマー後にページがpagehideになったかなどを記録する方法は、特定の同期confirmと画面遷移に対する補助的な手掛かりです。非同期モーダルや独自確認UIには適用できません。
+manifest.json に content script として登録します（`matches` は対象のサイトに合わせます）。
 
-検出結果からさらに送信処理を自動実行せず、記録や状態表示に留めます。キャンセル、通信失敗、画面遷移の違いを実ブラウザーで確認します。
+```json
+{
+  "manifest_version": 3,
+  "name": "送信前の確認",
+  "version": "1.0.0",
+  "permissions": ["storage"],
+  "content_scripts": [{
+    "matches": ["https://app.example.com/*"],
+    "js": ["guard.js"],
+    "run_at": "document_start"
+  }]
+}
+```
+
+`guard.js` は次の通りです。`TARGET` を、確認を挟みたいボタンのセレクターに書き換えます。
+
+```js
+// guard.js（content script。manifest で run_at: "document_start" を指定）
+(() => {
+  if (window.__submitGuardInstalled) return; // 再注入されても二重に登録しない
+  window.__submitGuardInstalled = true;
+
+  const TARGET = 'button[data-action="register"]'; // 確認を挟みたいボタン（ページに合わせる）
+  let allowOnce = false; // 「続行」が押された直後の1回だけ true
+  let asking = false;    // 確認パネルを出している間は true
+
+  window.addEventListener('click', (event) => {
+    const button = event.target instanceof Element ? event.target.closest(TARGET) : null;
+    if (!button) return;
+    if (allowOnce) return; // 許可済みの1回はそのまま通す
+
+    event.preventDefault();           // フォーム送信などの既定の動きを止める
+    event.stopImmediatePropagation(); // ページ側のクリック処理へ届かせない
+    if (asking) return;               // 確認中の連打は無視
+    asking = true;
+
+    showConfirmPanel('この内容で登録します。よろしいですか？', (ok) => {
+      asking = false;
+      record(ok ? '続行' : '取り消し');
+      if (!ok) return;
+      allowOnce = true;
+      try {
+        button.click();     // 元のボタンをもう一度押す（ここで同期的にページの処理が動く）
+      } finally {
+        allowOnce = false;  // ボタンが無効で何も起きなくても、許可を残さない
+      }
+    });
+  }, true); // true = 捕捉フェーズ。ページの処理より先に受け取る
+
+  // ページの見た目と区別できる確認パネル（Shadow DOM でページの CSS から切り離す）
+  function showConfirmPanel(message, done) {
+    const host = document.createElement('div');
+    host.style.cssText = 'position:fixed;inset:0;z-index:2147483647;';
+    const shadow = host.attachShadow({ mode: 'closed' });
+    shadow.innerHTML = `
+      <style>
+        .back { position: fixed; inset: 0; background: rgba(0,0,0,.4);
+                display: flex; align-items: center; justify-content: center; }
+        .box  { background: #fff; padding: 16px 20px; border: 3px solid #d97706;
+                border-radius: 8px; font: 15px sans-serif; }
+        .tag  { color: #d97706; font-weight: bold; margin-bottom: 8px; }
+      </style>
+      <div class="back"><div class="box">
+        <div class="tag">拡張機能による確認</div>
+        <p class="msg"></p>
+        <button class="ok">続行</button> <button class="cancel">取り消し</button>
+      </div></div>`;
+    shadow.querySelector('.msg').textContent = message;
+    const finish = (ok) => { host.remove(); done(ok); };
+    shadow.querySelector('.ok').addEventListener('click', () => finish(true));
+    shadow.querySelector('.cancel').addEventListener('click', () => finish(false));
+    (document.body || document.documentElement).append(host);
+  }
+
+  // 結果の記録（送信内容は残さず、日時と選んだ結果だけ）
+  // 読み込みと書き込みが重ならないよう、1件ずつ順番に処理する
+  let saving = Promise.resolve();
+  function record(result) {
+    saving = saving.then(async () => {
+      const { submitLog } = await chrome.storage.local.get({ submitLog: [] });
+      submitLog.push({ at: new Date().toISOString(), result });
+      await chrome.storage.local.set({ submitLog: submitLog.slice(-100) });
+    }).catch(() => {});
+  }
+})();
+```
+
+対象のボタンを押すと、画面が暗くなり「拡張機能による確認」というパネルが出ます。「取り消し」ならページの処理は動かず、「続行」なら元のボタンが1回だけ押されたことになります。テスト用のページで確かめた結果は次の通りです。
+
+| 操作 | ページのクリック処理 | フォームの送信 |
+|---|---|---|
+| ボタンを押す（パネルが出る） | 動かない | されない |
+| パネルが出ている間にもう一度押す | 動かない（無視） | されない |
+| 「取り消し」 | 動かない | されない |
+| 「続行」 | 1回だけ動く | 1回だけ |
+| 続行の後にもう一度押す | 動かない（またパネルが出る） | されない |
+
+作るときの要点は次の通りです。
+
+- **許可は1回きりにして、すぐ消す**：`button.click()` はページの処理をその場で（同期的に）動かすので、呼び終わったらすぐ `allowOnce` を戻せます。`finally` で戻しておけば、ボタンが無効（`disabled`）で何も起きなかったときに、許可だけが残って次の本物のクリックが素通りする、という事故を防げます
+- **確認中の連打を無視する**：`asking` で、パネルが2枚出ないようにします
+- **再注入で二重に登録しない**：拡張を更新したときなどにスクリプトがもう一度差し込まれると、リスナーが2つになります。最初に印（`__submitGuardInstalled`）を確かめます
+- **記録の順番を守る**：`chrome.storage` の読み込みと書き込みは非同期なので、続けて記録すると後の書き込みが前の分を上書きすることがあります。上のコードでは Promise をつないで1件ずつ処理しています
+
+なお、`button.click()` で起きるクリックは、本物のクリックと違って `event.isTrusted` が `false` になります。これを見て拒むページでは、押し直しが効きません。その場合は、パネルを閉じた後に利用者自身にもう一度押してもらう形に切り替えます。
+
+## ページ側の window.confirm は手掛かりとして狭く使う
+
+ページ自身が `window.confirm`（ブラウザー標準の「OK／キャンセル」ダイアログ）を出す場合、利用者がどちらを押したかを、content script から直接知ることはできません。
+
+ただ、`window.confirm` はダイアログを閉じるまでページの JavaScript を止める、という性質があります。そのため、`button.click()` が戻ってきた時点で、利用者はもう OK かキャンセルを押し終えています。その少し後に画面の移動（`pagehide` イベント）が起きたかどうかを見れば、「OK を押して画面が移った」らしいことは推定できます。
+
+ただし、これは次の条件がそろったときだけの手掛かりです。
+
+- ページが同期の `window.confirm` を使っている（自前の確認画面や、非同期のダイアログには使えない）
+- OK のあとに画面の移動が起きる作りである（画面が移らずに通信だけするページでは分からない）
+
+この手掛かりから、さらに送信の処理を自動で動かすことはしません。記録や状態の表示にとどめ、キャンセル、通信の失敗、画面の移動のそれぞれで、実際のブラウザーでどう記録されるかを確かめます。
+
+## 使う場面／使わない場面
+
+- **使う場面**：押し間違えると困るボタンが決まっていて、自分たちの使い方に合わせて確認を足したいとき
+- **使わない場面**：サービスの側に確認や取り消しの機能を足せる場合は、そちらが確実です。拡張での確認は、ページの作りが変わると効かなくなることがあり、通信そのものを止める仕組みでもありません
 
 ## まとめ
 
-送信を安全に補助するには、まず通信を理解し、次に明示的な確認を挟み、結果検出は限定的な補助として使います。送信抑止と再クリックには二重実行防止と手動復旧手段を用意しましょう。
+送信を安全に補助するには、まず通信の仕組みを理解し、次に捕捉フェーズで明示的な確認を挟み、ページの `window.confirm` の結果は限られた条件の手掛かりとしてだけ使います。止めたクリックを押し直すときは、許可を1回きりにして二重送信を防ぎ、うまく動かないときに利用者が自分で押し直せる逃げ道も残しておきましょう。
 
 ## 関連記事
 

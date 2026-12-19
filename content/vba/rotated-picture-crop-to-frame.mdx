@@ -5,9 +5,22 @@ slug: "rotated-picture-crop-to-frame"
 tags: ["Excel VBA", "画像", "トリミング", "EXIF", "図形"]
 description: "スマホで縦に撮った写真をExcelに取り込むと、見た目は正しくてもRotationが90度になっています。回転したままPictureFormat.Cropを設定すると値が連動して合わないため、作業位置で回転を0に戻して計算し、回転前の向きに直して設定する方法を説明します。"
 date: "2026-11-16"
+updated: "2026-12-19"
 ---
 
-スマホで縦に撮った写真を`Shapes.AddPicture`で<Term>Excel</Term>に取り込み、セルの枠に合わせてトリミングしようとしたら、縦長の枠になったり、位置がずれたりしました。その原因と、<Term>VBA</Term>での対処方法です。
+スマホで縦に撮った写真を`Shapes.AddPicture`で<Term>Excel</Term>に取り込み、セルの枠に合わせてトリミングしようとすると、縦長の枠になったり、位置がずれたりすることがあります。この記事では、その原因と、<Term>VBA</Term>で回転した写真も枠に合わせてトリミングする方法を、そのまま使えるプロシージャで紹介します。
+
+**この記事の前提**
+
+- 対象：写真付きの報告書や台帳を Excel VBA で作っていて、スマホの写真をセルの枠に収めたい人
+- 必要なもの：Windows 版の Excel（Microsoft 365）
+- 動かす場所：VBE（Alt + F11）の標準モジュールに貼り、シート上の写真を選んで実行します
+- 確認した時期：2026年12月。この環境で、`Rotation`が 0・90・270 の写真を使い、下のコードを COM の自動操作で試しました
+
+<figure>
+  <img src="/articles/vba/rotated-picture-crop-to-frame/crop-before-after.png" alt="縦に撮った写真（Rotationが90）を、横長の赤い枠に合わせてトリミングする前と後を並べた画像。実行後は写真が枠にぴったり重なり、上下のはみ出しが切り取られている" />
+  <figcaption>左が取り込んだままの写真、右がこの記事のプロシージャで B2:E9 の枠に合わせた後です（架空の試験画像を使い、Excel の画面を書き出しました）。</figcaption>
+</figure>
 
 ## 原因：取り込んだ写真が回転している
 
@@ -17,12 +30,21 @@ date: "2026-11-16"
 
 ## 回転したままCropを設定すると合わない
 
-回転したままで`PictureFormat.Crop`の値を設定すると、Excel側の動きが不安定でした。
+`PictureFormat.Crop`は、トリミングを数値で指定するためのオブジェクトです。中身は「写真本体」と「表示枠（見えている四角）」の2つに分かれています。
+
+| プロパティ | 意味 |
+| --- | --- |
+| `PictureWidth`・`PictureHeight` | 写真本体の大きさ（トリミングで隠れた部分も含む） |
+| `ShapeWidth`・`ShapeHeight` | 表示枠の大きさ（シートで見えている部分） |
+| `ShapeLeft`・`ShapeTop` | 表示枠の位置 |
+| `PictureOffsetX`・`PictureOffsetY` | 表示枠の中心から見た、写真本体の中心のずれ |
+
+作者の環境では、回転したままでこれらの値を設定すると、Excel側の動きが不安定でした。
 
 - `ShapeWidth`を変えると、`ShapeTop`と`PictureOffsetX`まで変わる
 - `ShapeHeight`を大きくすると、`PictureHeight`が縮められる
 
-回転を考慮した計算をいくら正しくしても、結果が合いません。さらに、回転を0に戻したとき、回転前の枠がシートの上端や左端より外に出ると、大きさが制限されて写真が縮みます。
+回転を考慮した計算を正しくしても、結果が合いませんでした。さらに、回転を0に戻したとき、回転前の枠がシートの上端や左端より外に出ると、大きさが制限されて写真が縮みます。
 
 ## 対処の手順
 
@@ -38,48 +60,165 @@ date: "2026-11-16"
 - 回転前→見た目：`vx = ox × cos − oy × sin`、`vy = ox × sin + oy × cos`
 - 見た目→回転前：`ox = vx × cos + vy × sin`、`oy = −vx × sin + vy × cos`
 
-## コードの要点
+## コード全文
+
+標準モジュールに貼ります。下の方の`使用例_選択した写真を枠に合わせる`が呼び出し例です。
 
 ~~~vb
-Const 作業位置 As Double = 3000
+Option Explicit
 
-角度 = CLng(対象画像.Rotation) Mod 360
-CosR = Round(Cos(角度 * PI / 180), 0)
-SinR = Round(Sin(角度 * PI / 180), 0)
-横倒し = (角度 Mod 180 = 90)
+'図形（写真）を、セル範囲の枠にぴったり重ね、枠からはみ出す部分をトリミングする。
+'縦横比は保ったまま、枠を覆う大きさにする。今のトリミングの中心はできるだけ保つ。
+'スマホの縦の写真のように Rotation が 90・180・270 の図形にも対応する。
+Public Sub 写真を枠に合わせてトリミング(対象画像 As Shape, 枠 As Range)
+    Const 作業位置 As Double = 3000
+    Dim PI As Double
+    PI = 4 * Atn(1)
 
-縦横比固定 = 対象画像.LockAspectRatio
-対象画像.LockAspectRatio = msoFalse
-図形中心X = 対象画像.Left + 対象画像.Width / 2
-図形中心Y = 対象画像.Top + 対象画像.Height / 2
-対象画像.IncrementLeft 作業位置 - 図形中心X
-対象画像.IncrementTop 作業位置 - 図形中心Y
-If 角度 <> 0 Then 対象画像.Rotation = 0
+    '回転の角度（90度単位だけに対応）
+    Dim 角度 As Long, CosR As Double, SinR As Double, 横倒し As Boolean
+    角度 = CLng(対象画像.Rotation) Mod 360
+    If 角度 Mod 90 <> 0 Then
+        Err.Raise 5, , "90度単位で回転した図形だけに対応しています（Rotation = " & 対象画像.Rotation & "）"
+    End If
+    CosR = Round(Cos(角度 * PI / 180), 0)
+    SinR = Round(Sin(角度 * PI / 180), 0)
+    横倒し = (角度 Mod 180 = 90)
 
-With 対象画像.PictureFormat.Crop
-    '見た目の向きで倍率とずれを計算したうえで設定する
-    .PictureWidth = 写真幅: .PictureHeight = 写真高さ      '先に写真本体
-    .ShapeWidth = 図形幅: .ShapeHeight = 図形高さ          '横倒しなら幅と高さを入れ替えた値
-    .ShapeLeft = 作業位置 - 図形幅 / 2
-    .ShapeTop = 作業位置 - 図形高さ / 2
-    .PictureOffsetX = ずれX * CosR + ずれY * SinR
-    .PictureOffsetY = -ずれX * SinR + ずれY * CosR
-End With
+    '見た目の枠（シート上で見える大きさと中心）
+    Dim 枠幅 As Double, 枠高さ As Double, 枠中心X As Double, 枠中心Y As Double
+    枠幅 = 枠.Width
+    枠高さ = 枠.Height
+    枠中心X = 枠.Left + 枠幅 / 2
+    枠中心Y = 枠.Top + 枠高さ / 2
 
-If 角度 <> 0 Then 対象画像.Rotation = 角度
-対象画像.Left = 新Left
-対象画像.Top = 新Top
-'0で止まった分はIncrementで動かす（回転した図形はこれで置ける）
-If Abs(対象画像.Left - 新Left) > 0.1 Then 対象画像.IncrementLeft 新Left - 対象画像.Left
-If Abs(対象画像.Top - 新Top) > 0.1 Then 対象画像.IncrementTop 新Top - 対象画像.Top
-対象画像.LockAspectRatio = 縦横比固定
+    '回転前の向きでの図形の大きさ（横倒しなら幅と高さを入れ替える）
+    Dim 図形幅 As Double, 図形高さ As Double
+    If 横倒し Then
+        図形幅 = 枠高さ
+        図形高さ = 枠幅
+    Else
+        図形幅 = 枠幅
+        図形高さ = 枠高さ
+    End If
+
+    Dim 縦横比固定 As MsoTriState
+    縦横比固定 = 対象画像.LockAspectRatio
+    対象画像.LockAspectRatio = msoFalse
+
+    '1. 中心を作業位置へ動かしてから、回転を0にする
+    Dim 図形中心X As Double, 図形中心Y As Double
+    図形中心X = 対象画像.Left + 対象画像.Width / 2
+    図形中心Y = 対象画像.Top + 対象画像.Height / 2
+    対象画像.IncrementLeft 作業位置 - 図形中心X
+    対象画像.IncrementTop 作業位置 - 図形中心Y
+    If 角度 <> 0 Then 対象画像.Rotation = 0
+
+    With 対象画像.PictureFormat.Crop
+        '2. 回転0の状態で今の値を読み、見た目の向きに直す
+        Dim 写真幅 As Double, 写真高さ As Double, ずれX As Double, ずれY As Double
+        If 横倒し Then
+            写真幅 = .PictureHeight
+            写真高さ = .PictureWidth
+        Else
+            写真幅 = .PictureWidth
+            写真高さ = .PictureHeight
+        End If
+        ずれX = .PictureOffsetX * CosR - .PictureOffsetY * SinR
+        ずれY = .PictureOffsetX * SinR + .PictureOffsetY * CosR
+
+        '3. 見た目の向きで、枠を覆う倍率とずれを計算する
+        Dim 倍率 As Double, 余白X As Double, 余白Y As Double
+        倍率 = 枠幅 / 写真幅
+        If 写真高さ * 倍率 < 枠高さ Then 倍率 = 枠高さ / 写真高さ
+        写真幅 = 写真幅 * 倍率
+        写真高さ = 写真高さ * 倍率
+        ずれX = ずれX * 倍率
+        ずれY = ずれY * 倍率
+        '写真が枠の外へずれて、空きができないようにする
+        余白X = (写真幅 - 枠幅) / 2
+        余白Y = (写真高さ - 枠高さ) / 2
+        If ずれX > 余白X Then ずれX = 余白X
+        If ずれX < -余白X Then ずれX = -余白X
+        If ずれY > 余白Y Then ずれY = 余白Y
+        If ずれY < -余白Y Then ずれY = -余白Y
+
+        '4. 回転前の向きに直して設定する（写真本体→表示枠の大きさ→表示枠の位置→ずれ）
+        If 横倒し Then
+            .PictureWidth = 写真高さ
+            .PictureHeight = 写真幅
+        Else
+            .PictureWidth = 写真幅
+            .PictureHeight = 写真高さ
+        End If
+        .ShapeWidth = 図形幅
+        .ShapeHeight = 図形高さ
+        .ShapeLeft = 作業位置 - 図形幅 / 2
+        .ShapeTop = 作業位置 - 図形高さ / 2
+        .PictureOffsetX = ずれX * CosR + ずれY * SinR
+        .PictureOffsetY = -ずれX * SinR + ずれY * CosR
+    End With
+
+    '5. 回転を戻し、枠の位置へ動かす
+    If 角度 <> 0 Then 対象画像.Rotation = 角度
+    Dim 新Left As Double, 新Top As Double
+    新Left = 枠中心X - 図形幅 / 2
+    新Top = 枠中心Y - 図形高さ / 2
+    対象画像.Left = 新Left
+    対象画像.Top = 新Top
+    '0で止まった分はIncrementで動かす（回転した図形はこれで置ける）
+    If Abs(対象画像.Left - 新Left) > 0.1 Then 対象画像.IncrementLeft 新Left - 対象画像.Left
+    If Abs(対象画像.Top - 新Top) > 0.1 Then 対象画像.IncrementTop 新Top - 対象画像.Top
+    対象画像.LockAspectRatio = 縦横比固定
+End Sub
+
+'使用例：写真を選んで実行すると、B3:D12 の枠に合わせてトリミングする
+Sub 使用例_選択した写真を枠に合わせる()
+    If TypeName(Selection) <> "Picture" Then
+        MsgBox "写真を1枚選んでから実行してください。"
+        Exit Sub
+    End If
+    写真を枠に合わせてトリミング ActiveSheet.Shapes(Selection.Name), ActiveSheet.Range("B3:D12")
+End Sub
 ~~~
+
+`作業位置`の3000ptは、シートの端から十分に離れた場所という意味です。図形が一時的にそこへ動きますが、最後に枠の位置へ戻ります。
+
+90度単位でない回転（たとえば15度だけ傾けた写真）は、幅と高さの入れ替えでは表せないため、エラーにしています。
+
+## 使用例
+
+1. シートに写真を挿入します（「挿入 → 画像」、または`Shapes.AddPicture`）
+2. 写真をクリックして選びます
+3. Alt + F8 で`使用例_選択した写真を枠に合わせる`を実行します
+
+写真が B3:D12 の範囲にぴったり重なり、枠からはみ出す部分がトリミングされれば成功です。写真の縦横比は変わりません。スマホで縦に撮った写真（`Rotation = 90`）でも、向きは見た目のままです。同じ写真に2回続けて実行しても、結果は変わりません。
+
+ほかのマクロから使うときは、図形と範囲を渡します。
+
+~~~vb
+Sub 使用例_名前を指定して合わせる()
+    写真を枠に合わせてトリミング ActiveSheet.Shapes("写真1"), ActiveSheet.Range("F3:H10")
+End Sub
+~~~
+
+すでに手でトリミングの位置を動かしてある写真は、その位置（中心のずれ）をできるだけ保ったまま、枠を覆う大きさに直します。ずれが大きすぎて枠に空きができる場合は、空きが出ない所まで戻します。
 
 ## テストのポイント
 
 - EXIF付きの試験画像は、PowerShellの<Term>System.Drawing</Term>で作れます。画素を`Rotate270FlipNone`で回し、向きの情報（ID `0x0112`、型3、値6）を付けて保存すると、取り込んだときに`Rotation = 90`になります
 - 回転した図形の`Crop`の値は信用できないので、確認するときも「作業位置へ動かす→回転0で読む→戻す」の手順で、写真が枠を覆っているかを計算します
 - 枠がシートの上の方にある場合と、同じ写真を2回続けてトリミングする場合も試します。回転を戻すときに上端に当たる問題は、この条件で出ました
+- 回転が 90 と 270 の写真で、手でずらした位置が同じ向きに保たれるかも確かめます。回転行列の符号を間違えると、片方だけ逆にずれます
+
+## 使う場面／使わない場面
+
+- **使う場面**：スマホやデジカメの写真を、報告書や台帳のセル枠にそろえて並べるとき。写真の向き（`Rotation`）を気にせず、同じ処理で扱いたいとき
+- **使わない場面**：写真を斜めに傾けて配置したいとき（90度単位でない回転）。また、枚数が多く、元の画像ファイルを自分で用意できるなら、先に画像の向きを直して保存し（回転を画素に反映して、向きの情報を消す）、`Rotation = 0`の状態で取り込む方が単純です
+
+## まとめ
+
+スマホの縦の写真は、Excel に取り込むと見た目は縦でも`Rotation = 90`の図形になります。回転したまま`PictureFormat.Crop`を触ると値が連動して合わないため、シートの端から離れた作業位置で回転を0に戻し、見た目の向きで計算してから回転前の向きに直して設定し、最後に回転と位置を戻します。
 
 ## 関連記事
 

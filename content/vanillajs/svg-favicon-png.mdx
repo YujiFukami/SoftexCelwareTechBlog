@@ -5,13 +5,21 @@ slug: "svg-favicon-png"
 tags: ["バニラJS", "SVG", "PNG", "ファビコン", "Python"]
 description: "コードだけでファビコンを生成。SVG + Python(struct/zlib)でPillowなしにPNG生成するパターン。"
 date: "2026-04-17"
+updated: "2026-12-19"
 ---
 
 ## はじめに
 
-Webアプリにファビコンを追加するとき、Photoshopなどのデザインツールを立ち上げるのは正直面倒ですよね。しかもSVG/PNG/Apple Touch Iconの3形式を用意しないと、全ブラウザ・全デバイスに対応できません。
+Webアプリにファビコン（ブラウザのタブやブックマークに出る小さなアイコン）を追加するとき、Photoshopなどのデザインツールを立ち上げるのは正直面倒ですよね。しかも、SVGに対応していないブラウザ向けのPNGや、iPhoneのホーム画面に追加したときのアイコン（Apple Touch Icon）も用意しておかないと、環境によってはアイコンが出ません。
 
-実は、**コードだけでファビコンを全形式生成** できます。SVGはテキストエディタで編集、PNGはPython標準ライブラリ（`struct` + `zlib`）だけで生成可能です。Pillowのような追加パッケージも不要です。
+実は、**コードだけでファビコンを全形式生成** できます。SVGはテキストエディタで編集、PNGはPython標準ライブラリ（`struct` + `zlib`）だけで生成可能です。<Term>Pillow</Term>のような追加パッケージも不要です。
+
+**この記事の前提**
+
+- 対象：マス目や単色の図形など、単純な形のファビコンを自分で作りたい人
+- 必要なもの：Python 3（標準ライブラリだけで動きます）とテキストエディタ
+- 動かす場所：SVGとPythonのファイルは、サイトの公開フォルダ（`public` など）に置くか、作ったPNGをそこへコピーします。Pythonはコマンドラインで実行します
+- 確認した時期：2026年12月（Python 3.12、Windows版のChromeで表示を確認）
 
 ## こんな場面で使えます
 
@@ -22,20 +30,32 @@ Webアプリにファビコンを追加するとき、Photoshopなどのデザ�
 
 ## 実装コード
 
+ここでは、青地に白と黒のマスを3×3に並べたファビコンを例にします。
+
 ### 1. SVGファビコン（テキストベースで編集容易）
 
+`favicon.svg` という名前で保存します。32×32の座標の中に、四角（`rect`）を並べて描きます。
+
 ```xml
-<!-- favicon.svg -->
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">
   <rect width="32" height="32" rx="4" fill="#2563eb"/>
-  <!-- グリッドパターン等のデザイン要素 -->
-  <rect x="3" y="3" width="6" height="6" fill="#fff"/>
-  <rect x="10" y="3" width="6" height="6" fill="#1a1a1a"/>
-  <!-- ... -->
+  <rect x="3" y="3" width="8" height="8" fill="#fff"/>
+  <rect x="12" y="3" width="8" height="8" fill="#1a1a1a"/>
+  <rect x="21" y="3" width="8" height="8" fill="#fff"/>
+  <rect x="3" y="12" width="8" height="8" fill="#1a1a1a"/>
+  <rect x="12" y="12" width="8" height="8" fill="#fff"/>
+  <rect x="21" y="12" width="8" height="8" fill="#1a1a1a"/>
+  <rect x="3" y="21" width="8" height="8" fill="#fff"/>
+  <rect x="12" y="21" width="8" height="8" fill="#1a1a1a"/>
+  <rect x="21" y="21" width="8" height="8" fill="#fff"/>
 </svg>
 ```
 
+ブラウザでこのファイルを直接開くと、形を確かめられます。
+
 ### 2. PythonでPNG生成（外部ライブラリ不要）
+
+次のコードを `make_favicon.py` として保存し、`python make_favicon.py` で実行します。同じフォルダに `favicon-32.png`（32×32）と `apple-touch-icon.png`（180×180）ができれば成功です。
 
 ```python
 import struct, zlib
@@ -61,18 +81,45 @@ def create_png(width, height, pixels):
     return header + ihdr + idat + iend
 
 
-# 使用例: 32x32 のパターン生成
-pixels = []
-for y in range(32):
-    row = []
-    for x in range(32):
-        # アプリに合わせたデザインロジック
-        row.append((37, 99, 235))  # RGB
-    pixels.append(row)
+BLUE = (37, 99, 235)
+WHITE = (255, 255, 255)
+BLACK = (26, 26, 26)
 
+# 使用例: favicon.svg と同じ「青地に白と黒のマス」を32×32で描く
+# 左上(3,3)から9px間隔で、8px角のマスを3×3個並べる（白と黒を交互に）
+def make_pattern():
+    pixels = []
+    for y in range(32):
+        row = []
+        for x in range(32):
+            color = BLUE
+            cx, cy = (x - 3) // 9, (y - 3) // 9   # 何番目のマスか
+            in_cell = (x - 3) % 9 < 8 and (y - 3) % 9 < 8  # マスの中か、すき間か
+            if 0 <= cx < 3 and 0 <= cy < 3 and in_cell:
+                color = WHITE if (cx + cy) % 2 == 0 else BLACK
+            row.append(color)
+        pixels.append(row)
+    return pixels
+
+pixels = make_pattern()
 with open('favicon-32.png', 'wb') as f:
     f.write(create_png(32, 32, pixels))
+
+def resize_nearest(pixels, size):
+    """正方形のピクセル配列を size×size に拡大する（いちばん近い元のピクセルの色を使う）"""
+    src = len(pixels)
+    return [[pixels[y * src // size][x * src // size] for x in range(size)]
+            for y in range(size)]
+
+apple_pixels = resize_nearest(pixels, 180)
+with open('apple-touch-icon.png', 'wb') as f:
+    f.write(create_png(180, 180, apple_pixels))
+print('favicon-32.png と apple-touch-icon.png を作りました')
 ```
+
+`create_png` は、PNGの決まりどおりに「ファイルの印 → 画像の大きさ（IHDR）→ 画素のデータ（IDAT）→ 終わりの印（IEND）」の順にバイトを並べています。画素は `(R, G, B)` の組を、上の行から順に並べた2次元のリストで渡します。
+
+PNGでは角の丸み（SVGの `rx="4"`）を付けていません。丸めたい場合は、角の数ピクセルを背景色にするか、透明を扱える形式（カラータイプ6、RGBA）に書き換えます。
 
 ### 3. HTML側の宣言
 
@@ -82,49 +129,52 @@ with open('favicon-32.png', 'wb') as f:
 <link rel="apple-touch-icon" sizes="180x180" href="apple-touch-icon.png">
 ```
 
-モダンブラウザはSVGを優先、未対応ブラウザはPNGにフォールバックします。
+SVGに対応したブラウザはSVGを使い、対応していないブラウザはPNGを使えます。ただし、候補が複数あるときにどれを選ぶかはブラウザが決めます。SVGに対応したブラウザでも、PNGの方が選ばれることがあります。どちらが出ても同じ見た目になるよう、SVGとPNGは同じ絵にしておきます。
 
 ## 使い方・カスタマイズ
 
-### Apple Touch Icon（180×180）も同じ関数で生成
+### Apple Touch Icon（180×180）への拡大
 
-```python
-# 32×32 のパターンを単純にスケールアップ
-def scale_up(pixels, factor):
-    scaled = []
-    for row in pixels:
-        new_row = []
-        for pixel in row:
-            new_row.extend([pixel] * factor)
-        for _ in range(factor):
-            scaled.append(new_row[:])
-    return scaled
+上のコードでは、`resize_nearest` で32×32の絵を180×180に広げています。出力の各点が、元の絵のどの点にあたるかを `x * 32 // 180` で求め、その色をそのまま使います（最近傍法と呼ばれる、いちばん単純な拡大のしかたです）。
 
-apple_pixels = scale_up(pixels, 180 // 32 + 1)[:180]
-apple_pixels = [r[:180] for r in apple_pixels]
-with open('apple-touch-icon.png', 'wb') as f:
-    f.write(create_png(180, 180, apple_pixels))
-```
+180は32で割り切れないため、「6倍に広げてから180で切る」やり方だと、右と下がはみ出した分だけ切り落とされます。
+
+<figure>
+  <img src="/articles/vanillajs/svg-favicon-png/scale-before-after.png" alt="32×32のマス目のアイコンを180×180にしたときの比較。左の6倍に広げて切る方法では右と下の青い余白が細くなり、右の近い色を拾う方法では上下左右の余白がそろっている" />
+  <figcaption>左は192×192にしてから右と下の12pxを捨てた結果で、絵が左上に寄ります。右は180に合わせて元の色を拾った結果です。</figcaption>
+</figure>
+
+5.625倍と割り切れない拡大なので、マスやすき間の幅が場所によって1px違うことがあります。ホーム画面の大きさでは目立ちませんが、気になる場合は、180を割り切れる大きさ（たとえば36×36や45×45）で元の絵を描きます。
 
 ### パターンの切り替え
 
-- 単色背景 + テキスト
+`make_pattern` の中で、座標 `x`・`y` から色を決める部分を書き換えます。
+
+- 単色背景 + 図形（円なら、中心からの距離で色を決める）
 - グリッドパターン（アプリのモチーフに合わせて）
-- グラデーション（RGB値を座標で変化させる）
+- グラデーション（RGB値を座標で変化させる。例：`(37, 99, 235 - x * 3)`）
+
+文字を入れたい場合は、文字の形を点で描く必要があり手間が大きいので、文字はSVGだけに入れ、PNGは図形だけにする方が手軽です。
 
 ## 注意点・ハマりポイント
 
-- **SVGが最優先**: モダンブラウザはSVGをベクターで表示してくれるので、解像度によらず綺麗に見えます
-- **`viewBox` の余白**: SVGの `viewBox` が小さいと、テキストや要素が切れます。要素より少し大きめに設定しましょう
-- **CRC計算**: `zlib.crc32` は符号付きを返す場合があるので `& 0xffffffff` でマスク必須
-- **フィルタバイト**: 各行の先頭 `\x00` を忘れるとPNGとして認識されません
+- **SVGはどの大きさでもくっきり**：SVGは図形の式で描くので、解像度によらず綺麗に見えます。ただし対応はブラウザと版によって違い、Safariは長く非対応でした。PNGも必ず用意しておきます
+- **`viewBox` の余白**：SVGの `viewBox` が小さいと、テキストや要素が切れます。要素より少し大きめに設定しましょう
+- **CRC計算**：`zlib.crc32` は、Python 3では常に0以上の値を返します。Python 2では負の値になることがあったため、`& 0xffffffff` で符号なしの32ビットにそろえる書き方が残っています。付けておいても害はありません
+- **フィルタバイト**：PNGの画素データは、各行の先頭に「この行の圧縮の前処理」を示す1バイトを置く決まりです。`\x00`（前処理なし）を忘れると、データが1バイトずつずれて、画像として正しく読めません
 
 ## 実際の活用事例
 
 このテクニックは、「[イラストロジック自動解答Web版](https://nonogram-solver-creator.vercel.app/)」（[GitHub](https://github.com/YujiFukami/nonogram-solver-creator)）のファビコンで実際に使用しています。ノノグラムグリッドのパターンをSVGでデザインし、フォールバック用のPNGはPythonで自動生成しています。
 
+## 使う場面／使わない場面
+
+- **使う場面**：マス目、単色、簡単な図形のように、座標の計算で描ける単純なファビコン。ビルドのたびに色やパターンを変えたいとき
+- **使わない場面**：ロゴや文字、写真のように細かい絵を使う場合。点を1つずつ計算するのは手間なので、デザインツールで描いたSVGを、Pillowやファビコン生成サービスでPNGに変換する方が早くきれいです
+
 ## まとめ
 
 - SVGファビコン + Python標準ライブラリで **全形式のファビコンをコードだけで生成** できる
 - Pillow不要なので、軽量なPython環境やCI/CDでも扱いやすい
-- SVG優先 + PNGフォールバックで全ブラウザ対応
+- SVGとPNGの両方を宣言し、同じ絵にしておけば、どちらが選ばれても見た目がそろう
+- 180×180への拡大は、割り切れない倍率でも絵が切れないように、出力側の座標から元の色を拾う

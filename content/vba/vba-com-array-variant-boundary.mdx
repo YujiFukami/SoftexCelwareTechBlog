@@ -5,26 +5,39 @@ slug: "vba-com-array-variant-boundary"
 tags: ["Excel VBA", "COM", "Variant", "Byte配列", "MSXML"]
 description: "VBAからMSXMLなどのCOMへByte配列を渡す・responseBodyを受けるとき、Byte()ではなくVariantで境界を扱うべき理由をまとめます。"
 date: "2026-07-09"
+updated: "2026-12-19"
 ---
 
 ## 概要
 
-<Term>Excel VBA</Term>から<Term>COM</Term>オブジェクトを扱うとき、配列の受け渡しで型の罠に遭遇することがあります。
-特に`MSXML2.ServerXMLHTTP.6.0`でUTF-8バイト配列を送信し、`responseBody`を受け取る処理では、`Byte()`と`Variant`の違いが重要です。
+<Term>Excel VBA</Term>から<Term>COM</Term>オブジェクト（`CreateObject` で作る、VBAの外の部品）を扱うとき、配列の受け渡しで型の罠にはまることがあります。
+特に`MSXML2.ServerXMLHTTP.6.0`でUTF-8のバイト配列を送り、応答の`responseBody`を受け取る処理では、`Byte()`と`Variant`のどちらで受け渡すかで、動いたりエラーになったりします。
+
+結論は「COMとの境目をまたぐ配列は、`Variant`で受け、`Variant`の変数に入れてから渡す」です。
+
+**この記事の前提**
+
+- 対象：Excel VBAから`MSXML2.ServerXMLHTTP`などのCOMを使って、バイト配列を送ったり受けたりする人
+- 必要なもの：Windows版のExcel（`MSXML2`と`ADODB.Stream`はWindowsの部品なので、Mac版では動きません）
+- 動かす場所：VBE（Alt+F11）で標準モジュールを追加して貼ります。UTF-8との変換には[VBAのUTF-8エンコード・デコードをADODB.Streamで行う](/articles/vba/utf8bytes-utf8decode)の`Utf8Bytes`と`Utf8Decode`を使います
+- 確認した時期：2026年12月。Windows 版の Excel（Microsoft 365）で、手元に立てたテスト用の受信サーバーへ送って確かめました
 
 ## 受け取り側の罠
 
-`http.responseBody`は、Byte配列そのものではなく「Byte配列を格納したVariant」として返ります。
+`http.responseBody`は、Byte配列そのものではなく「Byte配列を入れたVariant」として返ります。`TypeName(http.responseBody)` は `Byte()` と表示されますが、`VarType` は `8209`（`vbArray + vbByte`）で、値はVariantの中に入っています。
+
+これを、引数が`ByRef bytes() As Byte`（Byte配列の変数そのものを受け取る形）の関数へ直接渡すと、コンパイルエラー（型が一致しない）になります。
 
 ```vb
 ' ダメな例
 Private Function Utf8Decode(ByRef bytes() As Byte) As String
+    ' ...
 End Function
 
-PostToGas = Utf8Decode(http.responseBody)
+PostToGas = Utf8Decode(http.responseBody)  ' ← ここでコンパイルエラー
 ```
 
-この形では、型不一致のコンパイルエラーになります。
+配列を`ByRef`の配列引数で受けるには、渡す側も配列の「変数」でなければなりません。`http.responseBody`は変数ではなく、COMから返ってきた値なので、型が合わないと判断されます。
 
 解決策は、COMから返る値を`Variant`で受けることです。
 
@@ -36,19 +49,21 @@ Private Function Utf8Decode(ByVal bytes As Variant) As String
 End Function
 ```
 
+なお、`Dim res() As Byte` を用意して `res = http.responseBody` と**代入**する形なら、エラーにならず配列として受け取れます。問題になるのは「COMの値を、配列の引数へ直接渡す」ときです。
+
 ## 送り出し側の罠
 
-送信側でも同じです。
-`Byte()`として宣言した変数を`http.send`へ渡すと、環境によって`E_INVALIDARG`になることがあります。
+送信側でも同じことが起きます。
+`Byte()`として宣言した変数を`http.send`へ渡すと、`パラメーターが間違っています。`（`E_INVALIDARG`、エラー番号 `&H80070057`）になります。
 
 ```vb
 ' ダメな例
 Dim payload() As Byte
 payload = Utf8Bytes(body)
-http.send payload
+http.send payload          ' ← パラメーターが間違っています。
 ```
 
-COM境界へ渡す直前は、`Variant`変数に入れてから渡します。
+COMへ渡す直前に、`Variant`の変数に入れてから渡します。
 
 ```vb
 ' 正しい例
@@ -57,17 +72,31 @@ payload = Utf8Bytes(body)
 http.send payload
 ```
 
-覚え方は単純です。
+この環境（2026年12月）で試したところ、次の3つは成功し、`Byte()`の変数をそのまま渡したときだけ失敗しました。
 
-> COMとの境界を跨ぐ配列は、Variantで受ける、Variantに入れてから渡す。
+| 渡し方 | 結果 |
+|---|---|
+| `Byte()` の変数をそのまま `http.send payload` | `パラメーターが間違っています。` |
+| `Variant` の変数に入れて `http.send payload` | 成功 |
+| 関数の戻り値を直接 `http.send Utf8Bytes(body)` | 成功 |
+| かっこで囲んで `http.send (payload)` | 成功 |
+
+理由は、VBAが`CreateObject`で作ったオブジェクトのメソッドへ変数を渡すとき、値ではなく「変数への参照」として渡すためと考えられます。Byte配列の変数への参照は`send`に受け付けられず、Variantの変数への参照なら中身の配列を取り出してくれる、という違いです。かっこで囲んだり戻り値を直接渡したりすると、参照ではなく値として渡るので通ります。ただ、かっこの有無で動きが変わる書き方は読み手に伝わりにくいので、`Variant`の変数に入れる書き方をおすすめします。
 
 ## デバッグしやすい書き方
 
 MSXMLのエラーは、どの処理で落ちたのかが分かりにくいです。
-段階名を`stage`へ入れて、エラー時に付け足すと切り分けが速くなります。
+今どの段階か（段階名）を変数`stage`へ入れておき、エラー時にメッセージの先頭へ付け足すと、切り分けが速くなります。
+
+### 完全な使用例
+
+まず、標準モジュールに[`Utf8Bytes`と`Utf8Decode`](/articles/vba/utf8bytes-utf8decode)の実装コードを貼ります。次に、もう1つ標準モジュールを追加して、次のコードを貼ります（`Option Explicit`は1つのモジュールに1回しか書けないため、別のモジュールに分けます）。
 
 ```vb
-Private Function PostToGas(ByVal url As String, ByVal body As String) As String
+Option Explicit
+
+' 本文をUTF-8でPOSTし、応答をUTF-8の文字列として返す
+Public Function PostToGas(ByVal url As String, ByVal body As String) As String
     Dim http As Object
     Dim payload As Variant
     Dim stage As String
@@ -79,6 +108,7 @@ Private Function PostToGas(ByVal url As String, ByVal body As String) As String
 
     stage = "Open"
     http.Open "POST", url, False
+    http.setRequestHeader "Content-Type", "text/plain; charset=utf-8"
 
     stage = "UTF-8変換"
     payload = Utf8Bytes(body)
@@ -93,14 +123,36 @@ Private Function PostToGas(ByVal url As String, ByVal body As String) As String
 EH:
     Err.Raise Err.Number, Err.Source, "[" & stage & "] " & Err.Description
 End Function
+
+' 動作確認用：URLは自分のGAS WebアプリのURLに書き換える（下は架空の値）
+Public Sub TestPostToGas()
+    On Error GoTo EH
+    Debug.Print PostToGas("https://script.google.com/macros/s/AKfycbx_EXAMPLE_ID/exec", "日本語を含む本文")
+    Exit Sub
+EH:
+    Debug.Print "エラー：" & Err.Description
+End Sub
 ```
+
+`TestPostToGas`を実行すると、イミディエイトウィンドウ（Ctrl+G で表示）に、相手が返した文字列が日本語のまま出れば成功です。失敗したときは、どの段階で止まったかが先頭に付きます。たとえば、受信側に接続できないときは次のように出ます。
+
+```text
+エラー：[send] サーバーに接続できませんでした
+```
+
+`payload`を`Dim payload() As Byte`に変えて実行すると、`エラー：[send] パラメーターが間違っています。`となり、送り出し側の罠で止まったことがすぐ分かります。
 
 ## 注意点
 
 - VBA内部だけで完結する処理なら`Byte()`でよい
-- COMメソッドへ渡す、またはCOMメソッドから受ける境界では`Variant`に寄せる
+- COMメソッドへ渡す、またはCOMメソッドから受ける境目では`Variant`に寄せる
 - `responseBody`は`responseText`より文字化けに強いが、UTF-8デコード処理が必要
 - 通信処理、UTF-8変換処理、GAS側処理は別々にテストする
+
+## 使う場面／使わない場面
+
+- **使う場面**：`MSXML2`、`ADODB.Stream`、`WinHttp.WinHttpRequest`など、`CreateObject`で作ったCOMとバイト配列をやり取りするとき
+- **使わない場面**：VBAの中だけでバイト配列を加工する処理。ここは`Byte()`の方が型がはっきりして読みやすく、`Variant`にする必要はありません
 
 ## 関連記事
 
@@ -110,5 +162,5 @@ End Function
 
 ## まとめ
 
-VBAとCOMの境界では、配列を厳密な`Byte()`として扱うより、`Variant`で受け渡しした方が安定します。
-通信や文字コード処理のようにCOMをまたぐ箇所では、型境界を意識しておくと原因不明の`E_INVALIDARG`を避けやすくなります。
+VBAとCOMの境目では、配列を厳密な`Byte()`として扱うより、`Variant`で受け渡しした方が安定します。
+通信や文字コード処理のようにCOMをまたぐ所では、型の境目を意識しておくと、原因の分かりにくい`パラメーターが間違っています。`（`E_INVALIDARG`）を避けやすくなります。

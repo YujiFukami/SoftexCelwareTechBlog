@@ -5,18 +5,42 @@ slug: "chrome-extension-no-flicker-mask"
 tags: ["Chrome拡張機能", "content scripts", "CSS", "画面マスク", "プライバシー", "Shadow DOM"]
 description: "画面共有やスクリーンショット向けの目隠しを、document_startのCSSと安全側の初期状態で実装し、SPAやShadow DOMにも追従させる考え方を解説します。"
 date: "2026-09-24"
+updated: "2026-12-19"
 ---
 
-画面共有やスクリーンショット用に金額や利用者情報を隠すChrome拡張では、ページが開いた直後に一瞬だけ本来の値が見える「ちらつき」が問題になります。後からJavaScriptで隠す設計では、処理が間に合わないことがあります。
+画面共有やスクリーンショットの前に、金額や利用者情報を隠すChrome拡張を作ることがあります。このとき困るのが、ページを開いた直後に一瞬だけ本当の値が見えてしまう「ちらつき」です。ページが表示されてから<Term>JavaScript</Term>で隠す作りでは、処理が間に合わないことがあります。
 
-また、`textContent`を伏せ字へ書き換えると、同じページを読む履歴保存や集計処理まで伏せ字を取得してしまいます。
+また、隠すために `textContent` を伏せ字へ書き換えると、同じページを読む別の処理（履歴の保存や集計など）まで伏せ字を読んでしまいます。この記事では、「最初から隠れていて、解除されたときだけ見える」作りを CSS 中心で組む方法をまとめます。
+
+**この記事の前提**
+
+- 対象：画面の一部を隠すChrome拡張（Manifest V3）を作っている人
+- 必要な知識：manifest.json の `content_scripts`（ページに差し込むスクリプトとCSS）と、CSS のセレクター
+- 動かす場所：CSS と小さな起動用スクリプトは対象ページに差し込み、状態の設定は拡張の Service Worker で行う
+- 確認した時期：2026年12月（CSS の隠し方はヘッドレスの Chrome で表示を確認）
+
+## なぜちらつくのか
+
+ちらつきは、表示と「隠す処理」の順番の問題です。JavaScript で隠す場合、保存された設定（隠すかどうか）を `chrome.storage` から読み終えるまで隠せません。その間にページが描画されると、本当の値が見えてしまいます。
+
+<figure>
+  <img src="/articles/vanillajs/chrome-extension-no-flicker-mask/mask-timeline.png" alt="ページを開いてから金額が隠れるまでの時間の流れ。JavaScriptで後から隠す場合は最初の描画から設定を読み終えるまで本当の金額が見え、document_startのCSSで隠す場合は最初の描画から隠れている" />
+  <figcaption>上は JavaScript で後から隠す場合、下は CSS で最初から隠す場合です。長さは説明のための目安です。</figcaption>
+</figure>
+
+manifest.json の `content_scripts` に登録した CSS は、ページの要素が作られる前に差し込まれます。そこで、CSS の側を「何もしなければ隠れている」状態にしておけば、設定を読むのが遅れても、漏れる向きのちらつきは起きません。
 
 ## 初期状態を隠す側にする
 
-manifestのcontent scriptへCSSを登録し、`run_at: "document_start"`で読み込みます。
+manifest に CSS と起動用のスクリプトを登録します。`run_at: "document_start"` は、スクリプトをページの読み込み開始直後に動かす指定です（CSS は指定に関係なく、要素が作られる前に入ります）。
 
 ```json
 {
+  "manifest_version": 3,
+  "name": "画面マスクの例",
+  "version": "1.0.0",
+  "permissions": ["storage"],
+  "background": { "service_worker": "background.js" },
   "content_scripts": [{
     "matches": ["https://example.com/*"],
     "css": ["mask.css"],
@@ -26,9 +50,10 @@ manifestのcontent scriptへCSSを登録し、`run_at: "document_start"`で読�
 }
 ```
 
-CSSは解除クラスが無い状態を「隠す」にします。storageの読み込みやページ側の描画が遅れても、漏れる方向のちらつきが起きません。
+CSS は、`html` 要素に解除の印（`mask-off` クラス）が**無い**ときに隠す、と書きます。印が付くまでは隠れたままです。
 
 ```css
+/* mask.css：解除の印が無ければ、金額を「非表示」と表示する */
 html:not(.mask-off) .price {
   visibility: hidden !important;
   position: relative;
@@ -42,27 +67,77 @@ html:not(.mask-off) .price::after {
 }
 ```
 
-要素の箱を残す`visibility`は、レイアウトを崩しにくい方法です。グラフや画像は`filter: blur()`や覆いを使い、下のリンクを押す必要があれば`pointer-events`も設計します。
+`.price` の部分は、対象ページで隠したい要素のセレクターに置き換えます。`合計：<span class="price">¥123,456</span>` のような要素なら、金額の所に灰色で「非表示」と出ます。
 
-## DOMを書き換えずに表示だけ変える
+`visibility: hidden` は、要素が場所を取ったまま見えなくなる指定なので、レイアウトが崩れにくい方法です。`display: none` だと要素が消えて周りが詰まり、画面が動いてしまいます。なお `::after` は `img` や `input` には付けられません。グラフや画像は `filter: blur()` や上に重ねた覆いで隠し、下のリンクを押す必要があるなら `pointer-events` も考えます。
 
-CSSの擬似要素とクラスの付け外しだけで表示を切り替えると、ページ本来のテキストや数値は変わりません。SPAが再描画しても、対象要素へCSSが自動的に適用されます。MutationObserverを使うのは、CSSだけでは判定できない特殊な要素に限定します。
+## 解除は「印を付ける」だけにする
 
-「自分の名前だけ表示する」のような判定が必要な場合は、JSで対象要素へ`data-self`を付け、CSSの`:not([data-self])`で隠します。印が付く前は隠れている状態にしておきます。
+起動用のスクリプトは、保存された状態を読んで、解除になっていれば印を付けるだけです。読めなかったときは何もしない（＝隠れたまま）にします。
 
-## 状態保存はsessionを検討する
+```js
+// mask-boot.js：document_start で動く
+const root = document.documentElement;
 
-ブラウザを開き直したときに再びマスクを有効にしたいなら、`chrome.storage.session`が候補です。content scriptから読めるようにする場合は、Service Workerで`setAccessLevel`を設定します。読めない場合は隠す側へ倒します。
+chrome.storage.session.get('maskOff')
+  .then(({ maskOff }) => {
+    if (maskOff === true) root.classList.add('mask-off');
+  })
+  .catch(() => { /* 読めなければ隠したまま */ });
 
-初期値をlocal storageへ置くと、Service Workerが起動して状態を戻す前に古い値を読む競合が起きることがあります。表示の安全性を優先し、解除は明示的な操作にします。
+// ポップアップなどで切り替えたら、すぐ反映する
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'session' && 'maskOff' in changes) {
+    root.classList.toggle('mask-off', changes.maskOff.newValue === true);
+  }
+});
+```
 
-## Shadow DOMには別の対策が必要
+表示の切り替えはクラスの付け外しだけなので、ページ本来の文字や数値は書き換わりません。ほかの処理が読んでも本当の値が取れます。また、SPA（画面を作り直しながら動くページ）が要素を描き直しても、CSS は新しい要素にも自動で効きます。`MutationObserver`（DOM の変化を見張る仕組み）は、CSS だけでは決められない要素に限って使います。
 
-content scriptのCSSはShadow DOM内部まで届きません。open shadow rootなら`host.shadowRoot`へ専用の`style`を追加し、`media`を`all`と`not all`で切り替えられます。
+「自分の名前だけは表示する」のように JavaScript での判定が要る場合は、表示してよい要素に `data-self` を付け、CSS で `html:not(.mask-off) .user-name:not([data-self])` のように隠します。こうすれば、印が付く前は隠れている状態を保てます。
 
-遅れて生成されるコンポーネントや入れ子のshadow rootは、起動後の短時間ポーリングとMutationObserverで検出します。observerのコールバック内で同期的にstyleを差し込むと、追加直後の描画でも隠し状態を維持しやすくなります。
+## 状態は chrome.storage.session に置く
+
+解除の状態は `chrome.storage.session` に置くのが向いています。session はブラウザーを閉じると消えるので、開き直したときは自動で「隠す」に戻ります。
+
+session は初期設定では content script から読めません。読めるようにするには、Service Worker で読み取り範囲を広げます。
+
+```js
+// background.js
+chrome.storage.session.setAccessLevel({
+  accessLevel: 'TRUSTED_AND_UNTRUSTED_CONTEXTS'
+});
+```
+
+この設定が済む前に content script が読もうとすると失敗しますが、そのときも上の `catch` で隠したままになります。
+
+一方、`chrome.storage.local` に「解除」を保存し、ブラウザー起動時に Service Worker で「隠す」に戻す作りにすると、戻す前に content script が古い「解除」を読んでしまうことがあります。表示の安全を優先し、解除は利用者がその都度ボタンなどで選ぶ形にします。
+
+## Shadow DOM には別の対策が必要
+
+content script の CSS は、Shadow DOM（部品の中に閉じた DOM）の中までは届きません。`mode: 'open'` の Shadow DOM なら `host.shadowRoot` から中に入れるので、隠すための `style` を中に追加し、解除の状態に合わせて `media` 属性を `all`（効く）と `not all`（効かない）で切り替えます。
+
+```js
+// 抜粋：開いた Shadow DOM に隠す用の style を入れる
+function maskShadowRoot(host) {
+  const shadow = host.shadowRoot;
+  if (!shadow || shadow.querySelector('style[data-mask]')) return;
+  const style = document.createElement('style');
+  style.dataset.mask = '';
+  style.textContent = '.price { visibility: hidden !important; }';
+  style.media = document.documentElement.classList.contains('mask-off') ? 'not all' : 'all';
+  shadow.append(style);
+}
+```
+
+あとから作られる部品や、Shadow DOM の中にさらに Shadow DOM がある場合は、起動後しばらくの短い間隔の見回り（ポーリング）と `MutationObserver` で見つけます。`MutationObserver` の呼び出しは次の描画の前に動くので、その中ですぐに `style` を入れると、追加された直後の描画でも隠れた状態を保ちやすくなります。`mode: 'closed'` の Shadow DOM には外から入れないため、この方法では隠せません。
+
+## 使う場面／使わない場面
+
+- **使う場面**：画面共有や録画、スクリーンショットの前に、決まった要素（金額・氏名など）を確実に隠したいとき
+- **使わない場面**：情報そのものを守りたいとき。この方法は見た目を隠すだけで、ページの中身や通信には本当の値が残っています。開発者ツールを開けば見えるので、権限の管理やサーバー側での伏せ字が必要な場面の代わりにはなりません
 
 ## まとめ
 
-画面マスクは「後から隠す」より、「最初から隠れていて、許可したときだけ解除する」方が安全です。document_startのCSS、DOMを書き換えない表示制御、session状態、Shadow DOM対応を組み合わせると、画面共有向けの漏えいリスクを抑えられます。
-
+画面マスクは「後から隠す」より、「最初から隠れていて、許可したときだけ解除する」方が安全です。document_start の CSS、DOM を書き換えない表示の切り替え、`chrome.storage.session` の状態、Shadow DOM への対応を組み合わせると、画面共有で見せたくない値がうっかり映る危険を減らせます。

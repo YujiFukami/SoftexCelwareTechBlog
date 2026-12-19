@@ -5,25 +5,123 @@ slug: "chrome-extension-feedback-form"
 tags: ["Chrome拡張機能", "Googleフォーム", "不具合報告", "プライバシー"]
 description: "拡張機能に専用の送信サーバーや追加権限を設けず、環境情報を事前入力したGoogleフォームへ案内して不具合報告を受け付ける方法です。"
 date: "2026-09-25"
+updated: "2026-12-19"
 ---
 
-不具合報告のためだけに拡張機能へ送信サーバーや追加の通信権限を持たせると、運用とプライバシー対応が増えます。Googleフォームの事前入力URLへ案内し、利用者が内容を確認して送信する方法なら、報告内容の最終確認を利用者に残せます。
+Chrome拡張を配布すると、「動かない」という報告を受けることがあります。ところが、拡張の版やブラウザーの版が分からないと、原因を絞り込めません。かといって、報告のためだけに拡張へ送信用のサーバーや通信の権限を持たせると、運用とプライバシーへの対応が増えます。
 
-## 報告に必要な値だけ事前入力する
+この記事では、<Term>Googleフォーム</Term>の「事前入力URL」（あらかじめ回答欄に値を入れた状態でフォームを開くURL）へ案内する方法を紹介します。環境の情報は自動で入り、送信するかどうかは利用者が内容を見てから決められます。
 
-フォーム側で拡張バージョン、OS・ブラウザーのバージョン、画面名などを用意し、事前入力リンクを作ります。拡張から渡す値は切り分けに必要な範囲に限定します。URLのクエリ文字列へ利用者名、ページ本文、トークン、顧客情報を含めないでください。
+**この記事の前提**
 
-画面名はURLや内部IDをそのまま送らず、利用者向けの固定ラベルへ変換します。バージョンや環境値も送信前に文字数や形式を制限します。
+- 対象：Chrome拡張（Manifest V3）を配布していて、不具合報告の受け口を手軽に作りたい人
+- 必要なもの：Googleアカウント（フォームを作るため）。拡張機能に追加の権限は要りません
+- 動かす場所：フォームの準備は Googleフォームの画面、URLを組み立てるコードは拡張のポップアップ
+- 確認した時期：2026年12月（事前入力URLの形は Googleフォームの画面で取得したもの。URLを組み立てる関数は Node.js で動作を確認）
 
-## 自動送信せず利用者が確認する
+## フォームを用意し、欄の番号を調べる
 
-拡張のボタンからフォームを開き、事前入力内容を利用者が確認して送信する流れにします。起動時やエラー発生時に自動送信しないことで不要なデータ送信を防げます。URLに値が含まれることを説明し、共有端末や閲覧履歴に残る可能性も考慮します。
+1. Googleフォームで、報告用のフォームを作ります。例：「拡張機能の版」「OS」「ブラウザー」「画面」（以上は短い回答）、「起きたこと」（段落）
+2. フォームの編集画面の右上「︙」から、事前入力のリンク（URL）を取得する項目を選びます（項目の名前は時期によって少し違います）
+3. 開いたフォームの各欄に `VERSION` のような半角の目印を入れ、下の「リンクを取得」を押してURLをコピーします
+4. コピーしたURLに入っている `entry.数字=VERSION` の部分から、どの欄が何番かを控えます
 
-フォーム項目の識別子や事前入力URLの仕様はフォーム側で確認します。設定変更後は、値が正しい欄へ入り、特殊文字がエンコードされ、空欄も問題なく表示されることを試します。
+取得したURLは、次のような形です（IDと番号は架空の値です）。
+
+```text
+https://docs.google.com/forms/d/e/1FAIpQLSf_EXAMPLE_FORM_ID/viewform?usp=pp_url&entry.1111111111=VERSION&entry.2222222222=OS
+```
+
+欄の番号は、フォームの質問を作り直すと変わります。フォームを直したら、もう一度取得して確かめます。
+
+## 報告に必要な値だけを入れる
+
+拡張から入れる値は、原因の切り分けに要るものだけにします。URLは閲覧履歴やアクセスの記録に残るので、次のものは入れません。
+
+- 利用者の名前、メールアドレス
+- 開いていたページの本文やURL、内部のID
+- トークンやパスワード、顧客の情報
+
+画面名は、URLや内部のIDではなく、「一覧画面」のような利用者向けの決まった呼び名に置き換えます。版などの値も、改行を取り除き、文字数を制限してから入れます。
+
+## 使用例：ポップアップに「不具合を報告」ボタンを付ける
+
+ポップアップの HTML にボタンを置き、`popup.js` で次のように書きます。`FORM_URL` と `ENTRY` は、上で控えた自分のフォームの値に書き換えます。
+
+```html
+<!-- popup.html（抜粋） -->
+<button id="report">不具合を報告</button>
+<script type="module" src="popup.js"></script>
+```
+
+```js
+// popup.js
+const FORM_URL = 'https://docs.google.com/forms/d/e/1FAIpQLSf_EXAMPLE_FORM_ID/viewform';
+const ENTRY = {
+  version: 'entry.1111111111',
+  os: 'entry.2222222222',
+  browser: 'entry.3333333333',
+  screen: 'entry.4444444444',
+};
+// 内部の画面の呼び名 → 利用者向けの呼び名
+const SCREEN_LABELS = { list: '一覧画面', settings: '設定画面' };
+
+// 改行を取り除き、長さを制限する
+function clean(value, max) {
+  return String(value ?? '').replace(/[\r\n\t]/g, ' ').trim().slice(0, max);
+}
+
+function buildFeedbackUrl(info) {
+  const url = new URL(FORM_URL);
+  url.searchParams.set('usp', 'pp_url');
+  url.searchParams.set(ENTRY.version, clean(info.version, 20));
+  url.searchParams.set(ENTRY.os, clean(info.os, 20));
+  url.searchParams.set(ENTRY.browser, clean(info.browser, 30));
+  url.searchParams.set(ENTRY.screen, SCREEN_LABELS[info.screenKey] ?? 'その他');
+  return url.toString();
+}
+
+document.getElementById('report').addEventListener('click', async () => {
+  const platform = await chrome.runtime.getPlatformInfo(); // os は 'win'、'mac' など
+  const major = navigator.userAgent.match(/Chrome\/(\d+)/)?.[1] ?? '';
+  const url = buildFeedbackUrl({
+    version: chrome.runtime.getManifest().version,
+    os: platform.os,
+    browser: major ? 'Chrome ' + major : '',
+    screenKey: 'settings', // 実際は、今開いている画面の呼び名を渡す
+  });
+  chrome.tabs.create({ url }); // 新しいタブでフォームを開く。送信は利用者が行う
+});
+```
+
+ボタンを押すと新しいタブでフォームが開き、「拡張機能の版」に `1.4.2`、「画面」に「設定画面」のように値が入っていれば成功です。`buildFeedbackUrl` が作るURLは、たとえば次のようになります。
+
+```text
+https://docs.google.com/forms/d/e/1FAIpQLSf_EXAMPLE_FORM_ID/viewform?usp=pp_url&entry.1111111111=1.4.2&entry.2222222222=win&entry.3333333333=Chrome+143&entry.4444444444=%E8%A8%AD%E5%AE%9A%E7%94%BB%E9%9D%A2
+```
+
+日本語や `&` などの記号は `URL` の `searchParams` が自動で符号化（エンコード）するので、値の中に `&` があっても別の欄へずれません。`chrome.runtime.getPlatformInfo()` と `chrome.tabs.create()` は、どちらも manifest に権限を足さずに使えます。
+
+## 自動送信せず、利用者が確認して送る
+
+フォームは開くだけにして、送信ボタンは利用者に押してもらいます。起動時やエラーが起きたときに自動で送ると、利用者の知らないところでデータが送られてしまいます。
+
+フォームの説明欄には、「版などの情報が自動で入っています。送りたくない欄は消してから送信してください」と書いておくと親切です。URLに値が入るため、共有のパソコンでは閲覧履歴に残ることも書いておきます。
+
+設定を変えたら、次を実際に試します。
+
+- 値が正しい欄に入るか
+- 日本語や記号が化けずに表示されるか
+- 値が空のとき（上の例のブラウザー欄など）も、フォームが問題なく開くか
+
+## 使う場面／使わない場面
+
+- **使う場面**：利用者がそれほど多くない拡張で、サーバーを持たずに報告の受け口を作りたいとき
+- **使わない場面**：エラーの詳しい記録（ログ）を大量に集めたいとき。URLには長さの限界があり、ログを入れるのにも向きません。その場合は、利用者の同意を取ったうえで、専用の送信先を用意する方法を検討します
 
 ## まとめ
 
-事前入力フォームは、専用バックエンドを増やさず報告導線を作れる選択肢です。最小限の情報だけを埋め込み、送信前の確認を利用者に委ねましょう。
+事前入力フォームは、専用のサーバーを増やさずに報告の受け口を作れる方法です。入れるのは切り分けに要る最小限の情報だけにし、送るかどうかの最後の確認は利用者に任せましょう。
 
 ## 関連記事
 

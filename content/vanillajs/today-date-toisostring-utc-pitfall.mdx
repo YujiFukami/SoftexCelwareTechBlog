@@ -5,6 +5,7 @@ slug: "today-date-toisostring-utc-pitfall"
 tags: ["JavaScript", "日付", "タイムゾーン", "Playwright", "バグ対策"]
 description: "new Date().toISOString().slice(0, 10)で今日の日付を作ると、日本では0時から8時59分の間、前日の日付になります。ローカル時刻で組み立てる関数への置き換えと、Playwrightの時計機能で朝の状態を再現して確かめる方法を説明します。"
 date: "2026-11-27"
+updated: "2026-12-19"
 ---
 
 <Term>JavaScript</Term>で「今日の日付」を`YYYY-MM-DD`の形で作るとき、次のように書くことがあります。
@@ -13,7 +14,23 @@ date: "2026-11-27"
 const today = new Date().toISOString().slice(0, 10);  // split("T")[0] も同じ
 ~~~
 
-`toISOString()`は**協定世界時（UTC）の日付**を返します。日本（UTC+9）では、**0時から8時59分の間、前日の日付**になります。
+`toISOString()`は**協定世界時（UTC）の日付**を返します。日本（UTC+9）では、**0時から8時59分の間、前日の日付**になります。この記事では、ずれる理由と、パソコンの時計どおりの日付を作る関数への置き換え方、朝の状態を再現して直ったことを確かめる方法を説明します。
+
+**この記事の前提**
+
+- 対象：ブラウザやElectronの画面で、入力欄の初期値やファイル名に「今日の日付」を入れている人
+- 動かす場所：ブラウザ（またはElectronの画面）で動くJavaScript。サーバー側の注意は最後に書きます
+- 必要なもの：確かめの手順では、Node.jsと<Term>Playwright</Term>を使います
+- 確認した時期：2026年12月（Chrome、Playwright 1.64 で確認）
+
+## なぜ前日になるのか
+
+`toISOString()`は、時刻を`2026-11-25T22:30:00.000Z`のような**UTCの文字列**にします。末尾の`Z`がUTCという意味です。日本時間はUTCより9時間進んでいるので、日本の朝7時30分は、UTCではまだ前日の22時30分です。その先頭10文字を切り出すと、前日の日付になります。
+
+<figure>
+  <img src="/articles/vanillajs/today-date-toisostring-utc-pitfall/utc-date-shift.png" alt="日本時間の11月26日の0時から24時までを横軸にして、toISOStringで作った日付は0時から9時まで前日の2026-11-25になり、todayLocalで作った日付は1日中2026-11-26になることを示した図" />
+  <figcaption>日本時間の0時〜8時59分は、UTCではまだ前日です。toISOString() はこの時間帯だけ前日の日付を返します。</figcaption>
+</figure>
 
 ## 気づきにくい理由
 
@@ -23,33 +40,103 @@ const today = new Date().toISOString().slice(0, 10);  // split("T")[0] も同じ
 
 ## ローカル時刻で組み立てる関数に置き換える
 
+`getFullYear()`・`getMonth()`・`getDate()`は、パソコンやスマホに設定されたタイムゾーン（ローカル時刻）で年・月・日を返します。これを組み立てれば、時計どおりの日付になります。
+
 ~~~js
 // dateUtil.js
 export function todayLocal() {
   const d = new Date();
-  const mm = String(d.getMonth() + 1).padStart(2, "0");
+  const mm = String(d.getMonth() + 1).padStart(2, "0");  // getMonth() は 0〜11 なので +1
   const dd = String(d.getDate()).padStart(2, "0");
   return `${d.getFullYear()}-${mm}-${dd}`;
 }
 ~~~
 
-置き換え漏れを防ぐため、`toISOString`でコード全体を検索し、日付として使っている箇所をすべて直します。この事例では、明細の日付、登録日の初期値、未保存のチェック、保存ファイルとCSVのファイル名の5か所が該当しました。
+置き換え漏れを防ぐため、`toISOString`でコード全体を検索し、日付として使っている箇所をすべて直します。ある業務アプリでは、明細の日付、登録日の初期値、未保存のチェック、保存ファイルとCSVのファイル名の5か所が該当しました。日時をそのまま保存する用途（ログの時刻など）は、UTCのままの方が都合がよいことも多いので、「日付として画面やファイル名に出している所」だけを直します。
 
 `<input type="date">`の`value`も`YYYY-MM-DD`のローカルの日付なので、この関数の結果をそのまま入れられます。
 
 ## 時刻を変えずに朝の状態を再現して確かめる
 
-<Term>Playwright</Term>の時計の機能で時刻を固定してから、画面を読み込み直します。
+パソコンの時計を朝に戻さなくても、<Term>Playwright</Term>の時計の機能（`page.clock`）で、ページの中の時刻だけを朝7時30分にできます。
+
+次の2つのファイルを同じフォルダに置きます。まず確かめ用の画面です。
+
+~~~html
+<!-- index.html -->
+<!DOCTYPE html>
+<html lang="ja">
+<head><meta charset="utf-8"><title>今日の日付の確認</title></head>
+<body>
+  <p>toISOString：<span id="iso"></span></p>
+  <p>todayLocal：<span id="local"></span></p>
+  <input type="date" id="d">
+  <script>
+    function todayLocal() {
+      const d = new Date();
+      const mm = String(d.getMonth() + 1).padStart(2, "0");
+      const dd = String(d.getDate()).padStart(2, "0");
+      return `${d.getFullYear()}-${mm}-${dd}`;
+    }
+    document.getElementById("iso").textContent = new Date().toISOString().slice(0, 10);
+    document.getElementById("local").textContent = todayLocal();
+    document.getElementById("d").value = todayLocal();
+  </script>
+</body>
+</html>
+~~~
+
+次に、朝の時刻で開いて結果を表示するスクリプトです。
 
 ~~~js
+// check-morning.mjs
+import { chromium } from "playwright";
+import { pathToFileURL } from "node:url";
+
+const browser = await chromium.launch();
+// タイムゾーンを日本に固定する（UTCで動く環境でも同じ結果にするため）
+const context = await browser.newContext({ timezoneId: "Asia/Tokyo" });
+const page = await context.newPage();
+
+// ページを開く前に、時計を 11月26日 朝7時30分（日本時間）にする
 await page.clock.install({ time: new Date("2026-11-26T07:30:00+09:00") });
-await page.reload();
-// 追加した行の日付が 2026-11-26 なら正しい（修正前は 2026-11-25 になる）
+await page.goto(pathToFileURL("index.html").href);
+
+console.log("toISOString:", await page.textContent("#iso"));
+console.log("todayLocal :", await page.textContent("#local"));
+console.log("input      :", await page.inputValue("#d"));
+
+await browser.close();
 ~~~
+
+このフォルダで`npm install playwright`と`npx playwright install chromium`を実行してから、`node check-morning.mjs`で動かします。次のように出れば、再現と修正の確認ができています。
+
+~~~text
+toISOString: 2026-11-25
+todayLocal : 2026-11-26
+input      : 2026-11-26
+~~~
+
+実際のアプリで確かめるときは、`page.goto`の行をアプリのURLにし、行を追加する操作のあとで日付の欄を読みます。すでにページを開いている場合は、`page.clock.install`のあとに`page.reload()`で読み込み直します。
+
+`timezoneId`を省くと、テストを動かすパソコンのタイムゾーンが使われます。UTCで動くCI（自動テストのサーバー）などでは`todayLocal()`も前日になり、正しく確かめられないので、日本時間を前提にするテストでは指定しておきます。
 
 ## サーバー側の日付にも注意
 
-GASやVercelなどのサーバーで日付を作る場合、サーバーのタイムゾーンがUTCのことがよくあります。サーバー側では、`Asia/Tokyo`を明示して日付を作る対策が別に必要です。
+ここまでの`todayLocal()`は、**画面を開いている端末の時計**に従います。サーバーで日付を作る場合は、別の対策が必要です。
+
+- Vercelなどのサーバーは、タイムゾーンがUTCになっていることがよくあります。その場合、`todayLocal()`を使っても朝はやはり前日になります
+- サーバーでは、`Asia/Tokyo`を明示して日付を作ります。Node.jsなら、例えば`new Date().toLocaleDateString("sv-SE", { timeZone: "Asia/Tokyo" })`で`2026-11-26`の形になります（スウェーデン語の書式が`YYYY-MM-DD`であることを利用した書き方です）
+- GASでは、`Utilities.formatDate(new Date(), "Asia/Tokyo", "yyyy-MM-dd")`のように書きます。GASでも`toISOString()`はUTCを返します
+
+## 使う場面・使わない場面
+
+- **使う場面**：日本の利用者が端末で操作する画面で、入力欄の初期値・「今日かどうか」の判定・ファイル名に日付を入れるとき
+- **使わない場面**：保存や送信に使う「時刻」そのもの（ログ、更新日時など）は、UTCのまま保存して表示のときに日本時間へ直す方が扱いやすいことが多いです。また、利用者の端末の時計が信用できない処理（締め切りの判定など）は、サーバー側で`Asia/Tokyo`を指定して日付を決めます
+
+## まとめ
+
+`new Date().toISOString().slice(0, 10)`はUTCの日付なので、日本では朝9時より前に前日になります。画面で使う「今日の日付」は`getFullYear()`・`getMonth()`・`getDate()`から組み立て、Playwrightの時計で朝7時30分を再現して確かめます。サーバーで作る日付は、タイムゾーンを明示します。
 
 ## 関連記事
 

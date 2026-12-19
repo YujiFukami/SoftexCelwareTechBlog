@@ -5,6 +5,7 @@ slug: "render-static-site-repo-exposure-deploy-error"
 tags: ["Render", "GitHub", "静的サイト", "デプロイ", "セキュリティ", "node_modules"]
 description: "Render Static Siteでリポジトリの中身をそのまま公開してしまうリスクと、node_modulesやバックアップの公開確認、git rm --cachedでの整理、internal system error時のGitHubアクセス権確認をまとめます。"
 date: "2026-08-26"
+updated: "2026-12-19"
 ---
 
 <Term>Render</Term>のStatic Siteは手軽ですが、設定次第ではリポジトリの中身をそのまま公開ディレクトリとして配信します。`node_modules/`や過去版バックアップをうっかりコミットしていると、それらも外部からダウンロード可能になる可能性があります。
@@ -13,9 +14,23 @@ date: "2026-08-26"
 
 この記事では、Renderで静的サイトを公開するときに確認したい公開範囲、不要ファイルの除去、デプロイ失敗時の切り分けをまとめます。
 
+**この記事の前提**
+
+- 対象：HTML・CSS・JavaScript だけのサイトや、ビルドして出力したサイトを、GitHub のリポジトリから Render の Static Site（静的サイト）で公開している人
+- 必要なもの：Render のアカウントと GitHub のリポジトリ、手元の Git と `curl`（Windows なら Git Bash で動きます）
+- 動かす場所：コマンドは手元のリポジトリのフォルダーで実行します。設定は Render のダッシュボードと GitHub の設定画面で確かめます
+- 確認した時期：2026年8月の作業をもとに、2026年12月に見直しました。Render の画面の表示や動きは変わることがあります
+
 ## Static Siteは公開ディレクトリを必ず確認する
 
 Render Static SiteでビルドコマンドやPublish Directoryの設定が曖昧だと、意図しないファイルまで公開対象になることがあります。
+
+Publish Directory は、Render が公開するフォルダーの指定です。ここがリポジトリ直下（`.`）だと、リポジトリのファイルに加えて、ビルド中に作られたファイルまで公開の対象になります。
+
+<figure>
+  <img src="/articles/summary/render-static-site-repo-exposure-deploy-error/publish-directory-scope.png" alt="Publish Directoryをリポジトリ直下にした場合はnode_modulesやバックアップまで公開され、publicフォルダーにした場合はその中のHTMLやCSSだけが公開されることを比べた図" />
+  <figcaption>左はリポジトリ直下を公開した場合、右は公開用フォルダー（public）だけを公開した場合です。黄色の部分が公開URLから取得できます。</figcaption>
+</figure>
 
 特に危険なのは次のようなファイルです。
 
@@ -30,12 +45,19 @@ Render Static SiteでビルドコマンドやPublish Directoryの設定が曖昧
 
 ## curlで公開状態を確認する
 
-推測ではなく、実際のURLへアクセスしてHTTPステータスを見ます。
+推測ではなく、実際のURLへアクセスしてHTTPステータス（`200`は取得できた、`404`は見つからない、という番号）を見ます。`<your-app>`の部分は自分のサイトのURLに置き換えます。確かめるパスは、リポジトリに実際にあるファイルから選びます。
 
 ```bash
 B="https://<your-app>.onrender.com"
 curl -s -o /dev/null -w "%{http_code}  node_modules\n" "$B/node_modules/nodemon/package.json"
 curl -s -o /dev/null -w "%{http_code}  backup\n" "$B/backup_versions/VERSION_HISTORY.md"
+```
+
+次のように出れば、`node_modules`は公開されていて、バックアップは公開されていません。
+
+```text
+200  node_modules
+404  backup
 ```
 
 `200`が返れば公開されています。`404`なら、そのURLでは取得できません。
@@ -46,8 +68,10 @@ curl -s -o /dev/null -w "%{http_code}  backup\n" "$B/backup_versions/VERSION_HIS
 
 既にコミット済みの不要ファイルは、`.gitignore`へ追加するだけでは追跡から外れません。`git rm --cached`でGitの追跡だけを外します。ローカルのファイル自体は消しません。
 
+次の例は、`.gitignore`の末尾に追記します（`>>`）。`>`にすると、すでにある`.gitignore`の中身が消えて置き換わるので注意します。
+
 ```bash
-cat > .gitignore <<'GITIGNORE'
+cat >> .gitignore <<'GITIGNORE'
 node_modules/
 backup_versions/
 *Zone.Identifier
@@ -73,7 +97,7 @@ git ls-files
 
 ## ビルドコマンドが空でもnpm installが走ることがある
 
-Renderでは、ビルドコマンドが空でも`package.json`を見つけると依存インストールが走ることがあります。
+Renderでは、ビルドコマンドが空でも`package.json`を見つけると依存インストールが走ることがあります。Render のコミュニティでは、Static Site はビルドコマンドの前に、リポジトリ直下の`package.json`を見て依存をインストールする段階がある、と説明されています。作者の環境では、次のようなログになりました。
 
 ```text
 up to date, audited 30 packages in 471ms
@@ -84,11 +108,11 @@ up to date, audited 30 packages in 471ms
 
 この場合、`skipping build`と表示されていても、その前に`npm install`が実行されています。Publish Directoryがリポジトリ直下だと、生成された`node_modules`も配信対象に含まれる可能性があります。
 
-静的サイトなら、公開用ファイルを`public/`や`dist/`にまとめ、RenderのPublish Directoryをそこへ向ける構成が安全です。
+静的サイトなら、公開用ファイルを`public/`や`dist/`にまとめ、RenderのPublish Directoryをそこへ向ける構成が安全です。自動のインストールを止めたいときは、環境変数`SKIP_INSTALL_DEPS`を`true`にする方法がコミュニティで案内されています（Render の画面で設定する前に、最新の説明を確かめてください）。
 
 ## 不要なdevDependenciesは消す
 
-ローカル開発でしか使っていない`nodemon`などがある場合、Node.js 18以降の`--watch`で代替できることがあります。
+ローカル開発でしか使っていない`nodemon`（ファイルを保存するたびにアプリを再起動する道具）などがある場合、Node.js の`--watch`で代替できることがあります。`--watch`は Node.js 18.11 で試験的な機能として入り、Node.js 20.13 以降は安定した機能として使えます。
 
 ```json
 {
@@ -149,6 +173,11 @@ Privateリポジトリのアクセス権問題を避けるために、リポジ�
 - Render Eventsの失敗行モーダルを確認した
 - GitHub AppのRepository accessに対象リポジトリが含まれている
 - キャッシュ削除ではなく、アクセス権を直してから再デプロイしている
+
+## 使う場面／使わない場面
+
+- **使う場面**：Render の Static Site で、ビルドなしの HTML や、ビルドした出力を公開するとき。とくに初回デプロイの前と、Private のリポジトリを Public にする前
+- **使わない場面**：Render の Web Service（サーバーとして動くアプリ）は、ファイルをそのまま配る仕組みではないので、公開範囲の確認の仕方が違います。また、パスワードや API キーなどをすでにコミットしてしまった場合は、`git rm --cached`では過去のコミットに残ります。キーを無効にして作り直すことを先に行います
 
 ## まとめ
 

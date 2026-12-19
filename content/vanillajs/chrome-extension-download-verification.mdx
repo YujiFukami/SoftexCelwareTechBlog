@@ -5,19 +5,36 @@ slug: "chrome-extension-download-verification"
 tags: ["Chrome拡張機能", "downloads", "トラブルシュート", "ファイル保存"]
 description: "自動保存でダイアログが出る、指定したファイル名やフォルダーが使われないときの確認手順です。完了待ちのタイムアウト、実パス確認、他拡張との競合と保存済み判定を整理します。"
 date: "2026-10-28"
+updated: "2026-12-19"
 ---
 
 <Term>Chrome拡張機能</Term>からダウンロードを開始できても、希望する場所へ保存できたとは限りません。保存ダイアログで待機していたり、ほかの拡張の処理によって名前が変わったりすることがあります。
 
-保存処理は「開始」「完了」「保存先の確認」を分けて記録すると、どこで止まったかを調べやすくなります。
+保存処理は「開始」「完了」「保存先の確認」を分けて記録すると、どこで止まったかを調べやすくなります。この記事では、その3つを分けて確かめるコードと、止まったときの切り分け方をまとめます。
+
+**この記事の前提**
+
+- 対象：`chrome.downloads.download()`でファイルを保存する拡張を作っていて、「保存されない」「名前やフォルダーが違う」という問題を調べたい人
+- 必要なもの：Manifest V3 の拡張と、`manifest.json`の`"permissions"`に`"downloads"`
+- 動かす場所：拡張の設定ページ（options page）など、処理の間ずっと開いている拡張の画面の JavaScript
+- 確認した時期：2026年12月。デスクトップ版の Chrome 159 で、下の使用例が動くことを確認しました
 
 ## 最初に保存オプションとChrome側を調べる
 
-`download()`に渡した`filename`、`saveAs`、`conflictAction`を確認します。保存場所の確認設定、管理ポリシー、警告、他の拡張機能も切り分けます。制作時には`saveAs: false`でもダイアログで待機する環境がありましたが、すべてのChrome環境で同じ条件になるという一般仕様にはしません。
+`download()`に渡した`filename`、`saveAs`、`conflictAction`を確認します。保存場所の確認設定、管理ポリシー、警告、他の拡張機能も切り分けます。作者の環境では`saveAs: false`でも保存ダイアログで止まることがありましたが、どのChromeでも同じになるとは限りません。
 
-`chrome://settings/downloads`を利用者が確認できる導線を用意すると便利です。設定変更は他サイトの保存にも影響するため、その点も伝えます。[公式downloads API](https://developer.chrome.com/docs/extensions/reference/api/downloads)と照らし合わせ、最小の保存テストで再現を確認します。
+| 見る所 | 何が起きるか |
+| --- | --- |
+| `filename` | 既定のダウンロードフォルダーからの相対パス。`保存テスト/sample.txt`ならサブフォルダーも作られる |
+| `saveAs` | `true`なら保存ダイアログを出す。`false`でも、Chromeの設定やポリシーによってはダイアログが出ることがある |
+| `conflictAction` | 同名ファイルがあるとき。`uniquify`なら`sample (1).txt`のように連番が付く |
+| Chromeの設定 | 「ダウンロード前に各ファイルの保存場所を確認する」がオンだと、ダイアログで待つことがある |
+
+`chrome://settings/downloads`を利用者が確認できる導線を用意すると便利です。設定変更は他サイトの保存にも影響するため、その点も伝えます。[公式downloads API](https://developer.chrome.com/docs/extensions/reference/api/downloads)と照らし合わせ、下の使用例のような最小の保存テストで再現を確認します。
 
 ## 完了待ちに終了条件を付ける
+
+`download()`が返すのは「ダウンロードを始めた」ことを表すIDだけで、保存が終わったことではありません。終わるまで待つ処理には、必ずタイムアウト（待つ時間の上限）を付けます。保存ダイアログで止まったままだと、完了の知らせはいつまでも来ないからです。
 
 次は、拡張の設定ページなど、処理中も開いている画面で使う完了待ちの例です。イベント登録後に現在状態も検索し、すでに終わったダウンロードを取りこぼさないようにします。
 
@@ -51,21 +68,110 @@ function waitForDownload(downloadId, timeoutMs = 60000) {
 }
 ~~~
 
-Manifest V3のService Workerは停止・再起動します。長い保存処理をメモリ上のPromiseとタイマーだけに任せず、downloadIdと業務上の保存状態を永続化し、イベント受信時や画面再表示時に照合します。
+Manifest V3のService Worker（拡張の裏で動く処理）は、しばらく使われないと止まり、必要なときに起動し直されます。長い保存処理をメモリ上のPromiseとタイマーだけに任せず、downloadIdと「どのデータを保存したか」という自分のアプリ側の状態を`chrome.storage`などに残し、イベント受信時や画面再表示時に照合します。
+
+## 使用例：開始・完了・保存先を分けて確かめる
+
+次の3つのファイルを1つのフォルダーに置き、`chrome://extensions`でデベロッパーモードをオンにして「パッケージ化されていない拡張機能を読み込む」から読み込みます。上の`waitForDownload`は`wait-for-download.js`という名前で保存します。
+
+```json
+{
+  "manifest_version": 3,
+  "name": "保存テスト",
+  "version": "1.0",
+  "permissions": ["downloads"],
+  "options_page": "options.html"
+}
+```
+
+```html
+<!doctype html>
+<meta charset="utf-8">
+<button id="run">保存テスト</button>
+<pre id="out"></pre>
+<script src="wait-for-download.js"></script>
+<script src="options.js"></script>
+```
+
+```js
+// options.js
+// 希望する保存先（既定のダウンロードフォルダーからの相対パス）
+const REQUESTED = "保存テスト/sample.txt";
+
+document.getElementById("run").addEventListener("click", async () => {
+  const out = document.getElementById("out");
+  out.textContent = "";
+  try {
+    const url = "data:text/plain;charset=utf-8," +
+      encodeURIComponent("保存テスト " + new Date().toISOString());
+    const id = await chrome.downloads.download({
+      url,
+      filename: REQUESTED,
+      saveAs: false,
+      conflictAction: "uniquify"
+    });
+    out.textContent += "開始: downloadId=" + id + "\n";
+
+    const item = await waitForDownload(id, 60000);
+    out.textContent += "完了: " + item.filename + "\n";
+    out.textContent += "希望した保存先: " +
+      (matchesRequested(item.filename, REQUESTED) ? "一致" : "不一致") + "\n";
+  } catch (error) {
+    out.textContent += "失敗: " + error.message + "\n";
+  }
+});
+
+// 実際の保存パスの末尾が、希望した「フォルダー/名前」と合うかを見る。
+// uniquify で付く「 (1)」などの連番は許容する。
+function matchesRequested(actualPath, requested) {
+  const actual = actualPath.replace(/\\/g, "/");
+  const dot = requested.lastIndexOf(".");
+  const base = escapeRegExp(requested.slice(0, dot));
+  const ext = escapeRegExp(requested.slice(dot));
+  return new RegExp("/" + base + "( \\(\\d+\\))?" + ext + "$").test(actual);
+}
+
+function escapeRegExp(text) {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+```
+
+拡張の詳細画面の「拡張機能のオプション」で設定ページを開き、ボタンを押します。正しく保存できると、次のように3行出ます（パスは架空の例です）。2回押すと、2回目は`sample (1).txt`になり、これも「一致」と判定されます。
+
+```text
+開始: downloadId=1
+完了: C:\Users\example\Downloads\保存テスト\sample.txt
+希望した保存先: 一致
+```
+
+どこで止まったかは、出た行で分かります。
+
+- 「開始」も出ない：`download()`自体が失敗している（権限の書き忘れ、`filename`に使えない文字など）
+- 「開始」だけ出て、60秒後に`Download completion timed out`：保存ダイアログで待っているか、ダウンロードが進んでいない
+- 「完了」は出たが「不一致」：保存はできたが、名前やフォルダーが別のものに変えられている（次の節）
 
 ## 実際のファイル名を照合する
 
 `downloads.search`の`filename`は実際の保存パスです。要求した拡張子・サブフォルダーと照合し、不一致なら「完了」と「希望した保存先への保存」を別の状態として表示します。`uniquify`で付く連番など、許容する差も先に決めておきます。
 
-制作時のChrome for Testingでは、他拡張の`onDeterminingFilename`リスナーが関与すると、data URLの既定名へ変わる事例が観測されました。リスナーが存在すれば常に壊れると断定せず、最小の再現用拡張と組み合わせ、片方ずつ無効にして原因を絞ります。
+作者が自動テスト用の Chrome（Chrome for Testing）で試したときは、他の拡張が`onDeterminingFilename`（保存するファイル名を決める直前に呼ばれるイベント）を登録していると、指定した名前が使われず、data URL の既定の名前（`download.txt`のような名前）に変わることがありました。ただし、リスナーがあれば必ず壊れるとは言えません。最小の再現用拡張と組み合わせ、片方ずつ無効にして原因を絞ります。
 
 保存テストは専用の小さなファイルで行います。後片付けも、そのテストで発行したdownloadIdのファイルに限定します。異なるパスになったからといって、既存ファイルを自動削除する設計にはしません。
 
 ## 保存済みの記録とファイルの存在は別にする
 
-利用者が後でファイルを移動・削除しても、拡張の保存記録は残ります。`DownloadItem.exists`や再検索の結果を確認し、必要なら利用者が選択したディレクトリで確認します。
+利用者が後でファイルを移動・削除しても、拡張の保存記録は残ります。`DownloadItem.exists`は情報が古いことがあり、`chrome.downloads.search()`を呼んだときに存在を確かめ直します。必要なら利用者が選択したディレクトリで確認します。
 
-制作時には`file://`のディレクトリ表示を取得する方法も試されましたが、表示HTMLは安定したAPIではなく、権限やブラウザー版にも依存します。ファイル一覧を必要とする製品機能では、File System Access APIなど、アクセス許可と対象範囲が明確な方法を検討します。
+`file://`のフォルダー一覧の画面を読み取ってファイルを確かめる方法も考えられますが、その画面のHTMLは決まった仕様ではなく、権限やブラウザーの版にも左右されます。ファイル一覧を必要とする製品機能では、File System Access APIなど、アクセス許可と対象範囲が明確な方法を検討します。
+
+## 使う場面／使わない場面
+
+- **使う場面**：拡張から自動でファイルを保存していて、「保存されない」「名前やフォルダーが違う」という問い合わせを切り分けたいとき。リリース前に、利用者に近い環境で保存の動きを確かめるとき
+- **使わない場面**：保存先を利用者が毎回選ぶ前提の拡張（ダイアログで待つのが正しい動き）。保存後のファイルを読み書きし続けたい場合は、downloads API ではなく File System Access API で対象のフォルダーの許可をもらう方が向いています
+
+## まとめ
+
+`download()`が成功しても、保存が終わったとは限りません。「開始」「完了」「希望した保存先か」を分けて記録し、完了待ちにはタイムアウトを付け、実際の保存パスを`downloads.search`で照合します。ずれが出たら、保存ダイアログの設定と、ほかの拡張の`onDeterminingFilename`を片方ずつ外して確かめます。
 
 ## 関連記事
 

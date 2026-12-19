@@ -5,35 +5,216 @@ slug: "chrome-extension-filesystem-save"
 tags: ["Chrome拡張機能", "File System Access API", "IndexedDB", "ファイル保存"]
 description: "利用者が選んだフォルダーへChrome拡張から保存する際のハンドル保管、権限再確認、待機中の要求管理、Service Workerでの書き込みを整理します。"
 date: "2026-09-25"
+updated: "2026-12-19"
 ---
 
-Chrome拡張から利用者のローカルフォルダーへファイルを保存したい場合、File System Access APIを使うと保存先を選んでもらえます。保存先のハンドルを保持できても、次回起動時に以前の許可がそのまま使えるとは限りません。
+Chrome拡張から、ダウンロードフォルダーではなく利用者が決めたローカルのフォルダーへファイルを保存したい場合、<Term>File System Access API</Term>を使うと保存先を選んでもらえます。ただし、選んだフォルダーの「ハンドル」（フォルダーを指す参照）を保存しておいても、次にブラウザーを起動したとき、以前の書き込み許可がそのまま使えるとは限りません。
 
-## ハンドルと権限を分けて扱う
+この記事では、ハンドルの保管、許可の確認、許可待ちの間に来た保存要求の扱い、実際の書き込みを別々の段階に分けて組む方法をまとめます。
 
-選択したディレクトリーハンドルはIndexedDBへ保存し、次回はハンドルを復元して権限状態を確認します。権限が必要なら、利用者のクリック操作中にrequestPermissionを呼びます。再起動後の許可状態はブラウザーや環境で異なるため、対象ブラウザーとバージョンを明記して確認します。
+**この記事の前提**
 
-複数の保存要求が権限確認中に来る場合は、要求をPromiseキューに保管し、許可後に順番に処理します。許可前に書き込みを始めたり、無断でフォルダーを選び直したりしない設計にします。
+- 対象：Chrome拡張（Manifest V3）から、利用者が選んだフォルダーへファイルを書き出したい人
+- 必要な知識：拡張機能の Service Worker（裏で動くスクリプト）と、オプションページなどの拡張機能のページの違い
+- 動かす場所：フォルダー選択と許可の確認は拡張機能のページ、書き込みは Service Worker またはそのページ
+- 確認した時期：2026年12月。許可がどれくらい続くかは Chrome の版や設定で変わるため、対象の版で必ず確かめてください
 
-## Service Workerに書き込みを集約する
+## ハンドルと許可を分けて扱う
 
-権限を利用者操作で得た後は、保存処理をService Workerへ集約できます。DOM APIを使わずファイル書き込みだけを行う構成なら、オフスクリーン文書が不要なケースがあります。必要なAPIと権限は対象ブラウザーで確認してください。
+保存先については、次の2つを別のものとして扱います。
 
-~~~js
-const handle = await directoryHandle.getFileHandle(fileName, { create: true });
-const writable = await handle.createWritable();
-try {
-  await writable.write(contents);
-} finally {
-  await writable.close();
+| もの | 保存できるか | 再起動後 |
+|---|---|---|
+| フォルダーのハンドル | IndexedDB（ブラウザー内のデータベース）に保存できる | 取り出せる |
+| 書き込みの許可 | 自分では保存できない | 「もう一度聞く」状態に戻ることが多い |
+
+そのため、次の順番で処理します。
+
+1. 利用者がボタンを押したときに `showDirectoryPicker()` でフォルダーを選んでもらい、ハンドルを IndexedDB に保存する
+2. 保存するときは、ハンドルを取り出して `queryPermission({ mode: 'readwrite' })` で許可の状態を調べる
+3. 結果が `granted` ならそのまま書き込む。`prompt` なら、利用者がボタンを押したときに `requestPermission()` を呼んで許可を取り直す
+
+`showDirectoryPicker()` と `requestPermission()` は、利用者のクリックなどの操作の最中にしか呼べません。操作を受けられない Service Worker からは許可の画面を出せないので、許可を取り直す役はオプションページなどの拡張機能のページに持たせます。ポップアップから呼ぶと、フォルダー選択の画面が出たときにポップアップが閉じてしまうことがあるため、タブで開くページを使う方が安全です。
+
+## 許可待ちの間に来た保存要求をためておく
+
+許可が `prompt` に戻っている間にも、保存の要求は来ることがあります。その場合は、要求を配列（キュー）にためておき、許可が取れたら順番に処理します。
+
+- 許可が取れる前に書き込みを始めない
+- 利用者に断りなく、別のフォルダーを選び直させない
+- 「保存待ちが何件あり、許可が必要」ということを、拡張のアイコンのバッジなどで知らせる
+
+## 使用例：保存先の選択と書き込み
+
+次の5つのファイルを1つのフォルダーに置くと、最小限の拡張機能になります。`chrome://extensions` で「デベロッパー モード」をオンにし、「パッケージ化されていない拡張機能を読み込む」でそのフォルダーを選びます。
+
+**manifest.json**
+
+~~~json
+{
+  "manifest_version": 3,
+  "name": "フォルダー保存の例",
+  "version": "1.0.0",
+  "background": { "service_worker": "background.js", "type": "module" },
+  "options_ui": { "page": "options.html", "open_in_tab": true },
+  "action": {},
+  "permissions": []
 }
 ~~~
 
-ファイル名は利用者データを含めて検証し、パス区切りやOSで禁止された文字を除去します。失敗時には利用者が保存先とファイル名を確認できるメッセージを返します。
+**handle-store.js**（ページと Service Worker の両方から使う）
+
+~~~js
+// IndexedDB にフォルダーのハンドルを1つだけ保存・取得する
+const DB_NAME = 'save-folder';
+const STORE = 'handles';
+const KEY = 'directory';
+
+function openDb() {
+  return new Promise((resolve, reject) => {
+    const req = indexedDB.open(DB_NAME, 1);
+    req.onupgradeneeded = () => req.result.createObjectStore(STORE);
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error);
+  });
+}
+
+export async function saveDirectoryHandle(handle) {
+  const db = await openDb();
+  await new Promise((resolve, reject) => {
+    const tx = db.transaction(STORE, 'readwrite');
+    tx.objectStore(STORE).put(handle, KEY);
+    tx.oncomplete = resolve;
+    tx.onerror = () => reject(tx.error);
+  });
+}
+
+export async function loadDirectoryHandle() {
+  const db = await openDb();
+  return new Promise((resolve, reject) => {
+    const req = db.transaction(STORE).objectStore(STORE).get(KEY);
+    req.onsuccess = () => resolve(req.result || null);
+    req.onerror = () => reject(req.error);
+  });
+}
+~~~
+
+**options.html** と **options.js**（フォルダー選択と、許可の取り直し）
+
+~~~html
+<!doctype html>
+<meta charset="utf-8">
+<button id="pick">保存先フォルダーを選ぶ</button>
+<button id="grant">保存を許可する</button>
+<p id="status"></p>
+<script type="module" src="options.js"></script>
+~~~
+
+~~~js
+import { saveDirectoryHandle, loadDirectoryHandle } from './handle-store.js';
+
+const status = document.getElementById('status');
+
+document.getElementById('pick').addEventListener('click', async () => {
+  const handle = await window.showDirectoryPicker({ mode: 'readwrite' });
+  await saveDirectoryHandle(handle);
+  status.textContent = '保存先：' + handle.name;
+  chrome.runtime.sendMessage({ type: 'permission-ready' });
+});
+
+document.getElementById('grant').addEventListener('click', async () => {
+  const handle = await loadDirectoryHandle();
+  if (!handle) { status.textContent = '先に保存先を選んでください'; return; }
+  // クリックの最中なので、許可の画面を出せる
+  const state = await handle.requestPermission({ mode: 'readwrite' });
+  status.textContent = '許可の状態：' + state;
+  if (state === 'granted') chrome.runtime.sendMessage({ type: 'permission-ready' });
+});
+~~~
+
+**background.js**（保存要求を受けて、許可があれば書き込む）
+
+~~~js
+import { loadDirectoryHandle } from './handle-store.js';
+
+const pending = []; // 許可待ちの保存要求
+
+// ファイル名から、パスの区切りや Windows で使えない文字を取り除く
+function safeFileName(name) {
+  const cleaned = String(name).replace(/[\\/:*?"<>|\u0000-\u001f]/g, '_').trim();
+  return cleaned.slice(0, 100) || 'untitled.txt';
+}
+
+async function writeFile(directoryHandle, fileName, contents) {
+  const handle = await directoryHandle.getFileHandle(safeFileName(fileName), { create: true });
+  const writable = await handle.createWritable();
+  try {
+    await writable.write(contents);
+  } finally {
+    await writable.close(); // close するまでファイルには反映されない
+  }
+}
+
+async function flush() {
+  const dir = await loadDirectoryHandle();
+  if (!dir || (await dir.queryPermission({ mode: 'readwrite' })) !== 'granted') {
+    // 許可が無ければ書かずに待つ。バッジで知らせる
+    chrome.action.setBadgeText({ text: pending.length ? String(pending.length) : '' });
+    return;
+  }
+  while (pending.length) {
+    const job = pending[0];
+    try {
+      await writeFile(dir, job.fileName, job.contents);
+      job.resolve({ ok: true });
+    } catch (e) {
+      job.resolve({ ok: false, error: String(e) });
+    }
+    pending.shift();
+  }
+  chrome.action.setBadgeText({ text: '' });
+}
+
+chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+  if (msg.type === 'save') {
+    pending.push({ fileName: msg.fileName, contents: msg.contents, resolve: sendResponse });
+    flush();
+    return true; // 書き込みが終わってから返事をする
+  }
+  if (msg.type === 'permission-ready') flush();
+});
+~~~
+
+オプションページで保存先を選んだ後、拡張機能のほかのページ（またはそのページの開発者ツールのコンソール）から次を実行すると、選んだフォルダーに `memo.txt` ができます。
+
+~~~js
+chrome.runtime.sendMessage(
+  { type: 'save', fileName: 'memo.txt', contents: 'テスト保存' },
+  (res) => console.log(res) // { ok: true } なら成功
+);
+~~~
+
+ブラウザーを再起動した後に同じことをすると、返事が来ずにアイコンへ件数のバッジが付くことがあります。その場合はオプションページの「保存を許可する」を押すと、たまっていた要求が書き込まれます。
+
+注意点が2つあります。
+
+- Service Worker は、しばらく使われないと止まります。止まると `pending` の中身は消えるので、取りこぼしたくない要求は `chrome.storage.session` などにも控えておきます
+- Service Worker からハンドルを使って書き込めるかどうかは、Chrome の版によって変わる可能性があります。書き込みだけなら画面（DOM）を使わないため、オフスクリーン文書（画面を持たない隠しページ）を用意せずに済む場合がありますが、対象の版で動くことを確かめてから採用してください。動かない場合は、書き込みもオプションページ側で行います
+
+## 失敗したときに利用者が直せるようにする
+
+ファイル名にはページの題名など利用者のデータが入ることがあります。上の `safeFileName` のように、`/` や `\`（フォルダーの区切り）や、Windows で使えない文字を取り除いてから使います。
+
+書き込みに失敗したときは、「どのフォルダーに、どの名前で保存しようとしたか」が分かるメッセージを返します。フォルダーが移動・削除されているなど、利用者が自分で直せる原因が多いからです。
+
+## 使う場面／使わない場面
+
+- **使う場面**：保存のたびに「名前を付けて保存」を出さず、決まったフォルダーへ記録やバックアップを書き続けたいとき
+- **使わない場面**：たまに1ファイルを書き出すだけなら、`chrome.downloads` でダウンロードとして保存する方が、許可の取り直しを考えずに済みます。Chrome 以外のブラウザーでも動かしたい場合も、対応状況が違うため向きません
 
 ## まとめ
 
-ディレクトリーハンドルの保存、権限確認、要求のキューイング、ファイル書き込みを別々の段階にします。権限は永続する前提にせず、再起動後も含めて実機で検証しましょう。
+ハンドルの保存、許可の確認、要求のキュー、ファイルの書き込みを別々の段階にします。ハンドルは保存できても許可は続かない前提で作り、許可の取り直しは利用者の操作があるページで行います。再起動後の動きも含めて、実際の Chrome で確かめましょう。
 
 ## 関連記事
 
