@@ -256,6 +256,7 @@ Public Function GetNumFromArray1D(ByRef Value As Variant, _
 'ValueがArray1Dの何番目の要素に当たるかを取得す
 '20250106
 '20250419 Array1DがEmptyの場合に0を返す
+'20261219 数値と、同じ数字の文字列も一致とみなす
 
 '引数
 'Value  ・・・探索する値
@@ -268,6 +269,11 @@ Public Function GetNumFromArray1D(ByRef Value As Variant, _
     Dim Output As Long
     For I = 1 To N
         If Value = Array1D(I) Then
+            Output = I
+            Exit For
+        ElseIf CStr(Value) = CStr(Array1D(I)) Then
+            '入力規則に「1,2,3」と直接書いたリストは文字列の配列になるため、
+            '数値の入ったセルとも一致するように、文字列にして比べる
             Output = I
             Exit For
         End If
@@ -298,6 +304,7 @@ End Function
 
 Public Function GetCellValidation(ByVal Cell As Range) As Variant
 '20230306
+'20261219 入力規則が無いセルでエラーにならず、Emptyを返すように修正
 '指定されたセルに設定されている入力規則であるリストから一次元配列を取得する｡
 'chatGPTで作成：https://chat.openai.com/chat/b91e48e5-a0b1-48e6-872d-454f9467a52f
 
@@ -314,7 +321,12 @@ Public Function GetCellValidation(ByVal Cell As Range) As Variant
     Dim Output As Variant
     
     ' ValidationオブジェクトのTypeプロパティを確認して、リスト形式かどうかを判定
-    If validation.Type = xlValidateList Then
+    ' 入力規則が無いセルではTypeの取得がエラーになるため、エラーを無視して0のままにする
+    Dim ValidationType As Long
+    On Error Resume Next
+    ValidationType = validation.Type
+    On Error GoTo 0
+    If ValidationType = xlValidateList Then
         ' リスト形式である場合、Formula1プロパティからリストの内容を取得
         Dim Formula As String
         Formula = validation.Formula1
@@ -424,17 +436,22 @@ End Sub
 Public Sub WaitByDoEvents(ByRef MillSecond As Long)
 'Do-Loop内のDoEventsを利用して処理を待機する
 '20251226
+'20261219 0時をまたいでも止まるように修正
 
 '引数
 'MillSecond・・・待ち時間(ミリ秒)
     
     Dim StartTime As Double: StartTime = Timer '開始時間取得
+    Dim Elapsed   As Double '経過時間(秒)
     Do
     
         DoEvents
         
         '待ち時間を超えたら抜ける
-        If Timer - StartTime > MillSecond / 1000 Then
+        'Timerは0時に0へ戻るため、0時をまたいだときは1日分の秒数を足す
+        Elapsed = Timer - StartTime
+        If Elapsed < 0 Then Elapsed = Elapsed + 86400
+        If Elapsed > MillSecond / 1000 Then
             Exit Do
         End If
         
@@ -465,6 +482,11 @@ End Function
 Public Function GetShapePushed() As Shape
 'クリックされたコマンドボタンなどのシェイプを取得する
 '20241202
+'20261219 図形のクリック以外(F5や別のマクロ)から呼ばれた場合はNothingを返す
+
+    '図形のクリックで呼ばれた場合だけ、Application.Callerが図形名(文字列)になる
+    'F5や別のマクロから呼ばれた場合はエラー値になるため、Nothingを返して終了する
+    If TypeName(Application.Caller) <> "String" Then Exit Function
 
     'クリックされたシェイプの取得
     Dim Sheet     As Worksheet: Set Sheet = ActiveSheet

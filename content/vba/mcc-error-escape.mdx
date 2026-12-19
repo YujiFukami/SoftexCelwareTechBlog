@@ -5,6 +5,7 @@ slug: "mcc-error-escape"
 tags: ["Excel VBA", "汎用プロシージャ", "エラー処理", "イミディエイトウィンドウ", "クリップボード"]
 description: "イミディエイトウィンドウからMCCErrorEscapeを実行し、エラー回避用テンプレートをクリップボードへ生成してコードウィンドウへ戻るVBA開発補助プロシージャを解説します。"
 date: "2026-06-01"
+updated: "2026-12-19"
 image: "/articles/vba/mcc-error-escape/workflow.jpg"
 ---
 
@@ -135,7 +136,7 @@ End Sub
 
 - このプロシージャは開発者向けの補助マクロです。業務ロジックそのもののエラー設計を完全に代替するものではありません。
 - クリップボードを使うため、実行直前にコピーしていた内容は上書きされます。
-- `ShowCodeWindow`は`Application.VBE.Windows`、`vbext_wt_CodeWindow`、`vbext_ws_Maximize`を使います。コンパイルエラーになる場合は、VBEの「ツール」→「参照設定」で`Microsoft Visual Basic for Applications Extensibility 5.3`を確認してください。
+- `ShowCodeWindow`は`Application.VBE.Windows`を使うため、トラストセンターの「VBA プロジェクト オブジェクト モデルへのアクセスを信頼する」をオンにしておきます。ウィンドウの種類と状態は数値で判定するように直してあるので、`Microsoft Visual Basic for Applications Extensibility 5.3`の参照設定は無くても動きます（2026年12月に修正）。
 - 環境によっては、Excelのトラストセンターで「VBAプロジェクト オブジェクト モデルへのアクセスを信頼する」の確認が必要になることがあります。
 - `Forms.TextBox.1`を使ってクリップボードへコピーするため、環境によってはMSForms関連の利用可否も確認してください。
 - `On Error GoTo ErrorEscape`で囲む範囲は広げすぎない方が安全です。原因を追いたい処理までまとめて隠してしまうと、デバッグしづらくなります。

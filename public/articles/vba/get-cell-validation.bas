@@ -2,6 +2,7 @@
 
 Public Function GetCellValidation(ByVal Cell As Range) As Variant
 '20230306
+'20261219 入力規則が無いセルでエラーにならず、Emptyを返すように修正
 '指定されたセルに設定されている入力規則であるリストから一次元配列を取得する｡
 'chatGPTで作成：https://chat.openai.com/chat/b91e48e5-a0b1-48e6-872d-454f9467a52f
 
@@ -18,7 +19,12 @@ Public Function GetCellValidation(ByVal Cell As Range) As Variant
     Dim Output As Variant
     
     ' ValidationオブジェクトのTypeプロパティを確認して、リスト形式かどうかを判定
-    If validation.Type = xlValidateList Then
+    ' 入力規則が無いセルではTypeの取得がエラーになるため、エラーを無視して0のままにする
+    Dim ValidationType As Long
+    On Error Resume Next
+    ValidationType = validation.Type
+    On Error GoTo 0
+    If ValidationType = xlValidateList Then
         ' リスト形式である場合、Formula1プロパティからリストの内容を取得
         Dim Formula As String
         Formula = validation.Formula1

@@ -113,11 +113,15 @@ End Sub
 Public Sub ShowCodeWindow()
 'コードウィンドウを表示する
 '20251007
+'20261219 参照設定(VBIDE)が無くても動くように定数を数値に変更、0時をまたいでも止まるように修正
 
     Dim Time As Double: Time = Timer
+    Dim Elapsed As Double
     Do
         DoEvents
-        If (Timer - Time) > 0.05 Then '0.05秒過ぎたら抜ける
+        Elapsed = Timer - Time
+        If Elapsed < 0 Then Elapsed = Elapsed + 86400 '0時をまたいだときは1日分の秒数を足す
+        If Elapsed > 0.05 Then '0.05秒過ぎたら抜ける
             Exit Do
         End If
     Loop
@@ -125,8 +129,10 @@ Public Sub ShowCodeWindow()
     'コードウィンドウを探して表示
     Dim Window As Object
     For Each Window In Application.VBE.Windows
+        '参照設定(VBIDE)が無くても動くように、定数ではなく数値で書く
+        '0：vbext_wt_CodeWindow(コードウィンドウ)、2：vbext_ws_Maximize(最大表示)
         On Error Resume Next
-        If Window.Type = vbext_wt_CodeWindow And Window.WindowState = vbext_ws_Maximize Then
+        If Window.Type = 0 And Window.WindowState = 2 Then
             'コードウィンドウかつ最大表示のものを条件とする
             On Error GoTo 0
 '            Debug.Print Window.Caption '開発確認用

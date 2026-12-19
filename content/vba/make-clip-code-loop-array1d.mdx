@@ -5,6 +5,7 @@ slug: "make-clip-code-loop-array1d"
 tags: ["Excel VBA", "汎用プロシージャ", "コード生成", "一次元配列", "クリップボード"]
 description: "クリップボードにコピーした配列名から、一次元配列をForループするVBAコード雛形を生成し、すぐ貼り付けられる状態にする開発補助プロシージャを解説します。"
 date: "2026-06-02"
+updated: "2026-12-19"
 image: "/articles/vba/make-clip-code-loop-array1d/workflow.jpg"
 ---
 
@@ -100,7 +101,7 @@ MCCLoopArray1D
 - クリップボードの文字列がそのまま配列名としてコードに埋め込まれます。配列名以外の文字列をコピーした状態で実行しないようにします。
 - 実行すると、直前にコピーしていたクリップボード内容は生成コードで上書きされます。
 - `GetClipText`では`DataObject`を使います。VBEの「ツール」→「参照設定」で`Microsoft Forms 2.0 Object Library`が必要になる場合があります。
-- `ShowCodeWindow`は`Application.VBE.Windows`、`vbext_wt_CodeWindow`、`vbext_ws_Maximize`を使います。コンパイルエラーになる場合は、`Microsoft Visual Basic for Applications Extensibility 5.3`の参照設定を確認してください。
+- `ShowCodeWindow`は`Application.VBE.Windows`を使うため、トラストセンターの「VBA プロジェクト オブジェクト モデルへのアクセスを信頼する」をオンにしておきます。ウィンドウの種類と状態は数値で判定するように直してあるので、`Microsoft Visual Basic for Applications Extensibility 5.3`の参照設定は無くても動きます（2026年12月に修正）。
 - 環境によっては、Excelのトラストセンターで「VBAプロジェクト オブジェクト モデルへのアクセスを信頼する」の確認が必要です。
 - 生成されたコードは雛形です。貼り付け後に、`Array1D(I)`の行へ実際の処理を必ず書き足します。
 

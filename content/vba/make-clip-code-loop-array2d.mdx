@@ -5,6 +5,7 @@ slug: "make-clip-code-loop-array2d"
 tags: ["Excel VBA", "汎用プロシージャ", "2次元配列", "配列", "ループ", "クリップボード", "コード生成"]
 description: "クリップボードにコピーした2次元配列の変数名から、UBoundを使った二重ループのVBAコードを自動生成する汎用プロシージャです。配列処理の定型コードを素早く作成できます。"
 date: "2026-06-04"
+updated: "2026-12-19"
 image: "/articles/vba/make-clip-code-loop-array2d/workflow.jpg"
 ---
 
@@ -175,7 +176,7 @@ Call ShowCodeWindowDelay
 - クリップボードに入れる文字列は、基本的に`Array2D`のような配列変数名だけにします。
 - 複数行のコードや余計な文字列をコピーしていると、その文字列がそのまま生成コードへ埋め込まれる可能性があります。
 - `GetClipText`では<Term>DataObject</Term>を使うため、VBEの「ツール」→「参照設定」で`Microsoft Forms 2.0 Object Library`が必要になる場合があります。
-- `ShowCodeWindow`は`Application.VBE.Windows`を参照するため、環境によっては「VBAプロジェクト オブジェクトモデルへのアクセスを信頼する」の設定や、VBE Extensibility系の参照設定が関係する場合があります。
+- `ShowCodeWindow`は`Application.VBE.Windows`を参照するため、「VBAプロジェクト オブジェクトモデルへのアクセスを信頼する」の設定が必要です。ウィンドウの種類と状態は数値で判定するように直してあるので、VBE Extensibility系の参照設定は無くても動きます（2026年12月に修正）。
 - 生成されたコードは雛形です。貼り付け後に`Array2D(I, J)`の行へ実際の処理を書き足してください。
 
 ## 関連記事

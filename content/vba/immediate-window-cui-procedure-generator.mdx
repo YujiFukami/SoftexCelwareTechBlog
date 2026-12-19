@@ -25,7 +25,7 @@ updated: "2026-12-19"
 - 対象：Excel VBAでSubやFunctionを日常的に書いていて、定型入力を減らしたい人
 - 必要なもの：Windows版のExcel（デスクトップ版）。Mac版のExcelでは、`WScript.Shell`やVBEの操作が使えないため動きません
 - 動かす場所：マクロ有効ブック（`.xlsm`）の標準モジュールに貼り、イミディエイトウィンドウから実行します
-- 必要な設定：参照設定2つと、トラストセンターの「VBAプロジェクト オブジェクト モデルへのアクセスを信頼する」（詳しくは後述）
+- 必要な設定：参照設定1つ（`Microsoft Scripting Runtime`）と、トラストセンターの「VBAプロジェクト オブジェクト モデルへのアクセスを信頼する」（詳しくは後述）
 - 確認した時期：2026年12月（記事の内容と配布コードの見直し時点）
 
 ## 使う場面
@@ -139,14 +139,13 @@ End Function
 
 これを標準モジュールに貼り付ければ、まず`MCCP`を実行し、イミディエイトウィンドウ上で`ICMD1 "..."`に入力値を入れていく流れを試せます。
 
-このコードは<Term>Scripting.Dictionary</Term>と<Term>VBIDE</Term>を使うため、VBEの「ツール」→「参照設定」で、少なくとも次の参照を有効にしてから使います。
+このコードは<Term>Scripting.Dictionary</Term>を使うため、VBEの「ツール」→「参照設定」で、次の参照を有効にしてから使います。
 
 - `Microsoft Scripting Runtime`
-- `Microsoft Visual Basic for Applications Extensibility 5.3`
 
-`ShowCodeWindow`では`Application.VBE.Windows`を見てコードウィンドウを探し、`vbext_wt_CodeWindow`や`vbext_ws_Maximize`でウィンドウ種類と状態を判定します。そのため、VBIDE関連の参照がないと、コードウィンドウへ戻す処理でコンパイルエラーになります。
+`ShowCodeWindow`では<Term>VBIDE</Term>の`Application.VBE.Windows`を見てコードウィンドウを探し、ウィンドウの種類が`0`（コードウィンドウ）、状態が`2`（最大化）のものを選びます。以前は`vbext_wt_CodeWindow`や`vbext_ws_Maximize`という定数を使っていたため`Microsoft Visual Basic for Applications Extensibility 5.3`の参照も必要でしたが、2026年12月に数値で書くよう直したので、この参照は無くても動きます（付けたままでも問題ありません）。
 
-![VBIDE参照設定を確認するための補足スクリーンショット](/articles/vba/immediate-window-cui-vbide-reference.png)
+![参照設定画面の例。Microsoft Scripting Runtimeにチェックを入れる](/articles/vba/immediate-window-cui-vbide-reference.png)
 
 <CopyCode language="vba" filename="ImmediateWindowCuiProcedureGenerator.bas" src="/articles/vba/immediate-window-cui-procedure-generator-package.bas" />
 
@@ -172,7 +171,7 @@ End Function
 
 - `SendKeys`はアクティブウィンドウに依存します。別の画面にフォーカスが移っていると、意図しない場所へキー入力が送られる可能性があります。
 - `Dictionary`を早期バインディングで使う場合は、VBEの参照設定で`Microsoft Scripting Runtime`が必要です。参照設定を避けたい場合は、`CreateObject("Scripting.Dictionary")`を使う設計に変えます。
-- `ShowCodeWindow`は`Application.VBE.Windows`を使うため、`Microsoft Visual Basic for Applications Extensibility 5.3`の参照が必要です。さらに、Excelの「ファイル → オプション → トラストセンター → トラストセンターの設定 → マクロの設定」で「VBAプロジェクト オブジェクト モデルへのアクセスを信頼する」をオンにします。オフのままだと、コード生成のあとコードウィンドウへ戻る所でエラーになります。この設定は、ほかのマクロからもVBAのコードを操作できるようにするものなので、開発用のPCでだけオンにします。
+- `ShowCodeWindow`は`Application.VBE.Windows`を使うため、Excelの「ファイル → オプション → トラストセンター → トラストセンターの設定 → マクロの設定」で「VBAプロジェクト オブジェクト モデルへのアクセスを信頼する」をオンにします。オフのままだと、コード生成のあとコードウィンドウへ戻る所でエラーになります。この設定は、ほかのマクロからもVBAのコードを操作できるようにするものなので、開発用のPCでだけオンにします。
 - クリップボードを使うため、実行直前にコピーしていた内容は上書きされます。
 - この仕組みは開発者向けの補助マクロです。一般ユーザーへ配布する業務マクロではなく、自分のVBE操作を速くするための道具として扱うのが向いています。
 - `SendKeys`や画面復帰のタイミングは環境差が出やすいため、処理が不安定な場合は、入力補助部分とコード生成部分を分けて検証します。
