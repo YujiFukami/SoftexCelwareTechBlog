@@ -5,13 +5,21 @@ slug: "chrome-extension-csv-import-export"
 tags: ["Chrome拡張機能", "CSV", "文字コード", "Blob", "データ移行"]
 description: "CSVライブラリやdownloads権限を追加せず、引用符付きCSVの取り込みとExcel向け書き出しを実装する方法、重複防止と検証の要点を解説します。"
 date: "2026-10-04"
+updated: "2026-12-19"
 ---
 
-Chrome拡張に蓄積したデータを移行・バックアップするとき、<Term>CSV</Term>を取り込めるとExcelやスプレッドシートとやり取りしやすくなります。依存ライブラリや`downloads`権限を追加できない場合でも、拡張ページのファイル入力と`Blob`、`<a download>`を使って基本的な入出力を構成できます。
+Chrome拡張に蓄積したデータを移行・バックアップするとき、<Term>CSV</Term>を取り込めるとExcelやスプレッドシートとやり取りしやすくなります。依存ライブラリや`downloads`権限を追加できない場合でも、拡張ページのファイル入力と`Blob`、`<a download>`を使って基本的な入出力を構成できます。この記事では、引用符付きのCSVを読む小さなパーサ、文字コードの判別、Excelで開けるCSVの書き出しを、拡張機能のページで動く形でまとめます。
+
+**この記事の前提**
+
+- 対象：Chrome拡張に貯めたデータを、CSVで取り込んだり書き出したりしたい人。ライブラリや権限を増やしたくない場合
+- 必要なもの：Manifest V3 の拡張機能。CSVの入出力のために足す権限はありません
+- 動かす場所：拡張機能の設定ページ（options page）や、拡張の中のHTMLをタブで開いたページ。Service Worker では動きません
+- 確認した時期：2026年12月。パーサと文字コード判別は Node.js 24 で、引用符・改行・BOM・Shift_JIS を含むデータの往復を確かめました
 
 ## CSVは区切り文字だけで分割しない
 
-CSVでは、カンマや改行を含むフィールドを引用符で囲めます。`text.split(",")`や行ごとの`split("\n")`では、引用符内のカンマ・改行を正しく扱えません。小さなパーサを自作する場合も、引用符、二重化された引用符、CRLF、BOM、閉じられていない引用符を明示的に処理します。
+CSVでは、カンマや改行を含むフィールドを引用符で囲めます。`text.split(",")`や行ごとの`split("\n")`では、引用符内のカンマ・改行を正しく扱えません。たとえば`"会議, 午後"`という1つの値が、`split(",")`では`"会議`と` 午後"`の2つに割れてしまいます。小さなパーサを自作する場合も、引用符、二重化された引用符、CRLF、BOM、閉じられていない引用符を明示的に処理します。
 
 ~~~js
 export function parseCsv(input) {
@@ -98,6 +106,49 @@ export async function readCsvFile(file) {
 
 文字コードを常に推測できるとは限りません。対象の出力元がUTF-8固定なら、推測処理をせずUTF-8だけを受け付ける方が安全です。
 
+## 画面とつなぐ使用例
+
+ここまでの`parseCsv`・`decodeCsv`・`readCsvFile`と、次の節の`escapeCsv`・`downloadCsv`を1つのファイル`csv.js`にまとめ、設定ページから呼び出す例です。拡張機能のページではHTMLの中に直接スクリプトを書けない（Content Security Policy で禁止されている）ため、別ファイルの`options.js`に書きます。
+
+~~~html
+<!-- options.html（manifest.json に "options_page": "options.html" と書く） -->
+<label>CSVを取り込む <input type="file" id="csvFile" accept=".csv,text/csv"></label>
+<button id="exportButton">CSVを書き出す</button>
+<pre id="result"></pre>
+<script type="module" src="options.js"></script>
+~~~
+
+~~~js
+// options.js
+import { readCsvFile, downloadCsv } from "./csv.js";
+
+const result = document.querySelector("#result");
+
+document.querySelector("#csvFile").addEventListener("change", async event => {
+  const file = event.target.files[0];
+  if (!file) return;
+  try {
+    const rows = await readCsvFile(file);
+    result.textContent = `${rows.length}行を読み込みました\n${JSON.stringify(rows.slice(0, 3))}`;
+  } catch (error) {
+    result.textContent = `読み込めませんでした：${error.message}`;
+  }
+  event.target.value = ""; // 同じファイルをもう一度選べるようにする
+});
+
+document.querySelector("#exportButton").addEventListener("click", () => {
+  downloadCsv("sample.csv", [
+    ["日付", "メモ"],
+    ["2026-12-01", "会議, 午後"],
+    ["2026-12-02", '見積の"再"確認'],
+  ]);
+});
+~~~
+
+拡張機能を読み込み直して設定ページを開き、「CSVを書き出す」を押すと`sample.csv`が保存されます。そのファイルを取り込むと、`3行を読み込みました`と、カンマや引用符を含んだ値が元どおり1つの値として表示されれば成功です。
+
+ツールバーのボタンから開く小さな画面（ポップアップ）にファイル選択を置くと、OSや版によってはファイル選択の画面が開いた時点でポップアップが閉じ、処理が途中で止まることがあります。取り込みは、設定ページや拡張のタブで開いたページで行う方が安定します。
+
 ## 取り込みは既存データを守る
 
 各行を保存する前に、レコードのキーを正規化します。既存キーは既定でスキップし、上書きは利用者が明示的に選んだ場合だけ許可します。結果には「追加・更新・スキップ・エラー」の件数を出します。同じCSVを2回読み込んでも件数が増えないテストと、書き出したCSVを再読込した往復テストを用意してください。
@@ -133,6 +184,11 @@ export function downloadCsv(fileName, rows) {
 ~~~
 
 先頭のBOMはExcelでUTF-8 CSVを開くときの文字化けを減らします。実際の利用者が使うExcelのバージョンや取り込み先に合わせ、文字コード・改行コード・長い数値列の扱いを確認してください。
+
+## 使う場面／使わない場面
+
+- **使う場面**：数千行程度までの表を、Excelやスプレッドシートとやり取りしたいとき。依存ライブラリや権限を増やしたくない拡張で、移行やバックアップの入口として使えます
+- **使わない場面**：数十MBを超えるような大きなファイル（一度に全部を文字列にするため、分割して読む仕組みが要ります）や、区切り文字が決まっていない・行ごとに形式が違うファイル。こうした場合は実績のあるCSVライブラリを使う方が安全です。設定やDBを丸ごと移したいだけなら、[JSONでまとめてバックアップする方法](/articles/vanillajs/chrome-extension-full-data-backup-restore)の方が型を保てます
 
 ## まとめ
 

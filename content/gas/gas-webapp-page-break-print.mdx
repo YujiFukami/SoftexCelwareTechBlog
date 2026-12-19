@@ -5,6 +5,7 @@ slug: "gas-webapp-page-break-print"
 tags: ["GAS", "Webアプリ", "印刷", "PDF", "CSS", "google.script.run"]
 description: "GAS Webアプリから改ページ付き帳票を印刷するために、iframe、ポップアップブロック、Chromeの余白設定を回避する実装パターンをまとめます。"
 date: "2026-07-09"
+updated: "2026-12-19"
 ---
 
 ## はじめに
@@ -12,11 +13,21 @@ date: "2026-07-09"
 <Term>Google Apps Script</Term>の<Term>Webアプリ</Term>で、一覧データを「1件1ページ」の帳票として印刷したい場面があります。
 たとえば担当者別、顧客別、案件別の明細を、ページごとに分けてPDF保存したいケースです。
 
-通常のHTMLなら`break-after: page`で済みそうですが、GAS Webアプリではそのままでは効かないことがあります。
+通常のHTMLなら`break-after: page`（この要素の後で改ページする、というCSS）で済みそうですが、GAS Webアプリではそのままでは効かないことがあります。
+この記事では、印刷用のHTMLを別ウィンドウに開いて印刷する方法と、そのときに起きやすいポップアップブロック・余白の問題の避け方をまとめます。
+
+**この記事の前提**
+
+- 対象：GASのWebアプリ（`doGet`で画面を返すもの）から、帳票を印刷したりPDFで保存したりしたい人
+- 必要なもの：Googleアカウントと、Apps Scriptのエディタ（script.google.com）。印刷はパソコン版のChromeを想定しています
+- 動かす場所：`getPrintHtml`などの関数はApps Scriptの`.gs`ファイル、`doPrint`などはWebアプリのHTMLファイルの`<script>`の中です
+- 確認した時期：記事の内容は2026年7月の実装をもとにし、2026年12月に見直しました。ブラウザの印刷やポップアップの動きは、版や設定で変わることがあります
+
+記事の途中のコードは、要点だけを抜き出した抜粋です。そのまま貼って試せる一式は、後半の「そのまま試せる最小の一式」にあります。
 
 ## GAS Webアプリでは改ページが効きにくい理由
 
-GAS Webアプリは、Google側のラッパーページの中にサンドボックスiframeとして描画されます。
+GAS Webアプリは、Google側のラッパーページ（`script.google.com`の外側の画面）の中に、サンドボックスiframe（機能を制限した、ページの中のページ）として描画されます。自分で書いたHTMLは、この内側のページです。
 そのため、`Ctrl + P`で印刷すると外側ページが対象になり、iframe内の改ページ指定が期待どおりに反映されないことがあります。
 
 対策は、印刷用HTMLを別ウィンドウへ展開し、iframeではないトップレベルの文書として印刷することです。
@@ -24,7 +35,9 @@ GAS Webアプリは、Google側のラッパーページの中にサンドボッ�
 ## 印刷HTMLはサーバー側で作る
 
 画面表示用HTMLと印刷用HTMLは分けておくと保守しやすくなります。
-印刷用はGAS側でテンプレート評価し、HTML文字列として返します。
+印刷用はGAS側でテンプレート評価し（`<? ?>`などを含むHTMLファイルに値を流し込んで完成させ）、HTML文字列として返します。
+
+次は抜粋です。`getPrintableRecords_`（印刷するデータを集める）と`buildPrintPages_`（1件の明細を1ページ29行ずつに分ける）は、それぞれのアプリで用意する関数です。`token`は、アプリ側でログインなどに使っている値の例です。
 
 ```js
 function getPrintHtml(token) {
@@ -56,8 +69,13 @@ function doPrintBad() {
 }
 ```
 
-コールバックが走る頃には「ユーザーがクリックした直後」という文脈が切れているためです。
-実務では、印刷用HTMLを先読みしておき、クリック時には同期的にウィンドウを開きます。
+ブラウザは、クリックなどの操作の直後（数秒程度）に開かれた窓だけを「利用者が開いた窓」として許し、それ以外を広告などの勝手な窓としてブロックします。`google.script.run`はサーバーの返事を待つので、コールバックが走る頃にはこの「直後」の時間が過ぎていることがあります。
+そこで、印刷用HTMLを先読みしておき、クリック時には待たずに（同期的に）ウィンドウを開きます。
+
+<figure>
+  <img src="/articles/gas/gas-webapp-page-break-print/popup-timing.png" alt="クリックしてからサーバーに印刷HTMLを頼むとwindow.openがブロックされ、先読みしておけばクリック直後に開けることを示した時間の流れの図" />
+  <figcaption>上はクリックしてからサーバーを待つため、開く頃には「クリック直後」の時間が過ぎてブロックされます。下は先に受け取っておくので、クリックしてすぐ開けます（模式図）。</figcaption>
+</figure>
 
 ```js
 let printHtml = null;
@@ -104,12 +122,18 @@ function doPrint() {
 ```js
 function printInPage() {
   const doc = new DOMParser().parseFromString(printHtml, "text/html");
-  document.getElementById("printArea").innerHTML = doc.body.innerHTML;
+  // body だけを移すと、head にある改ページのCSSが消えるので、<style> も一緒に移す
+  const styles = Array.from(doc.querySelectorAll("style"))
+    .map((el) => el.outerHTML)
+    .join("");
+  document.getElementById("printArea").innerHTML = styles + doc.body.innerHTML;
   window.print();
 }
 ```
 
-この方式では、印刷用HTMLのCSSが本体画面へ影響しないよう、画面用CSSと印刷用CSSの責務を分けます。
+`doc.body.innerHTML`だけを差し込むと、印刷用HTMLの`<head>`に書いた`@page`や`.sheet-page`のCSSが付いてこず、改ページされません。上のように`<style>`も一緒に移します。
+
+この方式では、画面では`printArea`を隠し、印刷のときは`printArea`以外を隠すCSSを、画面側のHTMLに書いておきます（下の最小の一式を参照）。ただし、iframeの中で印刷することに変わりはないので、別ウィンドウほど確実ではありません。あくまで予備の手段です。
 
 ## Chromeの余白最小対策
 
@@ -152,7 +176,143 @@ tr,
 }
 ```
 
-1ページに収まらない場合は、事前に配列をページ単位へ分割しておくと安定します。
+1ページに収まらない場合は、事前に配列をページ単位へ分割しておくと安定します。たとえば1ページ29行と決め、70行の明細なら29行・29行・12行の3ページ分に分けてから、ページごとに`.sheet-page`を出力します。ブラウザ任せの自動改ページより、どこで切れるかが読みやすくなります。
+
+## そのまま試せる最小の一式
+
+新しいApps Scriptのプロジェクトに、次の3つのファイルを作って貼ります（`Index`と`Print`は「＋」→「HTML」で作ります）。データは架空の2社分です。
+
+`コード.gs`
+
+```js
+function doGet() {
+  return HtmlService.createHtmlOutputFromFile("Index").setTitle("印刷テスト");
+}
+
+// 画面から呼ぶので、名前の末尾に _ を付けない
+function getPrintHtml() {
+  const list = [
+    { name: "架空商事", rows: [["りんご", 3], ["みかん", 5]] },
+    { name: "サンプル工業", rows: [["ボルト", 120], ["ナット", 120]] },
+  ];
+  const template = HtmlService.createTemplateFromFile("Print");
+  template.data = { list: list };
+  return template.evaluate().getContent();
+}
+```
+
+`Print.html`（印刷用。1社1ページ）
+
+```html
+<!DOCTYPE html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <style>
+      @page { size: A4 portrait; margin: 10mm 0; }
+      body { font-family: sans-serif; }
+      .sheet-page {
+        margin: 0 10mm 8px;
+        padding: 4px;
+        border: 2px solid #000;
+        break-after: page;
+        page-break-after: always;
+      }
+      .sheet-page:last-child { break-after: auto; page-break-after: auto; }
+      table { width: 100%; border-collapse: collapse; }
+      th, td { border: 1px solid #000; padding: 4px; }
+      thead { display: table-header-group; }
+      tr { break-inside: avoid; page-break-inside: avoid; }
+    </style>
+  </head>
+  <body>
+    <? data.list.forEach(function (rec) { ?>
+    <section class="sheet-page">
+      <h1><?= rec.name ?> 様 明細</h1>
+      <table>
+        <thead><tr><th>品名</th><th>数量</th></tr></thead>
+        <tbody>
+          <? rec.rows.forEach(function (r) { ?>
+          <tr><td><?= r[0] ?></td><td><?= r[1] ?></td></tr>
+          <? }); ?>
+        </tbody>
+      </table>
+    </section>
+    <? }); ?>
+  </body>
+</html>
+```
+
+`Index.html`（画面。印刷ボタンと予備の印刷エリア）
+
+```html
+<!DOCTYPE html>
+<html>
+  <head>
+    <base target="_top" />
+    <style>
+      #printArea { display: none; }
+      @media print {
+        body > :not(#printArea) { display: none; }
+        #printArea { display: block; }
+      }
+    </style>
+  </head>
+  <body>
+    <button id="btnPrint" onclick="doPrint()">印刷準備中</button>
+    <div id="printArea"></div>
+    <script>
+      let printHtml = null;
+
+      document.addEventListener("DOMContentLoaded", () => {
+        const button = document.getElementById("btnPrint");
+        button.disabled = true;
+        google.script.run
+          .withSuccessHandler((html) => {
+            printHtml = html;
+            button.disabled = false;
+            button.textContent = "印刷 / PDF保存";
+          })
+          .withFailureHandler(() => {
+            button.textContent = "印刷を利用できません";
+          })
+          .getPrintHtml();
+      });
+
+      function doPrint() {
+        if (!printHtml) return;
+        const win = window.open("", "_blank");
+        if (!win || !win.document) {
+          printInPage();
+          return;
+        }
+        win.document.open();
+        win.document.write(printHtml);
+        win.document.close();
+        win.focus();
+        setTimeout(() => win.print(), 400);
+      }
+
+      function printInPage() {
+        const doc = new DOMParser().parseFromString(printHtml, "text/html");
+        const styles = Array.from(doc.querySelectorAll("style"))
+          .map((el) => el.outerHTML)
+          .join("");
+        document.getElementById("printArea").innerHTML = styles + doc.body.innerHTML;
+        window.print();
+      }
+    </script>
+  </body>
+</html>
+```
+
+「デプロイ」→「新しいデプロイ」で種類を「ウェブアプリ」にしてデプロイし、表示されたURLを開きます。ボタンが「印刷準備中」から「印刷 / PDF保存」に変われば準備完了です。押すと別のタブが開いて印刷ダイアログが出ます。送信先を「PDFに保存」にすると、プレビューが「架空商事」「サンプル工業」の2ページに分かれていれば成功です。
+
+## 使う場面／使わない場面
+
+- **使う場面**：Webアプリの画面から、利用者が自分で印刷したりPDFに保存したりする帳票（担当者別の明細、案件ごとの指示書など）
+- **使わない場面**：PDFファイルを自動で作ってDriveに保存したり、メールで送ったりしたいとき。ブラウザの印刷は利用者の操作が必要なので、スプレッドシートのテンプレートからPDFを作る方法（関連記事を参照）の方が向いています
+- 用紙の余白や拡大率を厳密にそろえたいときも、ブラウザの印刷設定に左右されるこの方法は向きません
 
 ## 関連記事
 

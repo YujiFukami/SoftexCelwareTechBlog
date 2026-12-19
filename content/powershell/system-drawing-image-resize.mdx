@@ -5,6 +5,7 @@ slug: "system-drawing-image-resize"
 tags: ["PowerShell", "System.Drawing", "画像リサイズ", "PNG", "Windows"]
 description: "ImageMagickなどを追加インストールせず、PowerShellとSystem.DrawingでPNG画像の透過を保ちながら高品質にリサイズする方法を解説します。"
 date: "2026-06-10"
+updated: "2026-12-19"
 ---
 
 ## はじめに
@@ -13,7 +14,14 @@ date: "2026-06-10"
 
 <Term>PowerShell</Term>とWindows環境で利用できる `.NET` の `System.Drawing` を使えば、追加ツールをインストールせずにPNG画像をリサイズできます。
 
-この記事では、元画像のアスペクト比と透過を保ち、同じファイルパスへ上書きするときのファイルロックも避ける実装を紹介します。
+この記事では、元画像のアスペクト比（縦横の比率）と透過を保ち、同じファイルパスへ上書きするときのファイルロックも避ける実装を紹介します。
+
+**この記事の前提**
+
+- 対象：Webサイト用のロゴやアイコンを、追加のソフトなしで縮小したいWindowsの利用者
+- 必要なもの：Windows 10／11に最初から入っている Windows PowerShell 5.1（Windows上の PowerShell 7 でも、同じ書き方で動く想定です）
+- 動かす場所：PowerShellのスクリプトファイル（`.ps1`）として保存し、PowerShellから実行します
+- 確認した時期：2026年12月。Windows 11 の Windows PowerShell 5.1 で、透過の保持と同じパスへの上書きを確かめました
 
 ## この記事で解決できること
 
@@ -25,13 +33,13 @@ date: "2026-06-10"
 
 ## 実装コード
 
-次のスクリプトでは、入力画像を幅600pxへ縮小し、高さは元画像の比率から計算します。
+次のスクリプトでは、入力画像を幅600pxへ縮小し、高さは元画像の比率から計算します。入力と出力のパスは架空の例なので、自分のファイルに書き換えます。
 
 ```powershell
 Add-Type -AssemblyName System.Drawing
 
-$inputPath = "C:\path\in.png"
-$outputPath = "C:\path\out.png"
+$inputPath = "C:\work\images\logo.png"
+$outputPath = "C:\work\images\logo-600.png"
 
 $bytes = [System.IO.File]::ReadAllBytes($inputPath)
 $stream = New-Object System.IO.MemoryStream(,$bytes)
@@ -55,26 +63,55 @@ $graphics.SmoothingMode =
 $graphics.PixelOffsetMode =
   [System.Drawing.Drawing2D.PixelOffsetMode]::HighQuality
 
-$graphics.DrawImage($image, 0, 0, $width, $height)
+# 画像の外周が薄くならないように、端の外側を折り返して補間させる
+$attributes = New-Object System.Drawing.Imaging.ImageAttributes
+$attributes.SetWrapMode([System.Drawing.Drawing2D.WrapMode]::TileFlipXY)
+$destRect = New-Object System.Drawing.Rectangle(0, 0, $width, $height)
+$graphics.DrawImage(
+  $image, $destRect, 0, 0, $image.Width, $image.Height,
+  [System.Drawing.GraphicsUnit]::Pixel, $attributes
+)
 $bitmap.Save($outputPath, [System.Drawing.Imaging.ImageFormat]::Png)
 
+$attributes.Dispose()
 $graphics.Dispose()
 $bitmap.Dispose()
 $image.Dispose()
 $stream.Dispose()
+
+Write-Output "保存しました: $outputPath ($width x $height px)"
 ```
 
 `$width` を変更すれば、必要な出力幅へ調整できます。高さは元画像の縦横比から算出されるため、画像が不自然に引き伸ばされません。
 
+### 動かし方
+
+1. 上のコードをメモ帳などに貼り、`resize-png.ps1` という名前で保存します（文字コードは「UTF-8（BOM付き）」にすると、Windows PowerShell 5.1 でも日本語が文字化けしません）
+2. 保存したフォルダでPowerShellを開き、次のように実行します
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\resize-png.ps1
+```
+
+`保存しました: C:\work\images\logo-600.png (600 x 134 px)` のように表示され、出力先にPNGができれば成功です。`-ExecutionPolicy Bypass` は、スクリプトの実行が制限されているPCでも、このとき1回だけ実行を許す指定です。
+
+パスは、上の例のように `C:\` から始まるフルパスで書きます。`.\logo.png` のような相対パスを渡すと、.NET はPowerShellの今いるフォルダではなく、別のフォルダ（PowerShellを起動したときのフォルダなど）を基準に探すことがあり、「ファイルが見つからない」エラーになります。
+
+### 外周が薄くなるのを防ぐ理由
+
+`DrawImage` で縮小すると、高品質な補間（`HighQualityBicubic`）は、画像の端のさらに外側の色も参照します。何も指定しないと外側は「透明」として扱われるため、出力画像の外周1〜2pxが半透明になり、白い背景に置くと縁が薄く見えます。
+
+`ImageAttributes` の `SetWrapMode(TileFlipXY)` を指定すると、外側を「画像を折り返したもの」として補間するので、外周の色が元のまま残ります。この環境で、上端に不透明な帯がある400×200pxの画像を100×50pxに縮小して比べたところ、指定なしでは角の不透明度が255中220まで下がり、指定ありでは255のままでした（2026年12月）。
+
 ## ファイルロックを避ける理由
 
-`System.Drawing.Image::FromFile()` で画像を開くと、画像オブジェクトを破棄するまで元ファイルがロックされます。
+`System.Drawing.Image::FromFile()` で画像を開くと、画像オブジェクトを破棄するまで元ファイルがロックされます（ほかのプログラムが書き換えられないように、ファイルがつかまれたままになります）。
 
 ```powershell
 $image = [System.Drawing.Image]::FromFile($inputPath)
 ```
 
-この状態で入力パスと同じ場所へ保存しようとすると、上書きに失敗することがあります。
+この状態で入力パスと同じ場所へ保存しようとすると、上書きに失敗します。この環境では「GDI+ で汎用エラーが発生しました。」（英語版では `A generic error occurred in GDI+.`）というエラーになりました。
 
 そこで、実装コードでは `ReadAllBytes()` でファイル内容をメモリへ読み込み、`MemoryStream` から画像を生成しています。
 
@@ -111,7 +148,7 @@ JPEGには透過情報を保存できません。透過が必要なロゴやア�
 
 ## 正方形サイズへリサイズする
 
-ファビコンなどを正方形へ変換する場合は、幅と高さへ同じ値を指定します。
+ファビコンなどを正方形へ変換する場合は、幅と高さへ同じ値を指定します。次は、上の実装コードの `$bitmap` の作成から `DrawImage` までを置き換える部分だけの抜粋です（外周対策の `$attributes` は省いています）。
 
 ```powershell
 $size = 512
@@ -142,7 +179,7 @@ PowerShellコードを `-Command` へ直接渡す場合は、Bash側で `$変数
 
 ## リサイズ例
 
-実際の画像では、次のようにファイルサイズを減らせます。
+ある作業で使った画像では、次のようにファイルサイズが減りました。減り方は画像の中身（色数や模様）によって大きく変わるので、目安として見てください。
 
 | 用途 | 変換前 | 変換後 |
 |---|---|---|
@@ -156,10 +193,16 @@ PowerShellコードを `-Command` へ直接渡す場合は、Bash側で `$変数
 
 - `Image::FromFile()` は元ファイルをロックするため、上書きが必要なら `ReadAllBytes()` と `MemoryStream` を使う
 - 透過を保つには `Format32bppArgb`、`Clear(Transparent)`、PNG保存を組み合わせる
-- `Graphics`、`Bitmap`、`Image`、`MemoryStream` は処理後に `Dispose()` する
+- `ImageAttributes`、`Graphics`、`Bitmap`、`Image`、`MemoryStream` は処理後に `Dispose()` する
 - 元画像が正方形でない状態で幅と高さを同じ値へ変換すると、画像が変形する
 - 重要な元画像へ直接上書きする前に、別の出力パスで結果を確認する
 - `System.Drawing` は主にWindows環境向けとして扱い、クロスプラットフォーム用途では別ライブラリを検討する
+
+## 使う場面／使わない場面
+
+- **使う場面**：ロゴやアイコンを数枚だけ縮小したい、会社のPCで追加ソフトを入れられない、ビルドやバッチの途中で画像を1回縮小したい
+- **使わない場面**：数百枚をまとめて変換する、WebPやAVIFで出力したい、Linuxのサーバーで動かしたい。こうした場合は、ImageMagick や Node.js の sharp など、画像処理専用の道具の方が速く、形式も多く扱えます
+- 写真をJPEGで小さくしたいときは、PNGで保存すると逆に重くなることがあります。保存形式を `Jpeg` にし、画質を指定する方法を別に使います
 
 ## 関連記事
 

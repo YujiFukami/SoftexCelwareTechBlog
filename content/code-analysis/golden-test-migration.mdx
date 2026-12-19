@@ -5,13 +5,21 @@ slug: "golden-test-migration"
 tags: ["CodeAnalysis", "GoldenTest", "Migration", "Testing", "Diff"]
 description: "既存システムの解析結果を正解データとして保存し、新実装の出力とdiffで比較する移植検証パターンです。"
 date: "2026-05-09"
+updated: "2026-12-19"
 ---
 
 ## はじめに
 
 既存システムを別言語や別アーキテクチャへ移植するとき、もっとも怖いのは「動いているように見えるが、細かい解析結果が変わっている」状態です。画面で数件確認しただけでは、大きな解析エンジンの品質は保証できません。
 
-そこで使えるのがゴールデンテストです。ゴールデンとは、比較対象になる正解データのことです。旧版の出力を<Term>JSON</Term>などで保存し、新版の出力と機械的にdiffします。
+そこで使えるのがゴールデンテストです。ゴールデンとは、比較対象になる正解データのことです。旧版の出力を<Term>JSON</Term>などで保存し、新版の出力と機械的にdiff（2つのファイルの違う行だけを並べて見せる比較）します。
+
+**この記事の前提**
+
+- 対象：動いている既存ツールを、別の言語や別の作りに移植・作り直していて、「結果が変わっていないこと」を確かめたい人
+- 例に使う環境：旧版はExcel VBA、新版はC#（Json.NET を使用）、比較は Node.js と `diff` コマンド（Git Bash など）。言語が違っても、考え方はそのまま使えます
+- 動かす場所：JSONを書き出すコードは旧版・新版それぞれの中、整形と比較は手元のパソコンのコマンドラインです
+- 確認した時期：2026年12月。整形と比較の手順は、架空の小さなJSONで動かして確かめました。VBAとC#のコードは、考え方を示す抜粋です
 
 ## こんな場面で使えます
 
@@ -39,9 +47,12 @@ golden.json
 actual.json
 
 diff golden.json actual.json
+（実際には、両方を同じ形に整えてから diff します）
 ```
 
 まず旧版に、一時的な<Term>JSON</Term>出力機能を追加します。最終製品に残す必要はありません。移植検証のためだけの出口です。
+
+次のコードは抜粋です。解析結果を入れた配列`procs`とその件数`procCount`、UTF-8でファイルに書く`WriteUtf8Text`は、旧版のツール側にある前提で省いています。
 
 ```vb
 Public Sub ExportAnalysisJson(ByVal outPath As String)
@@ -62,7 +73,9 @@ Public Sub ExportAnalysisJson(ByVal outPath As String)
 End Sub
 ```
 
-新版にも同じ意味の<Term>JSON</Term>出力を用意します。
+名前や値に`"`や`\`が入る可能性がある項目（定数の値など）を出すときは、JSONとして壊れないように、その文字の前に`\`を付ける処理を足します。
+
+新版にも同じ意味の<Term>JSON</Term>出力を用意します。こちらも抜粋で、`VbProject`は新版の解析結果のクラスです。`using System.IO;`、`using System.Linq;`、`using Newtonsoft.Json;`が必要です。
 
 ```csharp
 public static class GoldenDumper
@@ -90,12 +103,59 @@ public static class GoldenDumper
 }
 ```
 
-最後にCLIやテストから比較します。
+`kind`や`access`は、旧版と新版で同じ文字になるようにそろえます。たとえば旧版が`"Sub"`、新版の列挙型の名前が`"SubProcedure"`なら、どちらかに変換表を入れないと、全件が差分になります。
+
+### 比較の前に、両方を同じ形に整える
+
+上の2つのコードは、そのままでは書き出し方が違います。旧版は1行のJSONで、手続きも見つけた順のまま、新版は改行とインデント付きで名前順です。このまま`diff`すると、中身が同じでも全行が違うと出てしまいます。
+
+そこで、両方のファイルを同じ規則で整えてから比べます。次のスクリプトは、キーの並びをアルファベット順に、`procedures`を名前順にそろえ、2文字インデントで書き出します。`normalize-json.mjs`という名前で保存します（Node.js 18以降）。
+
+```javascript
+// 使い方: node normalize-json.mjs 入力.json 出力.json
+// キーの順番をアルファベット順にそろえ、procedures を name 順に並べ、2文字インデントで書き出す
+import { readFileSync, writeFileSync } from "node:fs";
+
+const [, , inPath, outPath] = process.argv;
+const text = readFileSync(inPath, "utf8").replace(/^\uFEFF/, ""); // 先頭のBOMを外す
+const data = JSON.parse(text);
+
+function sortKeys(value) {
+  if (Array.isArray(value)) return value.map(sortKeys);
+  if (value && typeof value === "object") {
+    return Object.fromEntries(
+      Object.keys(value).sort().map((key) => [key, sortKeys(value[key])])
+    );
+  }
+  return value;
+}
+
+if (Array.isArray(data.procedures)) {
+  data.procedures.sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+}
+
+writeFileSync(outPath, JSON.stringify(sortKeys(data), null, 2) + "\n", "utf8");
+```
+
+最後にCLIやテストから比較します。`Sample.GoldenTest`は、新版の解析結果を書き出すための小さなコンソールアプリ（架空の名前）です。
 
 ```bash
-dotnet run --project Kaiso.GoldenTest -- TestSample.bas actual.json
-diff golden_TestSample.json actual.json
+dotnet run --project Sample.GoldenTest -- TestSample.bas actual.json
+node normalize-json.mjs golden_TestSample.json golden.norm.json
+node normalize-json.mjs actual.json actual.norm.json
+diff golden.norm.json actual.norm.json
 ```
+
+違いがなければ何も表示されません。たとえば旧版で`Public`だった手続きが新版で`Friend`になっていれば、次のように違う行だけが出ます。
+
+```text
+9c9
+<       "access": "Public",
+---
+>       "access": "Friend",
+```
+
+`diff`がない環境では、`git diff --no-index golden.norm.json actual.norm.json`でも同じように比べられます。
 
 ## 設計のポイント
 
@@ -111,11 +171,11 @@ Phase 5: declarations, constants, enums
 
 まずは「手続きの集合が同じか」を確認します。ここが安定してから、行番号、引数、戻り値、参照グラフへ進めます。いきなり完全一致を目指すと、差分が多すぎて原因を追えなくなります。
 
-<Term>JSON</Term>は差分が読みやすい形式にします。インデント、改行、並び順を固定してください。
+<Term>JSON</Term>は差分が読みやすい形式にします。インデント、改行、並び順を固定してください。上の整形スクリプトを両方に通せば、書き出し側の違いを気にせずにそろえられます。
 
 ## 注意点・ハマりポイント
 
-- 出力順を固定しないと、実質同じ結果でもdiffが大きくなります。`OrderBy` を入れて安定化します。
+- 出力順を固定しないと、実質同じ結果でもdiffが大きくなります。新版の`OrderBy`のように書き出し側で並べるか、比較の前に整形スクリプトで並べ直して安定化します。片方だけ並べても、もう片方が並んでいなければ差分は消えません。
 - 旧版側の<Term>JSON</Term>出力は一時的な検証機能として扱います。本番リリースに不要なら残しません。
 - 小さな手作りサンプルと、実際の中規模ファイルの両方を用意します。小さいサンプルは修正の即時確認、大きいサンプルは網羅性の確認に使います。
 - 差分が大きいときは、先頭100行だけ見るなど、頻出パターンから直します。
@@ -125,6 +185,13 @@ Phase 5: declarations, constants, enums
 ## 実際の活用事例
 
 VBA製の解析ツールをC#へ移植する際、旧版の解析結果を<Term>JSON</Term>で保存し、新版の<Term>Parser</Term>と<Term>Resolver</Term>の出力と比較しました。最初は手続き名、種類、アクセス修飾子だけを合わせ、その後に行番号や呼び出し関係へ広げることで、段階的に移植品質を上げられました。
+
+## 使う場面／使わない場面
+
+- 使う：旧版がきちんと動いていて、その結果を新版でも変えたくない移植や作り直し。解析結果や計算結果のように、入力が同じなら出力も同じになる処理
+- 使わない：出力に日時、乱数、毎回変わるIDが入る処理。そのままでは毎回差分が出るので、比較の前にその項目を外すか、固定値に置き換えます
+- 使わない：画面の見た目や操作の手ごたえ。JSONにしにくいものは、画面の比較や手動テストで確かめます
+- 使わない：旧版の結果そのものが信用できない場合。旧版の出力を正解にすると、誤りまで新版へ写すことになります。仕様から期待値を作るテストの方が向いています
 
 ## まとめ
 

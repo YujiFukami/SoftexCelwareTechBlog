@@ -5,15 +5,28 @@ slug: "chrome-extension-full-data-backup-restore"
 tags: ["Chrome拡張機能", "バックアップ", "IndexedDB", "データ移行", "JSON"]
 description: "機能ごとに分かれたchrome.storage.localとIndexedDBを一つのファイルへ書き出し、スキーマや複合データ型を保ちながら安全に復元する設計を紹介します。"
 date: "2026-10-22"
+updated: "2026-12-19"
 ---
 
 複数の機能を持つ<Term>Chrome拡張機能</Term>では、設定は`chrome.storage.local`、履歴や分析データは複数の<Term>IndexedDB</Term>に分かれていることがあります。機種変更や再インストールのたびに機能ごとの書き出し処理を用意すると、機能追加時の対応漏れが起きやすくなります。
 
-共通のバックアップ処理が各データベースのスキーマとレコードを記録し、必要な型を変換すれば、機能ごとに保存処理を重複実装せずに済みます。
+共通のバックアップ処理が、各データベースの構造（どんな保存場所と検索用の索引があるか。以下「スキーマ」）とレコードを記録し、必要な型を変換すれば、機能ごとに保存処理を重複実装せずに済みます。この記事では、1つのJSONファイルへの書き出し方と、戻すときに守ることを順に説明します。
+
+**この記事の前提**
+
+- 対象：設定とIndexedDBの両方にデータを持つChrome拡張を作っていて、別のPCへの移行や再インストールに備えたい人
+- 必要なもの：Manifest V3 の拡張機能。`chrome.storage.local`を使うなら`storage`権限。ファイルの書き出し・読み込みには追加の権限は要りません
+- 動かす場所：拡張機能のページ（設定ページや、拡張の中のHTMLをタブで開いたもの）。Service Worker では動かしません（理由は後半）
+- 確認した時期：2026年12月。書き出しのコードは、普通のWebページの上で`chrome`の部分を差し替えて、ヘッドレスのChromeで動作を確かめました
+
+<figure>
+  <img src="/articles/vanillajs/chrome-extension-full-data-backup-restore/backup-restore-flow.png" alt="左に chrome.storage.local と2つのIndexedDB、中央に書き出すJSONファイルの中身、右に復元の5つの手順を並べた図。復元の途中で失敗したら、手順2で保存した状態へ戻す" />
+  <figcaption>設定と複数のDBを1つのJSONにまとめ、戻すときは「今の状態を保存してから入れ替える」順番にします。</figcaption>
+</figure>
 
 ## バックアップ形式を先に決める
 
-ファイルには形式バージョン、拡張機能のバージョン、作成日時、設定値、各データベースのバージョンとストア定義、レコードを含めます。IndexedDBのストアはキーが値の中にない場合もあるため、カーソルの`primaryKey`と`value`を組にして保存します。
+ファイルには形式バージョン、拡張機能のバージョン、作成日時、設定値、各データベースのバージョンとストア定義、レコードを含めます。IndexedDBのストア（表にあたる保存場所）はキーが値の中にない場合もあるため、カーソルの`primaryKey`と`value`を組にして保存します。
 
 ~~~js
 const backup = {
@@ -45,11 +58,11 @@ function describeStore(store) {
 }
 ~~~
 
-`indexedDB.databases()`でDB名とバージョンを列挙し、各DBを開いてスキーマと全レコードを読みます。すでに閉じた・削除済みのDBを開くと空のDBを新規作成してしまうため、列挙結果にあることを確かめてから開きます。
+`indexedDB.databases()`でDB名とバージョンを列挙し、各DBを開いてスキーマと全レコードを読みます。すでに閉じた・削除済みのDBを開くと空のDBを新規作成してしまうため、列挙結果にあることを確かめてから開きます。列挙したあとで消えた場合に備えて、開くときに作成が始まったら中止する手も使えます（下の完成例の`openExisting`）。
 
 ## JSONにできない値は型付きで変換する
 
-JSONでは`Date`、`Blob`、`ArrayBuffer`の型情報がそのまま保たれません。型タグを付け、読み込み時に元の型へ戻せる形式にします。`FileSystemHandle`などシリアライズできない値は、黙って消さずに除外件数を報告します。
+JSONでは`Date`、`Blob`、`ArrayBuffer`の型情報がそのまま保たれません。たとえば`Date`は`JSON.stringify`で文字列になり、読み込んだときには日付ではなくただの文字列として戻ります。そこで型の印（型タグ）を付け、読み込み時に元の型へ戻せる形式にします。`FileSystemHandle`などシリアライズできない値は、黙って消さずに除外件数を報告します。
 
 ~~~js
 const TYPE_TAG = "__extensionBackupType";
@@ -68,11 +81,163 @@ async function encodeValue(value) {
 }
 ~~~
 
-実装では配列や入れ子オブジェクトを再帰的に処理し、`Blob`の非同期変換も待つ必要があります。タグ名の衝突、ファイルサイズ上限、未知の型タグも扱いを決めてください。バックアップファイルは利用者の業務データを含むため、保管・共有に注意を促します。
+上は考え方を示す抜粋です。実装では配列や入れ子オブジェクトを再帰的に処理し、`Blob`の非同期変換も待つ必要があります（次の完成例を参照）。タグ名の衝突、ファイルサイズ上限、未知の型タグも扱いを決めてください。バックアップファイルは利用者の業務データを含むため、保管・共有に注意を促します。
+
+## 書き出しの完成例
+
+ここまでの部品をまとめ、書き出しまで通して動く形にしたものです。`backup-export.js`として拡張機能のフォルダに置きます。上の`describeStore`も同じファイルに入れてください（ここでは省略しています）。
+
+~~~js
+// backup-export.js（拡張機能のページから読み込む）
+const TYPE_TAG = "__extensionBackupType";
+
+function bytesToBase64(bytes) {
+  let binary = "";
+  for (let i = 0; i < bytes.length; i += 0x8000) {
+    binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+  }
+  return btoa(binary);
+}
+
+async function blobToBase64(blob) {
+  return bytesToBase64(new Uint8Array(await blob.arrayBuffer()));
+}
+
+async function encodeValue(value, report) {
+  if (value instanceof Date) {
+    return { [TYPE_TAG]: "Date", value: value.toISOString() };
+  }
+  if (value instanceof ArrayBuffer) {
+    return { [TYPE_TAG]: "ArrayBuffer", data: bytesToBase64(new Uint8Array(value)) };
+  }
+  if (value instanceof Blob) {
+    return { [TYPE_TAG]: "Blob", mime: value.type, data: await blobToBase64(value) };
+  }
+  if (Array.isArray(value)) {
+    const items = [];
+    for (const item of value) items.push(await encodeValue(item, report));
+    return items;
+  }
+  if (value !== null && typeof value === "object") {
+    const proto = Object.getPrototypeOf(value);
+    if (proto !== Object.prototype && proto !== null) {
+      report.skipped += 1; // Map、型付き配列、FileSystemHandle など。この例では入れない
+      return null;
+    }
+    const result = {};
+    for (const [key, item] of Object.entries(value)) {
+      result[key] = await encodeValue(item, report);
+    }
+    return result;
+  }
+  return value;
+}
+
+function openExisting(name, version) {
+  return new Promise((resolve, reject) => {
+    const request = indexedDB.open(name, version);
+    // 列挙したあとで消えていた場合はここが呼ばれる。空のDBを作らずに中止する
+    request.onupgradeneeded = () => request.transaction.abort();
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+}
+
+function readAllRecords(store) {
+  return new Promise((resolve, reject) => {
+    const records = [];
+    const request = store.openCursor();
+    request.onsuccess = () => {
+      const cursor = request.result;
+      if (!cursor) return resolve(records);
+      records.push({ key: cursor.primaryKey, value: cursor.value });
+      cursor.continue();
+    };
+    request.onerror = () => reject(request.error);
+  });
+}
+
+async function dumpDatabase(name, version, report) {
+  const db = await openExisting(name, version);
+  try {
+    const stores = [];
+    for (const storeName of db.objectStoreNames) {
+      const store = db.transaction(storeName, "readonly").objectStore(storeName);
+      const schema = { name: storeName, ...describeStore(store) };
+      const rawRecords = await readAllRecords(store);
+      // Blob の変換を待つ間にトランザクションが終わるため、読み終えてから変換する
+      const records = [];
+      for (const { key, value } of rawRecords) {
+        records.push({
+          key: await encodeValue(key, report),
+          value: await encodeValue(value, report),
+        });
+      }
+      stores.push({ ...schema, records });
+    }
+    return stores;
+  } finally {
+    db.close();
+  }
+}
+
+export async function createBackup() {
+  const report = { skipped: 0 };
+  const backup = {
+    formatVersion: 1,
+    extensionVersion: chrome.runtime.getManifest().version,
+    exportedAt: new Date().toISOString(),
+    storageLocal: await encodeValue(await chrome.storage.local.get(null), report),
+    databases: [],
+  };
+  for (const { name, version } of await indexedDB.databases()) {
+    backup.databases.push({
+      name,
+      version,
+      stores: await dumpDatabase(name, version, report),
+    });
+  }
+  return { backup, skipped: report.skipped };
+}
+
+export function downloadBackup(backup) {
+  const json = JSON.stringify(backup, null, 2);
+  const url = URL.createObjectURL(new Blob([json], { type: "application/json" }));
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `extension-backup-${backup.exportedAt.slice(0, 10)}.json`;
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(url), 10_000);
+}
+~~~
+
+呼び出す側は、拡張機能のページのボタンに結び付けます。拡張機能のページではHTMLの中に直接スクリプトを書けない（Content Security Policy で禁止されている）ため、別ファイルにします。
+
+~~~html
+<!-- backup.html（拡張機能のフォルダに置き、拡張のタブで開く） -->
+<button id="exportButton">バックアップを書き出す</button>
+<p id="message"></p>
+<script type="module" src="backup-page.js"></script>
+~~~
+
+~~~js
+// backup-page.js
+import { createBackup, downloadBackup } from "./backup-export.js";
+
+document.querySelector("#exportButton").addEventListener("click", async () => {
+  const { backup, skipped } = await createBackup();
+  downloadBackup(backup);
+  const count = backup.databases.length;
+  document.querySelector("#message").textContent =
+    `${count}個のDBを書き出しました。書き出せなかった値：${skipped}件`;
+});
+~~~
+
+ボタンを押すと`extension-backup-2026-12-19.json`のような名前でダウンロードされ、画面にDBの数と除外した件数が出れば成功です。ファイルを開くと、`Date`の値が`{"__extensionBackupType": "Date", "value": "2026-12-01T09:00:00.000Z"}`のように型の印付きで入っています。復元側の処理（型の印から元の型へ戻し、ストアを作り直す処理）は長くなるため、この記事では手順だけを次の節で示します。
 
 ## 復元は全置換と直前状態の保護をセットにする
 
-インポートをマージにすると、同じキーの値がどちらを正とするのか曖昧になります。全置換にする場合は、処理の直前に現在の状態を別スナップショットとして保存し、失敗時に戻せる経路も用意します。
+インポートをマージにすると、同じキーの値がどちらを正とするのか曖昧になります。全置換にする場合は、処理の直前に現在の状態を別スナップショット（その時点の中身の写し）として保存し、失敗時に戻せる経路も用意します。
 
 復元時の基本的な確認順は次のとおりです。
 
@@ -82,7 +247,7 @@ async function encodeValue(value) {
 4. ストアが存在しないDBではバックアップ定義から作成し、対象レコードを復元する
 5. 件数と型を確認してから、画面やService Workerの状態を再初期化する
 
-DBのバージョンは下げられないため、新しい版で作ったバックアップを古い拡張へ戻そうとすると`VersionError`になることがあります。バックアップ作成元の拡張バージョンを保存し、互換性が確認できないファイルは復元前に警告または拒否します。また、設定と複数DBを一括で完全に原子的更新することはできないため、途中失敗・ロールバックの動作も検証します。
+DBのバージョンは下げられないため、新しい版で作ったバックアップを古い拡張へ戻そうとすると`VersionError`になることがあります。バックアップ作成元の拡張バージョンを保存し、互換性が確認できないファイルは復元前に警告または拒否します。また、設定と複数DBを一括で完全に原子的更新（全部成功するか、全部なかったことになるかのどちらか）することはできないため、途中失敗・ロールバックの動作も検証します。
 
 ## 復元対象から除くデータを定義する
 
@@ -92,7 +257,7 @@ DBのバージョンは下げられないため、新しい版で作ったバッ
 
 拡張ページでは、JSONの`Blob`と`<a download>`で書き出し、`<input type="file">`で読み込みできます。Service WorkerにはDOMがないため、ファイル選択やリンククリックは拡張ページの操作から行います。専用のダウンロードAPIを使わない方式では`downloads`権限を追加せずに済みます。
 
-Chrome for TestingとCDPを使い、次の経路を別々に検証します。
+Chrome for TestingとCDP（Chrome DevTools Protocol。プログラムからChromeを操作する仕組み）を使い、次の経路を別々に検証します。
 
 - 既存データを書き出し、バックアップ内容と件数を確認する
 - データを変更した後に復元し、値・キー・型が戻ることを確認する
@@ -101,6 +266,11 @@ Chrome for TestingとCDPを使い、次の経路を別々に検証します。
 - 復元に失敗したとき、直前の状態へ戻れることを確認する
 
 `chrome.storage.local`と拡張オリジン内のデータベース共有については[ChromeのStorage and cookiesガイド](https://developer.chrome.com/docs/extensions/develop/concepts/storage-and-cookies)を参照してください。CSV形式で人が読み書きする用途なら、[権限を増やさずCSVを扱う方法](/articles/vanillajs/chrome-extension-csv-import-export)、日次データのキー設計なら[IndexedDBへの日次データ保存](/articles/vanillajs/chrome-extension-indexeddb-daily-records)も関連します。
+
+## 使う場面／使わない場面
+
+- **使う場面**：機能ごとに設定やDBが増えていく拡張で、「全部まとめて別のPCへ移したい」「入れ直す前に退避したい」とき。機能を足しても、書き出し処理を直さずに済みます
+- **使わない場面**：人がExcelなどで開いて直したいデータ（CSVの方が向きます）や、数百MBを超えるような大きなデータ（JSONに入れるとメモリを大きく使います。分けて書き出すか、取り直せるキャッシュは対象から外します）。複数の端末で常に同じ状態にしたいなら、ファイルのやり取りではなく同期の仕組みを検討します
 
 ## まとめ
 

@@ -5,21 +5,123 @@ slug: "chrome-extension-monthly-reminders"
 tags: ["Chrome拡張機能", "alarms", "通知", "Service Worker"]
 description: "毎月の指定日や月末に通知するChrome拡張で、ワンショットalarm、Service Worker再起動、取りこぼしの補完、重複通知防止を設計する方法を紹介します。"
 date: "2026-09-25"
+updated: "2026-12-19"
 ---
 
-Chrome拡張のService Workerは常時起動しているとは限りません。毎月の通知をタイマーだけで待つと、停止中に予定時刻を過ぎたときの扱いが不明確になります。
+Chrome拡張のService Worker（拡張機能の裏で動くスクリプト）は常時起動しているとは限りません。毎月の通知をタイマーだけで待つと、停止中に予定時刻を過ぎたときの扱いが不明確になります。
+
+この記事では、「毎月末日の9時」のような予定を、1回分ずつのアラームに置き換えて登録する方法と、ブラウザーを閉じていた間に過ぎた予定をどう扱うかを、そのまま動くコードでまとめます。
+
+**この記事の前提**
+
+- 対象：毎月決まった日に知らせるChrome拡張を作る人
+- 必要なもの：Manifest V3 の拡張機能と、`alarms`・`notifications`・`storage`の3つの権限
+- 動かす場所：日付の計算は普通のJavaScriptのファイルで、Node.js でもテストできます。アラームと通知の処理は Service Worker（`background.js`）に書きます
+- 確認した時期：2026年12月。日付の計算と、取りこぼしたときの動きは、Node.js 24 で Chrome の API を差し替えて確かめました
 
 ## 月次予定を一回分のalarmに変換する
 
-次回の通知日時を計算し、Chrome Alarms APIへワンショットalarmとして登録します。通知後に次回分を再計算して登録することで、毎月の指定日や月末を扱えます。存在しない日付を翌月へ繰り越すのか、その月は月末に通知するのかは仕様として決めます。
+次回の通知日時を計算し、Chrome Alarms APIへワンショットalarm（1回だけ鳴るアラーム）として登録します。通知後に次回分を再計算して登録することで、毎月の指定日や月末を扱えます。アラームの「何分ごと」というくり返し指定は月の長さの違いを扱えないため、月単位の予定には向きません。存在しない日付を翌月へ繰り越すのか、その月は月末に通知するのかは仕様として決めます。次のコードでは、31日のようにその月にない日は月末に通知します。
 
-Chromeのalarmは予定時刻ぴったりに動く保証がなく、Service Worker起動時に予定を再確認する設計が必要です。イベントリスナーはService Workerのトップレベルで同期的に登録します。起動時は保存済み設定からalarmを再作成し、前回起動後に過ぎた通知があるかを判定します。
+~~~js
+// schedule.js（Chrome の API を使わないので、Node.js でもテストできる）
+
+// その月の通知日時。31日のように、その月にない日は月末にする
+function monthlyTime(year, month, { day, hour, minute }) {
+  const lastDay = new Date(year, month + 1, 0).getDate();
+  return new Date(year, month, Math.min(day, lastDay), hour, minute);
+}
+
+// after より後で、いちばん近い予定
+export function nextMonthlyTime(after, rule) {
+  const thisMonth = monthlyTime(after.getFullYear(), after.getMonth(), rule);
+  if (thisMonth > after) return thisMonth;
+  return monthlyTime(after.getFullYear(), after.getMonth() + 1, rule);
+}
+
+// now 以前で、いちばん新しい予定
+export function latestDueTime(now, rule) {
+  const thisMonth = monthlyTime(now.getFullYear(), now.getMonth(), rule);
+  if (thisMonth <= now) return thisMonth;
+  return monthlyTime(now.getFullYear(), now.getMonth() - 1, rule);
+}
+~~~
+
+たとえば`{ day: 31, hour: 9, minute: 0 }`で、2027年2月10日に`nextMonthlyTime`を呼ぶと2月28日9:00、2028年（うるう年）なら2月29日9:00が返ります。時刻はパソコンの地域の時刻（日本なら日本時間）で計算します。
+
+Chromeのalarmは予定時刻ぴったりに動く保証がなく、Chromeが処理の都合で遅らせることがあります。また、ブラウザーの再起動や拡張の更新でアラームが消えることもあるため、Service Worker起動時に予定を再確認する設計が必要です。イベントリスナーはService Workerのトップレベルで同期的に登録します（`await`の後や`setTimeout`の中で登録すると、停止から起きたときにイベントを受け取れないことがあります）。起動時は保存済み設定からalarmを再作成し、前回起動後に過ぎた通知があるかを判定します。
 
 ## 取りこぼしと重複を制御する
 
 起動時に過去の候補をすべて通知すると、長期間ブラウザーを使わなかった後に通知が連続することがあります。最新の未処理予定だけ通知する、初回インストール時は過去分を通知しないなど、補完ルールを決めます。
 
-同じ予定の処理が重複しないよう、決定的な通知IDや処理済み日時を使います。複数イベントが同時に走る可能性があるため、処理中Promiseを共有するか、保存状態を更新して二重発火を防ぎます。日付計算は純粋関数にし、月末・うるう年・タイムゾーン境界をNode.jsで検証します。
+<figure>
+  <img src="/articles/vanillajs/chrome-extension-monthly-reminders/missed-reminder-timeline.png" alt="10月31日は予定どおり通知し、11月30日と12月31日はブラウザーを閉じていたため過ぎた。1月5日に起動したとき、いちばん新しい12月31日の分だけ通知し、11月30日の分は出さず、次の予約を1月31日9時に入れる、という時間の流れの図" />
+  <figcaption>過ぎた予定が2回あっても、起動したときに出すのは「まだ通知していない、いちばん新しい予定」の1回だけにします。</figcaption>
+</figure>
+
+同じ予定の処理が重複しないよう、決定的な通知ID（同じ予定なら毎回同じになるID）や処理済み日時を使います。複数イベントが同時に走る可能性があるため、処理中Promiseを共有するか、保存状態を更新して二重発火を防ぎます。日付計算は純粋関数（同じ入力なら必ず同じ結果を返し、外の状態を変えない関数）にし、月末・うるう年・タイムゾーン境界をNode.jsで検証します。
+
+この考え方を Service Worker にまとめると、次のようになります。
+
+~~~js
+// background.js
+// manifest.json に "background": { "service_worker": "background.js", "type": "module" }
+// と "permissions": ["alarms", "notifications", "storage"] を書く
+import { nextMonthlyTime, latestDueTime } from "./schedule.js";
+
+const ALARM_NAME = "monthly-reminder";
+const RULE = { day: 31, hour: 9, minute: 0 }; // 例：毎月末日の9:00
+
+let running = null;
+
+function checkAndSchedule() {
+  // 起動時とアラームが同時に来ても、処理は1つだけ走らせる
+  running ??= (async () => {
+    try {
+      const now = new Date();
+      const due = latestDueTime(now, RULE);
+      const { lastHandled } = await chrome.storage.local.get("lastHandled");
+
+      if (lastHandled === undefined) {
+        // 入れたばかり：過去の分は通知しない
+        await chrome.storage.local.set({ lastHandled: due.getTime() });
+      } else if (due.getTime() > lastHandled) {
+        // 何回分取りこぼしていても、最新の1回だけ通知する
+        await chrome.storage.local.set({ lastHandled: due.getTime() });
+        await chrome.notifications.create(`monthly-${due.getTime()}`, {
+          type: "basic",
+          iconUrl: "icon128.png",
+          title: "月末の確認",
+          message: `${due.toLocaleDateString("ja-JP")} の予定です`,
+        });
+      }
+
+      const next = nextMonthlyTime(now, RULE);
+      await chrome.alarms.create(ALARM_NAME, { when: next.getTime() });
+    } finally {
+      running = null;
+    }
+  })();
+  return running;
+}
+
+// リスナーはトップレベルで、同期的に登録する
+chrome.runtime.onInstalled.addListener(checkAndSchedule);
+chrome.runtime.onStartup.addListener(checkAndSchedule);
+chrome.alarms.onAlarm.addListener(alarm => {
+  if (alarm.name === ALARM_NAME) checkAndSchedule();
+});
+~~~
+
+`icon128.png`は拡張機能のフォルダに置いたアイコン画像です。`lastHandled`（最後に処理した予定の時刻）を保存してから通知するので、同じ予定で2回通知することはありません。通知IDも予定ごとに決まった値にしているため、万一同じIDで作り直しても、通知が2つ並ぶのではなく置き換わります。
+
+動作を確かめるときは、`RULE`をその日の数分後の時刻にして拡張機能を読み込み直し、その時刻を過ぎて少しすると通知が出れば成功です。Service Worker の画面（`chrome://extensions`の「Service Worker」のリンク）のコンソールで`await chrome.alarms.getAll()`を実行すると、次の予約時刻（`scheduledTime`）も確かめられます。
+
+## 使う場面／使わない場面
+
+- **使う場面**：月末の締め、毎月の提出日など、「多少遅れてもよいが、忘れずに1回出したい」知らせ
+- **使わない場面**：決まった時刻ぴったりに必ず届く必要がある知らせ。ブラウザーを閉じている間は通知できず、アラームも遅れることがあります。その場合はOSの予定表やカレンダーの通知、サーバーから送る通知（メールやプッシュ通知）を使います
 
 ## まとめ
 

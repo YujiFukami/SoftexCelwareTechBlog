@@ -5,13 +5,21 @@ slug: "down-up-value-by-move-button"
 tags: ["Excel VBA", "汎用プロシージャ", "Shape", "セル入力", "入力補助"]
 description: "図形ボタンのクリックから選択セルを取得し、値を1ずつ増減させるDownValue_ByMoveButton / UpValue_ByMoveButtonを解説します。"
 date: "2026-05-27"
+updated: "2026-12-19"
 ---
 
 ## 概要
 
 `DownValue_ByMoveButton`と`UpValue_ByMoveButton`は、図形ボタンをクリックしたときに、現在選択されているセルの値を減少・増加させるプロシージャです。
 
-[EventShowMoveSpinButton](/articles/vba/event-show-move-spin-button)で作成した左右ボタンの`OnAction`に設定して使います。
+[EventShowMoveSpinButton](/articles/vba/event-show-move-spin-button)で作成した左右ボタンの`OnAction`（図形をクリックしたときに動くマクロの名前）に設定して使います。もちろん、自分で置いた図形に登録しても使えます。
+
+**この記事の前提**
+
+- 対象：シート上の図形をボタン代わりにして、選択中のセルの数値を1ずつ増減させたい人
+- 必要なもの：Windows版のExcel（マクロ有効ブック .xlsm）
+- 動かす場所：実装コードは、VBE（Alt+F11）で「挿入 → 標準モジュール」を選んで作ったモジュールに貼ります。2つのマクロは図形のクリックから呼ばれる前提です
+- 確認した時期：2026年12月。Windows版Excelで、実際に図形をクリックして確かめました
 
 ## 使う場面
 
@@ -19,6 +27,12 @@ date: "2026-05-27"
 - 図形ボタンをフォームコントロール代わりに使いたい
 - ボタン押下時に視覚的なフィードバックを出したい
 - 値変更処理を`ChangeValueCell`へ分離して再利用したい
+
+向かない場面もあります。
+
+- 文字のセルや、リストから選ぶセル：数値しか増減できません。入力規則のリストを前後に切り替えたいときは、[入力規則リストを矢印ボタンで切り替える版](/articles/vba/event-show-move-spin-button-value)を使います
+- 上限・下限を決めたい場合：この2つのマクロは上限・下限なしで増減します。`ChangeValueCell`の`MaxValue`・`MinValue`を渡す形に書き換えて使います
+- 1つのセルだけを増減する場合：フォームコントロールのスピンボタンをセルにリンクする方が、マクロなしで済みます
 
 ## 処理の流れ
 
@@ -29,12 +43,36 @@ date: "2026-05-27"
 
 ## 使用例
 
-`EventShowMoveSpinButton`で作成した図形に、`OnAction`として増減処理を割り当てます。
+`EventShowMoveSpinButton`で作成した図形に、`OnAction`として増減処理を割り当てます（`ShapeDown`・`ShapeUp`は、作成した左右の図形を入れた変数です）。
 
 ```vba
 ShapeDown.OnAction = "DownValue_ByMoveButton"
 ShapeUp.OnAction = "UpValue_ByMoveButton"
 ```
+
+単独で試すなら、次のコードを下の「コピー可能な実装コード」と同じ標準モジュールに貼ります。
+
+```vba
+'－と＋の図形を作り、それぞれに増減のマクロを登録する（最初に1回だけ実行）
+Public Sub DownUpButton_Make()
+    Dim ShapeDown As Shape, ShapeUp As Shape
+    Set ShapeDown = ActiveSheet.Shapes.AddShape(msoShapeRoundedRectangle, 200, 20, 40, 30)
+    ShapeDown.TextFrame2.TextRange.Text = "－"
+    ShapeDown.OnAction = "DownValue_ByMoveButton"
+
+    Set ShapeUp = ActiveSheet.Shapes.AddShape(msoShapeRoundedRectangle, 245, 20, 40, 30)
+    ShapeUp.TextFrame2.TextRange.Text = "＋"
+    ShapeUp.OnAction = "UpValue_ByMoveButton"
+
+    'テスト用の数値を入れて選択しておく
+    ActiveSheet.Range("B2").Value = 5
+    ActiveSheet.Range("B2").Select
+End Sub
+```
+
+1. VBEで`DownUpButton_Make`の中にカーソルを置いてF5を押します。シートに「－」「＋」の図形ができ、B2に5が入ります。
+2. シートに戻り、B2を選んだまま「＋」を2回、「－」を1回クリックします。
+3. 押すたびに図形が一瞬色を変え、B2が5→6→7→6と変われば成功です。別のセルを選んでから押すと、そのセルの値が変わります。
 
 ## コピー可能な実装コード
 
@@ -57,8 +95,9 @@ ShapeUp.OnAction = "UpValue_ByMoveButton"
 
 ## 注意点
 
-- 現在選択中のセルを対象にするため、クリック前の選択状態が重要です。
-- 対象セルが数値でない場合は、値変更処理でエラーになる可能性があります。
+- 現在選択中のセルを対象にするため、クリック前の選択状態が重要です。複数のセルを選んでいるときは、左上のセルの値をもとに計算した結果が、選んだすべてのセルに入ります。
+- 対象セルが文字の場合は、`ChangeValueCell`の中で「型が一致しません」（実行時エラー13）になり、マクロが止まります（2026年12月、Windows版Excelで確認）。空のセルは0として扱われ、「＋」で1になります。
+- 図形のクリックから呼ばれる前提です。VBEのF5で直接実行すると、ボタンの色を変える`ChangePushedButtonColor`の中で実行時エラー13になります。
 - 実務では、対象範囲や数値判定を追加するとより安全です。
 
 ## 軽いまとめ

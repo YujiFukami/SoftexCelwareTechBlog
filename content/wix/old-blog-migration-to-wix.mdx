@@ -5,59 +5,119 @@ slug: "old-blog-migration-to-wix"
 tags: ["Wix", "Python", "ブログ移行", "Gist", "Google Drive", "FFmpeg"]
 description: "旧ブログの記事を書き直してWixへ移すときの道具と手順です。本文、画像、Gistのコードの取り込み、既存記事との重複の見当付け、並行作業と予約枠をぶつけない方法、文字コードやレート制限などのつまずきどころをまとめます。"
 date: "2026-11-16"
+updated: "2026-12-19"
 ---
 
-以前のブログサービスで書いた約200件の記事を、<Term>Wix</Term>のブログの型に合わせて書き直し、移した作業の記録です。元の記事は短く、コードは<Term>Gist</Term>の埋め込み、画像は複数のサービスに散らばっていました。
+以前のブログサービスで書いた記事を<Term>Wix</Term>のブログへ移したいとき、本文をコピーするだけでは済まないことがあります。コードは<Term>Gist</Term>（GitHubのコード貼り付けサービス）の埋め込み、画像は複数のサービスに散らばり、古い記事ほど文字コードやリンクの形もばらばらだからです。
 
-## 用意した道具
+この記事では、約200件の記事を書き直してWixへ移した例をもとに、取り込みに使う道具の分け方、Pythonでの取り込みの要点、つまずきやすい所、載せない画像の見分け方をまとめます。
+
+**この記事の前提**
+
+- 対象：数十〜数百件の古いブログ記事を、Wixのブログへ書き直して移したい人
+- 必要なもの：Python 3（標準ライブラリだけで動く例です）。大きいGIFを変換するなら<Term>FFmpeg</Term>
+- 動かす場所：手元のパソコンのターミナル。Wixへの登録は、[REST APIとPythonで自動投稿する方法](/articles/wix/wix-blog-rest-api-python-auto-post)と組み合わせます
+- 確認した時期：2026年11〜12月。Gist・Google Drive・YouTubeのURLやページの作りは、各サービスの都合で変わることがあります
+
+## 用意する道具
+
+1つの大きなスクリプトにせず、役割ごとに小さな道具に分けると、途中で失敗しても、その段階だけやり直せます。
 
 | 道具 | 役割 |
 |---|---|
 | 取り込み | 記事の番号を指定して、本文、原寸の画像、Gistの元のコード、YouTube、Google Drive、外部リンクの一覧を保存する |
-| 重なりの確認 | Gistのコードから`Sub`や`Function`の名前を拾い、Wix側の記事のslug（プロシージャ名の小文字）と照らし合わせる |
+| 重なりの確認 | Gistのコードから`Sub`や`Function`の名前を拾い、Wix側の記事のslug（URLの末尾の部分。この例ではプロシージャ名の小文字）と照らし合わせる |
 | コードの差し替え | 原稿のn番目のコードブロックを、Gistの中身で置き換える。手で写さず、1文字も変えない |
 | 図の作成 | 既存の図の見た目（共通のCSS）を使い回し、帯グラフや比較の図を描く |
 | 予約枠の確認 | 予約の直前に、公開済みと予約済みの記事を毎回調べ、空いている一番早い枠に予約する |
 
-既存の記事との重なりは、タイトルの一致よりも、コードの中のプロシージャ名とslugの照合の方が確実でした。
+既存の記事との重なりは、タイトルの一致よりも、コードの中のプロシージャ名とslugの照合の方が確実です。同じ内容でも、タイトルは書き直すたびに変わりますが、プロシージャ名は変わらないからです。
 
-予約は、1日2件の公開枠のうち一方を、別の作業（事例記事）用に空けておきます。並行して動く別のAIチャットと枠がぶつからないように、予約の直前に毎回空きを調べます。空き枠の検索範囲は、60日では足りなくなったので180日にしました。
+予約枠は「1日に何件、何時に公開するか」をあらかじめ決めた公開の時間帯のことです。新しい記事用など別の用途に一部の枠を空けておく場合や、複数の人・スクリプトが並行して予約する場合は、空き枠を手元の表で覚えておくのではなく、予約の直前に毎回Wix側の公開済み・予約済みの記事を調べます。こうすると、別の作業が先に埋めた枠とぶつかりません。移す記事が多いと予約は数か月先まで埋まるので、空き枠を探す範囲も、移す件数 ÷ 1日の件数より長くとっておきます（200件を1日1件なら200日分）。
+
+## 取り込みの中心部分（Python）
+
+取り込みの道具のうち、つまずきやすい所をまとめた部分の抜粋です。記事一覧の巡回、画像の保存先の決め方、原稿への書き出しは、移す元のブログの作りで変わるため省いています。
+
+~~~python
+import re
+import urllib.parse
+import urllib.request
+
+# URLに日本語や空白が入っていても取得できるよう、記号はそのまま残して変換する
+SAFE = ":/?=&%#+,;@!$'()*~"
+
+def fetch(url):
+    """URLを取得して (中身のバイト列, レスポンスのヘッダー) を返す"""
+    req = urllib.request.Request(urllib.parse.quote(url, safe=SAFE),
+                                 headers={"User-Agent": "Mozilla/5.0"})
+    with urllib.request.urlopen(req, timeout=30) as res:
+        return res.read(), res.headers
+
+def decode_html(raw):
+    """metaタグのcharsetを見て文字列に直す（見つからなければUTF-8とみなす）"""
+    m = re.search(rb'charset=["\']?([\w-]+)', raw[:2048], re.I)
+    enc = m.group(1).decode("ascii") if m else "utf-8"
+    return raw.decode(enc, errors="replace")
+
+def gist_raw_urls(gist_page_html):
+    """Gistのページから /raw/<sha>/<ファイル名> のリンクを拾い、元のコードのURLにする"""
+    paths = re.findall(r'href="(/[^"/]+/[0-9a-f]+/raw/[0-9a-f]+/[^"]+)"', gist_page_html)
+    return ["https://gist.githubusercontent.com" + p for p in dict.fromkeys(paths)]
+
+def filename_from_disposition(headers):
+    """Content-Disposition のファイル名を、文字化けさせずに取り出す"""
+    m = re.search(r'filename="([^"]+)"', headers.get("Content-Disposition", ""))
+    return m.group(1).encode("latin-1").decode("utf-8") if m else None
+
+if __name__ == "__main__":
+    # 架空のGistのURL。自分の記事に埋め込まれていたGistのURLに書き換える
+    page, _ = fetch("https://gist.github.com/sample-user/0123456789abcdef")
+    for url in gist_raw_urls(decode_html(page)):
+        code, _ = fetch(url)
+        print(url)
+        print(code.decode("utf-8", errors="replace")[:200])
+~~~
+
+`fetch_test.py` のような名前で保存し、`python fetch_test.py` で実行します。GistのURLを実在のものに変えて動かすと、元のコードのURLと、コードの先頭200文字が表示されれば成功です。この例はGistのページの今の作り（2026年12月）に合わせているため、リンクが1つも拾えなくなったら、ページのHTMLを開いて`/raw/`を含むリンクの形を確かめ直します。
 
 ## つまずきどころ
 
 ### 取り込み
 
-- **証明書の期限切れ**：旧ブログのhttpsの証明書が切れていたので、httpで取得した
-- **文字コード**：metaタグのcharsetを見てデコードする。EUC-JPの記事があった
-- **日本語や空白を含む画像のURL**：`urllib.parse.quote(url, safe=":/?=&%#+,;@!$'()*~")`で変換してから取得する
+- **証明書の期限切れ**：古いブログはhttpsの証明書が切れていることがある。自分の記事を取り出すだけなら、httpのURLで取得できないかを先に試す
+- **文字コード**：metaタグのcharsetを見てデコードする（上の`decode_html`）。古い記事にはEUC-JPやShift_JISのものが混ざることがある
+- **日本語や空白を含む画像のURL**：そのままでは取得でエラーになるため、`urllib.parse.quote(url, safe=":/?=&%#+,;@!$'()*~")`で変換してから取得する。`%`を残すので、すでに変換済みのURLが二重に変換されない
 
 ### Gist
 
-- **APIの回数制限**：GitHubのAPI（`api.github.com/gists/<id>`）は、認証なしだと1時間60回で止まる。代わりにGistのページから`/raw/<sha>/<file>`のリンクを拾い、`gist.githubusercontent.com`から取得する
+- **APIの回数制限**：GitHubのAPI（`api.github.com/gists/<id>`）は、認証なしだと1時間60回で止まる。代わりにGistのページから`/raw/<sha>/<file>`のリンクを拾い、`gist.githubusercontent.com`から取得する（上の`gist_raw_urls`）。件数が多いならGitHubのトークンを付けてAPIを使う手もある
 - **埋め込みの形が2種類ある**：`<script src="...gist...js">`による埋め込みのほか、ただのリンクの場合もあるので、両方を拾う
 
 ### Google Drive
 
-- 公開フォルダのページの`data-id="..."`がファイルID。`https://drive.usercontent.google.com/download?id=<ID>&export=download&confirm=t`で取得できる
+- 公開フォルダのページの`data-id="..."`がファイルID（2026年時点のページの作り）。`https://drive.usercontent.google.com/download?id=<ID>&export=download&confirm=t`で取得できる。どちらもGoogleが公式に説明している方法ではないため、変わったら共有リンクから手で落とす
 - サインインのページが返る場合は、非公開か削除されている
-- `Content-Disposition`のファイル名をlatin-1として読むと文字化けする。`name.encode("latin-1").decode("utf-8")`で戻る
+- `Content-Disposition`（ダウンロードのファイル名を伝えるヘッダー）のファイル名は、Pythonがlatin-1として読むため日本語が文字化けする。`name.encode("latin-1").decode("utf-8")`で戻る（上の`filename_from_disposition`）
 
 ### その他
 
-- **YouTubeの持ち主の確認**：`https://www.youtube.com/oembed?url=...&format=json`の`author_name`で分かる
-- **大きいGIFはmp4にする**：40MB級のGIFがあった。<Term>FFmpeg</Term>で変換すると1/10〜1/100になる
+- **YouTubeの持ち主の確認**：埋め込まれた動画が自分のものかどうかは、`https://www.youtube.com/oembed?url=...&format=json`の`author_name`で分かる。他人の動画は、埋め込むかリンクにとどめるかを決め直す
+- **大きいGIFはmp4にする**：画面操作を録ったGIFは40MBを超えることもある。<Term>FFmpeg</Term>でmp4に変換すると、手元の例では1/10〜1/100の大きさになった（縮み方は中身で変わる）
 
 ~~~bash
 ffmpeg -i in.gif -movflags +faststart -pix_fmt yuv420p \
   -vf "scale=trunc(iw/2)*2:trunc(ih/2)*2" -c:v libx264 -crf 28 out.mp4
 ~~~
 
+`scale=trunc(iw/2)*2:...`は、幅と高さを偶数にそろえる指定です。多くのブラウザで再生できる`yuv420p`の形式は、幅と高さが奇数だと変換に失敗するためです。`-crf`は画質の目安で、数字を大きくするほど小さく粗くなります。
+
 ## 載せない画像を先に見分ける
 
 次の画像は載せません。
 
 - 外部のサイトから引用したと書かれている画像
-- 取引のやり取りの画面や、取引フォルダのフルパスが写った画面
+- 取引のやり取りの画面や、お客さまの名前・フォルダのフルパスが写った画面
 - サンプルのデータに誤りがある画面
 
 数十枚あるときは、縮小した画像をファイル名入りで1枚に並べ、まとめて目で確かめると速く進みます。
@@ -67,6 +127,11 @@ ffmpeg -i in.gif -movflags +faststart -pix_fmt yuv420p \
 - 同じ形の小さな記事（同じ型の汎用マクロ5つなど）は、1本にまとめる。薄い記事を量産しないため
 - 作品紹介の記事は、使っている技術の名前でまとめるか、技術の記事として立てる。検索されやすくなる
 - 元の記事のコードに明らかな誤りがあったら、直したうえで本文に一言書く
+
+## 使う場面／使わない場面
+
+- **使う場面**：記事が数十件を超え、コードや画像を手で写すと間違いや抜けが出そうなとき。書き直しながら移すので、記事の質も一緒に上げたいとき
+- **使わない場面**：記事が10件程度なら、手でコピーした方が早いことが多いです。書き直さずにそのまま移すだけなら、移す先のサービスにある取り込み機能（RSSやWordPress形式の読み込みなど）があるか先に確かめます
 
 ## 関連記事
 

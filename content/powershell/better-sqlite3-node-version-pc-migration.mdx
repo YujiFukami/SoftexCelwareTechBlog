@@ -5,6 +5,7 @@ slug: "better-sqlite3-node-version-pc-migration"
 tags: ["better-sqlite3", "Node.js", "npm", "Windows", "PC移行", "トラブルシュート"]
 description: "PCの買い替えやSSD移行の後、npm ciでbetter-sqlite3のビルドに失敗する原因と対処です。PC全体のNodeを変えずに、アプリが使う版の完成品を取得する方法と、NODE_MODULE_VERSION不一致への注意を説明します。"
 date: "2026-11-10"
+updated: "2026-12-19"
 ---
 
 PCを買い替えたりSSDを引っ越したりした後、以前作った<Term>Node.js</Term>アプリで`npm ci`を実行すると、<Term>better-sqlite3</Term>のインストールで失敗することがあります。
@@ -15,12 +16,23 @@ gyp ERR! find VS You need to install the latest version of Visual Studio
 including the "Desktop development with C++" workload.
 ~~~
 
-Visual Studioを入れる前に、原因を確認します。
+Visual Studioを入れる前に、原因を確認します。多くの場合、C++の開発環境を入れなくても、アプリが使うNode.jsの版を指定して入れ直すだけで解決します。
+
+**この記事の前提**
+
+- 対象：以前作ったNode.jsアプリ（better-sqlite3を使うもの）を、新しいPCで動かそうとしている人
+- 必要なもの：新しいPCのNode.jsとnpm、アプリのリポジトリ（`package-lock.json`があるもの）、インターネット接続
+- 動かす場所：アプリのフォルダで開いたターミナル。コマンドは Git Bash の書き方と PowerShell の書き方を両方載せます
+- 確認した時期：2026年11月に Windows 11 で対処し、2026年12月に見直しました。better-sqlite3 11系と、Node.js 20系・24系の組み合わせです
 
 ## 原因は2つの重なり
 
-1. 新しいPCのNode.jsが新しく（例：v24）、固定しているbetter-sqlite3（例：11.10）にそのNode用の完成品がない
+better-sqlite3は、C++で書かれた部分を含む「ネイティブ部品」です。インストールのとき、まずNode.jsの版に合わせてビルド済みのファイル（この記事では「完成品」と呼びます。英語では prebuilt binary）をダウンロードしようとします。完成品が見つからないときだけ、その場でC++からビルドします。
+
+1. 新しいPCのNode.jsが新しく（例：v24）、`package-lock.json`で固定しているbetter-sqlite3（例：11.10）には、そのNode用の完成品がない
 2. 完成品がないのでC++でビルドしようとするが、Visual StudioのC++環境がない
+
+エラーの1行目`No prebuilt binaries found (target=24.20.0 ...)`が1の、`gyp ERR! find VS`が2の合図です。Node 24用の完成品は、better-sqlite3の12系から用意されるようになったと報告されています。正確な対応版は、[better-sqlite3のリリース一覧](https://github.com/WiseLibs/better-sqlite3/releases)で確かめてください。
 
 アプリを旧環境の版で動かしてよいなら、C++環境を用意するより、その版の完成品を取得する方が早く済みます。
 
@@ -28,7 +40,11 @@ Visual Studioを入れる前に、原因を確認します。
 
 アプリが本来使うNode.jsの版を指定して、依存パッケージを入れ直します。配布用に`node.exe`を同梱している場合は、その版に合わせます。
 
+次の例では、アプリに`dist/app/node/node.exe`（v20.15.0）を同梱している想定です。パスと版は自分のアプリに合わせて書き換えます。
+
 ~~~bash
+# Git Bash の場合
+
 # 同梱しているnode.exeの版を確認
 dist/app/node/node.exe -v          # 例: v20.15.0
 
@@ -40,22 +56,57 @@ dist/app/node/node.exe src/index.js
 dist/app/node/node.exe --test test/
 ~~~
 
-他の案件のために、PC全体のNode.jsは新しいまま残せます。
+PowerShellでは、`名前=値 コマンド`の書き方が使えないので、環境変数をいったん設定してから実行し、終わったら消します。
+
+~~~powershell
+# PowerShell の場合
+.\dist\app\node\node.exe -v       # 例: v20.15.0
+
+$env:npm_config_target = "20.15.0"
+$env:npm_config_runtime = "node"
+npm ci
+Remove-Item Env:npm_config_target, Env:npm_config_runtime
+
+.\dist\app\node\node.exe src\index.js
+~~~
+
+`npm_config_target`は「どのNode.jsの版向けの完成品を取るか」、`npm_config_runtime=node`は「Electronなどではなく、ふつうのNode.js向け」という指定です。`npm ci`が`gyp ERR!`を出さずに終われば、完成品を取得できています。念のため、同梱の`node.exe`で読み込めるかも確かめます。
+
+~~~bash
+dist/app/node/node.exe -e "new (require('better-sqlite3'))(':memory:'); console.log('ok')"
+~~~
+
+`ok`と表示されれば成功です。この方法なら、ほかのプロジェクトで使うPC全体のNode.jsは新しいまま残せます。
 
 ## 注意点
 
 `node_modules`は旧PCからコピーしません。better-sqlite3のようなネイティブ部品は、Node.jsの版に紐づいています。robocopyで移す場合は`/XD node_modules`で除外し、移行先で入れ直します。
 
-この方法で入れた部品はv20用です。PC全体のv24で`npm start`や`.bat`を起動すると、`NODE_MODULE_VERSION`の不一致で落ちます。あくまで指定した`node.exe`で実行してください。
+この方法で入れた部品はv20用です。PC全体のv24で`npm start`や、`node`コマンドを呼ぶ`.bat`を起動すると、次のような`NODE_MODULE_VERSION`（Node.jsの版ごとの、ネイティブ部品の互換番号）の不一致で落ちます。あくまで指定した`node.exe`で実行してください。
+
+~~~text
+Error: The module '...\better_sqlite3.node'
+was compiled against a different Node.js version using
+NODE_MODULE_VERSION 115. This version of Node.js requires
+NODE_MODULE_VERSION 137.
+~~~
+
+115はNode 20、137はNode 24の番号です。この表示が出たら、部品を入れたNodeと実行しているNodeが食い違っています。
 
 恒久的に解決する場合は、次のいずれかを選びます。
 
 - 開発用にNode 20を用意する
 - [better-sqlite3](https://github.com/WiseLibs/better-sqlite3)を新しいNodeに対応した版へ上げ、配布物の同梱Nodeも上げる
 
+## 使う場面／使わない場面
+
+- **使う場面**：配布物に`node.exe`を同梱しているなど、アプリが使うNode.jsの版が決まっていて、まず今の版のまま動かしたいとき
+- **使わない場面**：これからも開発を続けるアプリ。版を指定して入れる方法は一時しのぎなので、better-sqlite3と同梱Nodeを新しい版へ上げる方が、後で同じことで困りません
+- C++のビルド環境（Visual StudioのC++ワークロード）を入れてもよいなら、その場でビルドさせる方法もあります。ただし入れるものが大きく、時間もかかります
+
 ## 別ドライブのリポジトリが使えないとき
 
-PCを移行した後に別ドライブのリポジトリで<Term>Git</Term>を実行すると、所有者の情報が以前のユーザーのままで`dubious ownership`エラーが出ることがあります。
+PCを移行した後に別ドライブのリポジトリで<Term>Git</Term>を実行すると、フォルダの所有者が以前のPCのユーザーのままになっているため、`dubious ownership`エラーが出ることがあります。
 
 リモートに最新があるなら、新しい作業場所へcloneし直すのが簡単です。設定で例外を増やす前に、古い場所にしかない変更がないかを、ファイルの比較で確かめておくと安心です。
 
