@@ -5,6 +5,7 @@ slug: "switch-show-hide-col-by-button"
 tags: ["Excel VBA", "汎用プロシージャ", "フォームコントロール", "Application.Caller", "TopLeftCell", "列表示切替", "Shape"]
 description: "Excel VBAでフォームコントロールボタンの配置セル範囲を取得し、その範囲の列を表示/非表示に切り替える汎用プロシージャを解説します。"
 date: "2026-07-03"
+updated: "2026-12-19"
 image: "/articles/vba/switch-show-hide-col-by-button/workflow.jpg"
 ---
 
@@ -95,7 +96,7 @@ If StartCell.Offset(0, 1).EntireColumn.Hidden = True Then
 - ボタンは、切り替えたい列範囲の上に分かりやすく配置します。配置がずれると、意図しない列が対象になることがあります。
 - 左端列を残す設計にしているため、完全に隠したい列と、再表示のために残す列を事前に決めておきます。
 - 結合セルや図形サイズによって、`TopLeftCell`や`BottomRightCell`の取得結果が想定とずれることがあります。
-- `Application.Caller`は、ボタンに割り当てたマクロとして実行された場合を前提にしています。VBEから直接実行する用途には向きません。
+- `Application.Caller`は、ボタンに割り当てたマクロとして実行された場合を前提にしています。VBEからF5で実行したり、別のマクロから呼んだりした場合は、`GetButtonPushed`が`Nothing`を返し、`SwitchShowHideColByButton`は何もせずに終了します（2026年12月19日の修正で、型が一致しませんエラー（13）で止まらないようにしました）。
 
 ## 関連記事
 

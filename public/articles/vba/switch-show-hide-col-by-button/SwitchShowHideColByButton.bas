@@ -25,6 +25,11 @@ End Sub
 Public Function GetButtonPushed() As Button
 'クリックされたフォームコントロールボタンを取得する
 '20241202
+'20261219 ボタンのクリック以外(F5や別のマクロ)から呼ばれた場合はNothingを返す
+
+    'ボタンのクリックで呼ばれた場合だけ、Application.Callerがボタン名(文字列)になる
+    'F5や別のマクロから呼ばれた場合はエラー値になるため、Nothingを返して終了する
+    If TypeName(Application.Caller) <> "String" Then Exit Function
 
     Dim Sheet     As Worksheet: Set Sheet = ActiveSheet
     Dim ShapeName As String:    ShapeName = Application.Caller
