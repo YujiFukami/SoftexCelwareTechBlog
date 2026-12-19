@@ -5,6 +5,7 @@ slug: "css-spinner"
 tags: ["GAS", "CSS", "ローディング", "UI"]
 description: "Google Apps Scriptで画像不要・CSSだけで回転スピナーを実装。コピペですぐ使えるコード付き。"
 date: "2026-04-15"
+updated: "2026-12-19"
 ---
 
 ## はじめに
@@ -13,12 +14,19 @@ GAS（Google Apps Script）でWebアプリを作っていると、スプレッ�
 
 ユーザーに「今、処理中ですよ」と伝えるローディング表示があるだけで、使い勝手は大きく変わります。
 
-ただ、GASでは外部CDNの読み込みに制約があるため、ライブラリを使うのは少し面倒です。そこで、**CSSだけで動く回転スピナー**を紹介します。画像ファイルも外部ライブラリも不要で、コピペだけですぐに使えます。
+GASのWebアプリでも外部のライブラリを読み込むことはできますが、回転するスピナー程度ならライブラリを足すまでもありません。そこで、**CSSだけで動く回転スピナー**を紹介します。画像ファイルも外部ライブラリも不要で、コピペだけですぐに使えます。
+
+**この記事の前提**
+
+- 対象：GASでWebアプリ（`doGet` で HTML を返すもの）を作っていて、読み込み中の表示を付けたい人
+- 必要なもの：Googleアカウントと、Apps Script エディタ（script.google.com か、スプレッドシートの「拡張機能 → Apps Script」）
+- 動かす場所：CSS と JavaScript は HTML ファイル（例：`index.html`）に、データを返す関数は `.gs` ファイルに書きます
+- 確認した時期：2026年12月（HTML部分はデスクトップ版の Chrome で表示を確認）
 
 ## こんな場面で使えます
 
 - スプレッドシートから大量のデータを取得する間の待機表示
-- `google.script.run` でサーバー側処理を呼び出している間の表示
+- `google.script.run`（画面側からサーバー側の `.gs` の関数を呼ぶ仕組み）でサーバー側処理を呼び出している間の表示
 - フォーム送信後の処理待ち
 - 画面の初期読み込み時
 
@@ -63,6 +71,8 @@ function showLoading(msg) {
 }
 ```
 
+`msg` はそのまま HTML として埋め込まれます。`'データを読み込んでいます...'` のような決まった文言を渡し、利用者が入力した文字をそのまま渡さないようにします。
+
 使い方は簡単です。
 
 ```javascript
@@ -77,6 +87,97 @@ google.script.run
   })
   .getData();
 ```
+
+`buildContent` と `getData` は、自分のアプリに合わせて用意する関数です。次の完全な例で中身の一例を示します。
+
+## そのまま動く完全な例
+
+新しい Apps Script プロジェクトに、次の2つのファイルを作ります。
+
+1. `コード.gs`（最初からあるファイル）の中身を、下の `.gs` のコードで置き換えます。
+2. エディタ左の「ファイル」の「＋」から「HTML」を選び、`index` という名前で作って、下の HTML を貼ります。
+3. 「デプロイ → テストデプロイ」で表示されるウェブアプリの URL を開きます。
+
+```javascript
+// コード.gs
+function doGet() {
+  return HtmlService.createHtmlOutputFromFile('index')
+    .setTitle('スピナーの確認');
+}
+
+// 時間のかかる処理の代わりに、2秒待ってから架空のデータを返す
+function getData() {
+  Utilities.sleep(2000);
+  return ['りんご', 'みかん', 'ぶどう'];
+}
+```
+
+```html
+<!-- index.html -->
+<!DOCTYPE html>
+<html>
+  <head>
+    <base target="_top">
+    <style>
+      .loading {
+        text-align: center;
+        padding: 32px;
+        color: #888;
+        font-size: 14px;
+      }
+      .spinner {
+        display: inline-block;
+        width: 28px;
+        height: 28px;
+        border: 3px solid #ddd;
+        border-top-color: #2563eb;   /* 回転する部分の色 */
+        border-radius: 50%;
+        animation: spin 0.8s linear infinite;
+        margin-bottom: 8px;
+      }
+      @keyframes spin {
+        to { transform: rotate(360deg); }
+      }
+    </style>
+  </head>
+  <body>
+    <div id="content"></div>
+
+    <script>
+      function showLoading(msg) {
+        document.getElementById('content').innerHTML =
+          '<div class="loading"><div class="spinner"></div><div>' + msg + '</div></div>';
+      }
+
+      function buildContent(items) {
+        var ul = document.createElement('ul');
+        items.forEach(function(item) {
+          var li = document.createElement('li');
+          li.textContent = item;
+          ul.appendChild(li);
+        });
+        return ul.outerHTML;
+      }
+
+      showLoading('データを読み込んでいます...');
+
+      google.script.run
+        .withSuccessHandler(function(data) {
+          document.getElementById('content').innerHTML = buildContent(data);
+        })
+        .withFailureHandler(function(err) {
+          document.getElementById('content').textContent =
+            '読み込みに失敗しました：' + err.message;
+        })
+        .getData();
+    </script>
+  </body>
+</html>
+```
+
+開くと、約2秒間スピナーと「データを読み込んでいます...」が表示され、その後に「りんご・みかん・ぶどう」の一覧に切り替われば成功です。
+
+`withFailureHandler` は、サーバー側でエラーが起きたときに呼ばれます。これを書かないと、失敗したときにスピナーが回り続けて、利用者には「まだ読み込み中」に見えてしまいます。
 
 ## カスタマイズ例
 
@@ -93,6 +194,12 @@ google.script.run
 
 - `content` というIDの要素が存在していることが前提です。お使いのHTMLに合わせてIDを変更してください
 - スピナーを消すには、`content` 要素の `innerHTML` を別の内容で上書きするだけでOKです
+- 失敗したときの表示（`withFailureHandler`）も必ず用意します。成功時だけ書くと、エラーのときにスピナーが止まりません
+
+## 使う場面／使わない場面
+
+- **使う場面**：`google.script.run` の結果を待つ数秒間など、「何かを待っている」ことだけ伝えられれば十分なとき
+- **使わない場面**：何十秒もかかる処理や、件数の分かる一括処理。スピナーだけだと止まっているのか進んでいるのか分からないため、「120件中30件」のように進み具合を出すか、処理を分けて短くする方を考えます
 
 ## 関連記事
 
@@ -104,3 +211,4 @@ google.script.run
 - GASでも **CSSだけ** でローディングスピナーが実装できる
 - 外部ライブラリや画像ファイルは不要、**コピペで即使える**
 - サイズ・色・速度・太さの4パラメータで簡単にカスタマイズ可能
+- 失敗時の表示も用意して、スピナーが回り続けないようにする

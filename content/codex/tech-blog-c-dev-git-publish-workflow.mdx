@@ -5,17 +5,25 @@ slug: "tech-blog-c-dev-git-publish-workflow"
 tags: ["Codex", "OneDrive", "GitHub", "Next.js", "Node.js", "Tech Blog", "開発運用"]
 description: "OneDrive配下でNext.jsサイトの記事追加、ビルド、commit、pushを行うと、同期やファイルロックの影響で作業が止まることがあります。Tech Blog本体だけをC:\\devへcloneし、GitHubを正とする運用に切り替える考え方を整理します。"
 date: "2026-07-06"
+updated: "2026-12-19"
 ---
 
 ## はじめに
 
 <Term>Next.js</Term>で構築したTech Blogを、<Term>OneDrive</Term>配下で編集していると、記事追加そのものよりも周辺作業で時間を取られることがあります。
 
-たとえば、`npm run build`で`.next`を作り直すときに`EPERM`が出たり、`publish_articles.bat`でビルド、commit、pushまで進める途中でファイル削除が失敗したりします。
+たとえば、`npm run build`で`.next`（Next.jsのビルド結果を置くフォルダ）を作り直すときに`EPERM`（操作が許可されないというエラー）が出たり、公開用のバッチでビルド、commit、pushまで進める途中でファイル削除が失敗したりします。
 
 原因の多くは、記事の中身ではなく、OneDriveの同期対象フォルダ内で大量の生成ファイルを扱っていることです。
 
-この記事では、Softex Celware Tech Blogのような記事追加型サイトを例に、共有資産フォルダはOneDriveに残しつつ、サイト本体の作業リポジトリだけを`C:\dev`へ移して安定させる運用を整理します。
+この記事では、このブログのような記事追加型サイトを例に、共有資産フォルダはOneDriveに残しつつ、サイト本体の作業リポジトリだけを`C:\dev`へ移して安定させる運用を整理します。
+
+**この記事の前提**
+
+- 対象：MDXなどで記事を書き、Next.jsでビルドしてGitHubへpushして公開するサイトを、OneDrive配下で運用している人
+- 必要なもの：Windows、Git、Node.js、サイトのソースを置いたGitHubリポジトリ
+- 動かす場所：コマンドはPowerShellなどのターミナルで実行します。記事に出てくる`article-workflow.bat`と`publish_articles.bat`は、このブログで用意している自作のバッチです。自分のサイトの確認・公開の手順に読み替えてください
+- 確認した時期：2026年7月に切り替え、2026年12月に見直しました
 
 ## 問題は記事本文ではなく作業場所に出る
 
@@ -24,9 +32,9 @@ Tech Blogの記事追加では、次のような処理が発生します。
 - <Term>MDX</Term>記事を追加する
 - 画像を`public`配下へ置く
 - 用語集や関連記事リンクを更新する
-- `article-workflow.bat`で記事の確認を行う
+- 確認用のバッチ（例：`article-workflow.bat`）で記事の確認を行う
 - `npm run build`で静的ページを生成する
-- `publish_articles.bat`でcommitとpushまで行う
+- 公開用のバッチ（例：`publish_articles.bat`）でcommitとpushまで行う
 
 このうち、OneDriveの影響を受けやすいのは、主に`node_modules`、`.next`、Gitの作業ファイル、ビルド時に生成される多数の小さなファイルです。
 
@@ -43,7 +51,7 @@ Tech Blogの記事追加では、次のような処理が発生します。
 | publish前後で待ち時間が長い | commit / push前のビルド | ファイル監視とGit操作が重なっていないか |
 | 原因調査が記事本文に寄りすぎる | ビルド失敗時 | まず作業場所と生成物ロックを疑う |
 
-特に`EPERM: operation not permitted, rmdir ...\.next\static\...`のようなエラーは、記事本文よりも、生成物の削除が外部プロセスに妨げられている可能性を先に見ます。
+特に`EPERM: operation not permitted, rmdir ...\.next\static\...`のようなエラーは、フォルダを消そうとしたときに、ほかのプログラムがそのファイルを使っていて消せなかったことを表します。このエラーは、記事本文よりも、生成物の削除が外部プロセスに妨げられている可能性を先に見ます。
 
 ## 推奨する分離方針
 
@@ -61,6 +69,8 @@ GitHub:
   サイト本体の履歴と公開用ソースの正とする
 ```
 
+3か所の役割の関係は、[OneDrive配下のNodeビルド遅延を避け、C:\devで開発するワークフロー](/articles/powershell/onedrive-node-build-slow-c-dev-workflow)の図も参考にしてください。
+
 OneDriveは、開発資産や素材を蓄積する場所として便利です。一方で、ビルド成果物や依存パッケージを頻繁に作り替えるWebサイト本体は、OneDrive外に置いた方が安定します。
 
 ## cloneで作業リポジトリを作る
@@ -70,13 +80,15 @@ OneDriveは、開発資産や素材を蓄積する場所として便利です。
 ```powershell
 mkdir C:\dev
 cd C:\dev
-git clone https://github.com/YujiFukami/SoftexCelwareTechBlog.git
-cd SoftexCelwareTechBlog
+git clone https://github.com/<アカウント名>/<リポジトリ名>.git
+cd <リポジトリ名>
 npm install
 npm run build
 ```
 
-cloneで作ると、`.git`、remote、branchの状態が整理された状態から始められます。
+`<アカウント名>`と`<リポジトリ名>`は自分のものに置き換えます。最後の`npm run build`が成功すれば、`C:\dev`側で作業できる状態になっています。
+
+cloneで作ると、`.git`、remote（push先の登録）、branchの状態が整理された状態から始められます。
 
 未コミットの変更を持ったまま移動するより、まずGitHub上の最新状態を`C:\dev`へ取得し、今後の作業場所を切り替える方がトラブルを減らせます。
 
@@ -108,7 +120,7 @@ OneDrive側には、次のような素材を置きます。
 `C:\dev`へ切り替えた後も、記事追加時の確認フローは変えません。
 
 ```powershell
-cd C:\dev\SoftexCelwareTechBlog
+cd C:\dev\<リポジトリ名>
 .\article-workflow.bat content\codex\sample-article.mdx
 npm run build
 .\publish_articles.bat "Add sample article"
@@ -118,7 +130,7 @@ npm run build
 
 `article-workflow.bat`は、用語候補、関連記事候補、機密語候補、frontmatter、画像パスなどを確認するための入口です。記事本文を整えた後、公開前チェックとして使います。
 
-`publish_articles.bat`は、ビルド、stage、commit、pushまでをまとめて実行する公開用の入口です。
+`publish_articles.bat`は、ビルド、stage、commit、pushまでをまとめて実行する公開用の入口です。どちらもこのブログ用の自作バッチなので、同じものが無い場合は、`npm run build`のあとに`git add`、`git commit`、`git push`を順に実行すれば同じことになります。
 
 ## OneDrive側に残すならショートカットだけにする
 
@@ -130,13 +142,20 @@ OneDrive側から`C:\dev`の作業フォルダを開きたい場合は、`.lnk`�
 
 ## 注意点
 
-- OneDrive側の古い`website`を編集し続けない
+- OneDrive側に残っている古いサイトのフォルダを編集し続けない
 - `C:\dev`側で作業することをVS Codeや<Term>Codex</Term>の開始時に確認する
 - `.env`などGit管理外のファイルが必要な場合は移し忘れない
 - GitHubへpushできていることを公開完了の基準にする
 - OneDrive側は素材とメモの保管場所として扱い、ビルド作業場所にしない
 
 同じサイトの実体が2か所にあると、どちらを編集したか分からなくなります。運用を切り替えた後は、編集対象を`C:\dev`側に固定するのが重要です。
+
+## 使う場面・使わない場面
+
+- 使う場面：OneDrive配下でビルドや公開のたびに`EPERM`や待ち時間が出て、記事を書く時間より周辺作業の時間が長くなっているとき
+- 使う場面：記事の素材やメモはOneDriveで複数のPCから見たいが、サイト本体はGitHubで管理しているとき
+- 使わない場面：サイトのソースをGitHubなどで管理していない場合は、`C:\dev`がバックアップされなくなります。先にリポジトリを作ってから切り替えます
+- 使わない場面：ビルドの要らない静的なHTMLだけのサイトなら、OneDrive配下のままでも困らないことが多いです
 
 ## 関連記事
 

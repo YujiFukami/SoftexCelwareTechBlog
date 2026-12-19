@@ -5,7 +5,7 @@ slug: "mac-excel-vba-compatibility-checklist"
 tags: ["Excel VBA", "Mac", "互換性", "実行時エラー429", "トラブルシュート"]
 description: "Windowsでは動くExcel VBAのブックがMacで動かないときの確認項目です。コード名の丸数字による実行時エラー429、円記号、CreateObject、Shell、ActiveXの置き換えと、書き出したコードを検索する手順をまとめます。"
 date: "2026-11-10"
-updated: "2026-11-25"
+updated: "2026-12-19"
 ---
 
 Windowsで問題なく動く<Term>VBA</Term>のブックが、Macの<Term>Excel</Term>ではブックを開いた直後に止まることがあります。
@@ -16,7 +16,14 @@ Windowsで問題なく動く<Term>VBA</Term>のブックが、Macの<Term>Excel<
 
 Macではデバッグを押しても止まった行が黄色く表示されない場合があり、原因の特定に時間がかかります。VBEのタイトルに出る行番号やプロシージャの欄で、カーソルが移動した位置を確認できます。
 
-実際にWindowsのブックをMac対応したときに直した項目を、チェックリストにまとめます。
+WindowsのブックをMac対応したときに直した項目を、チェックリストにまとめます。Macの実機で試す前に、Windows上でコードを検索して当たりを付ける方法も紹介します。
+
+**この記事の前提**
+
+- 対象：Windows版Excelで作ったマクロ入りブック（.xlsm）を、Mac版Excelの利用者にも渡す人
+- 必要なもの：Windows版Excelと、確認用のMac版Excel。コードの検索には grep が使える環境（Git Bash など）
+- 動かす場所：直すのはブックのVBAコード（VBE）。検索のコマンドは、モジュールを書き出したフォルダーで動かします
+- 確認した時期：2026年11月。1つのブックをMac対応したときの事例で、Macの版によって動きが違う可能性があります
 
 ## 確認する項目
 
@@ -24,15 +31,17 @@ Macではデバッグを押しても止まった行が黄色く表示されな�
 |---|---|---|
 | 1 | シートのコード名に「①②」などの丸数字を使っている | `Sh11_仕様1`のように普通の数字にする |
 | 2 | コードに円記号（バックスラッシュ）を書いている | 下の「円記号の置き換え」を参照 |
-| 3 | `CreateObject("Scripting.Dictionary")` | Macでも動く自作の辞書クラスへ置き換える |
+| 3 | `CreateObject("Scripting.Dictionary")` | Macでも動く自作の辞書クラスへ置き換える（MacにはWindowsの部品であるScriptingライブラリがないため） |
 | 4 | `CreateObject("Scripting.FileSystemObject")` | `Dir`を使う処理へ置き換える |
 | 5 | `Shell`でエクスプローラーを開く | Macでは実行しないように条件分岐で囲む |
 | 6 | 参照設定に自作アドインが残っている | 納品前に参照設定から外す |
 | 7 | ActiveXコントロール | フォームコントロール、または図形とマクロにする |
 
+3〜5と7は、Windowsだけにある部品（COMやActiveX）やエクスプローラーを使っているので、Macでは動きません。1と2は、Windowsでは問題なく動くため見落としやすい項目です。
+
 ## 最終的な原因は丸数字のコード名だった
 
-この事例では、1番の丸数字が最終的な原因でした。コード名でシートを参照した行で、429エラーになっていました。エラーの文言からは原因を推測できず、Macの実機で動かして初めて判明しました。
+この事例では、1番の丸数字が最終的な原因でした。コード名（VBEのプロパティウィンドウで`(Name)`に表示される、シートのプログラム上の名前）でシートを参照した行で、429エラーになっていました。エラーの文言はActiveXの話なので、コード名が原因だとは推測できず、Macの実機で動かして初めて判明しました（2026年11月、この事例のMac版Excelでの結果）。
 
 シート名（タブ名）も合わせて変更する場合は、`"仕様①"`のように文字列で持っている箇所も忘れずに直します。
 
@@ -45,6 +54,33 @@ Macではデバッグを押しても止まった行が黄色く表示されな�
 | 整数の割り算 | `WorksheetFunction.RoundDown(A / B, 0)` |
 | パスの区切り | [`Application.PathSeparator`](https://learn.microsoft.com/ja-jp/office/vba/api/excel.application.pathseparator) |
 | 文字として必要なとき | `Chr(92)` |
+
+整数の割り算の`A \ B`は、AとBを整数に丸めてから割り、小数点以下を切り捨てます。AとBが整数なら、`WorksheetFunction.RoundDown(A / B, 0)`と同じ結果です。`Int(A / B)`は、答えが負のときに結果が1ずれることがあるので、置き換えには使いません。
+
+## Windowsだけの処理を分ける書き方
+
+`Shell`でエクスプローラーを開くなど、Macでは動かない処理は、`#If Mac Then`（条件付きコンパイル）で分けます。Macで開いたときは、Windows側のコードが実行されません。
+
+標準モジュールに貼り、`フォルダーを開く実行例`を実行すると、Windowsではブックのあるフォルダーがエクスプローラーで開き、Macではフォルダーの場所がメッセージで出ます。イミディエイトウィンドウには、その環境の区切り文字でつないだパスが出ます。
+
+~~~vb
+Public Sub フォルダーを開く(ByVal FolderPath As String)
+#If Mac Then
+    MsgBox "Macではフォルダーを自動で開けません。" & vbLf & FolderPath
+#Else
+    Shell "explorer.exe """ & FolderPath & """", vbNormalFocus
+#End If
+End Sub
+
+Public Sub フォルダーを開く実行例()
+    'パスの区切りは、Windowsでは円記号、Macでは「/」になる
+    Dim FilePath As String
+    FilePath = ThisWorkbook.Path & Application.PathSeparator & "出力.csv"
+    Debug.Print FilePath
+
+    フォルダーを開く ThisWorkbook.Path
+End Sub
+~~~
 
 ## 書き出したコードをまとめて検索する
 
@@ -81,6 +117,11 @@ Macで保存したブックのコードをWindowsで書き出すと、機種依�
 `Scripting.Dictionary`の代わりに自作クラスを使う場合、上書きやオブジェクトの格納、全削除に対応しているかを確かめ、使い方の違いに合わせて呼び出し側を直します。
 
 コードの検索で確認できるのは、書かれた内容だけです。古くてもよいので、可能であればMacの実機で動作を確認してください。
+
+## 使う場面／使わない場面
+
+- **使う場面**：Windowsで作ったマクロ入りブックを、Macの利用者にも渡すとき。納品前に、書き出したコードを検索して当たりを付けるとき
+- **使わない場面**：外部のDLLやWindowsのAPI（`Declare`文）、Outlookなど他のアプリの操作に深く頼っているブック。置き換える量が多く、Mac対応よりも「Windowsで使ってもらう」か、別の仕組みで作り直す方が早いことがあります
 
 ## 関連記事
 

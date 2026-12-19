@@ -5,17 +5,27 @@ slug: "gas-shift-jis-csv-import-file-reader"
 tags: ["GAS", "CSV", "Shift_JIS", "FileReader", "Google Drive", "業務システム"]
 description: "GASでShift-JISのCSVを書き出し、ブラウザ側のFileReaderでShift-JIS CSVを複数ファイル取り込む実装パターンをまとめます。長い伝票番号の科学表記化や桁落ちを避ける運用上の注意点も整理します。"
 date: "2026-07-14"
+updated: "2026-12-19"
 ---
 
 日本の業務系CSVでは、今でも<Term>Shift_JIS</Term>が前提になることがあります。送り状発行ソフト、会計ソフト、銀行、EDI、販売管理ソフトなどでは、<Term>UTF-8</Term>のCSVをそのまま渡すと文字化けや形式エラーになることがあります。
 
 以前の記事では、<Term>Googleスプレッドシート</Term>からShift_JIS CSVを出力する方法を整理しました。今回はもう少し実務寄りに、GASでShift_JIS CSVを書き出す処理に加えて、発行済みCSVを複数ファイル取り込む処理、そして長い伝票番号の桁落ちを防ぐ考え方までまとめます。
 
+**この記事の前提**
+
+- 対象：GAS で業務アプリを作り、ほかのソフトと Shift_JIS の CSV をやり取りする人
+- 必要なもの：Googleアカウントと、CSVを置く Google ドライブのフォルダへの書き込み権限
+- 動かす場所：スプレッドシートの「拡張機能 → Apps Script」で開くエディタ（スプレッドシートに紐づいたスクリプト）。取り込みの画面は、そこから開くダイアログです
+- 確認した時期：2026年12月。ブラウザ側の読み込みは Chrome で確認しました
+
 ## GAS標準のUtilitiesだけではShift-JISエンコードできない
 
-<Term>Google Apps Script</Term>の `Utilities` は便利ですが、`Utilities.Charset` で指定できる文字コードは限られます。`getContentText('Shift_JIS')` はデコードには使えますが、CSVを書き出すときのエンコード用途としては扱いづらいです。
+<Term>Google Apps Script</Term>の `Utilities` は便利ですが、`Utilities.Charset` で指定できる文字コードは `US_ASCII` と `UTF_8` だけです。`getContentText('Shift_JIS')` はデコードには使えますが、CSVを書き出すときのエンコード用途としては扱いづらいです。
 
 Shift_JISでCSVを書き出す場合は、`Blob.setDataFromString(text, 'Shift_JIS')` を使うのが実務上扱いやすいです。
+
+`setDataFromString` は、文字列を指定した文字コードのバイト列に変えて Blob（ファイルの中身を表すデータ）に入れるメソッドです。
 
 ```javascript
 function saveCsvAsShiftJis_(csvText, fileName, folder) {
@@ -62,6 +72,15 @@ function toCsv_(rows) {
 
 業務系CSVでは、改行コードを<Term>CRLF</Term>にしておく方が無難です。取り込み先が古いWindows系システムの場合、LFだけだと行として認識されないことがあります。
 
+たとえば `[['伝票番号', '品名'], ['488012345678', 'りんご, 5kg']]` を渡すと、カンマを含む品名だけが引用符で囲まれます。
+
+```text
+伝票番号,品名
+488012345678,"りんご, 5kg"
+```
+
+なお、①や㈱のような機種依存文字や「～」は、Shift_JIS の種類（Windows 向けの拡張を含むかどうか）によって扱いが違い、取込先で化けたり `?` になったりすることがあります。こうした文字が入りうる場合は、出力した CSV を取込先で一度読み込んで確かめてください。
+
 ## Shift-JIS CSVの取り込みはブラウザ側でデコードする
 
 CSVを取り込む場合、GASサーバー側でファイルを直接開くより、HTMLダイアログやWebアプリ画面の `<input type="file">` で選択し、ブラウザ側の<Term>FileReader</Term>で文字列化してからサーバーへ渡す方法が扱いやすいです。
@@ -91,7 +110,9 @@ function onCsvSelected() {
 </script>
 ```
 
-この方法なら、複数ファイル選択にも対応できます。`readAsText(f, 'Shift_JIS')` の時点でブラウザ側がShift_JISを文字列へ変換し、サーバー側へは普通の文字列配列として渡せます。
+この方法なら、複数ファイル選択にも対応できます。`readAsText(f, 'Shift_JIS')` の時点でブラウザ側がShift_JISを文字列へ変換し、サーバー側へは普通の文字列配列として渡せます。`google.script.run` は、ダイアログの JavaScript から GAS の関数を呼ぶ仕組みです。
+
+上のコードは要点だけの抜粋で、`parseCsvOnServer` と `render` は省いています。両方を含む動く形は、後の「まとめて動かす例」に載せます。
 
 ## サーバー側ではCSVパーサで読む
 
@@ -147,6 +168,91 @@ function parseCsv_(text) {
 
 CSVの仕様は意外と細かいため、カンマ区切りだけで `split(',')` すると、住所や商品名にカンマが入ったときに壊れます。
 
+先ほどの `toCsv_` で作った CSV を `parseCsv_` に通すと、`[['伝票番号', '品名'], ['488012345678', 'りんご, 5kg']]` と元の配列に戻ります。値はすべて文字列のままなので、伝票番号の桁も落ちません。
+
+## まとめて動かす例
+
+ここまでの関数を1つのスクリプトにまとめた例です。スプレッドシートの「拡張機能 → Apps Script」を開き、次の2つのファイルを作ります。
+
+1. `コード.gs`：上で紹介した `saveCsvAsShiftJis_`、`getSpreadsheetFolder_`、`getOrCreateSubfolder_`、`toCsv_`、`parseCsv_` を貼り、その下に次のコードを足す
+2. `Dialog.html`：エディタの「＋ → HTML」で `Dialog` という名前のファイルを作り、後に載せる HTML を貼る
+
+```javascript
+// コード.gs（上の5つの関数に続けて貼る）
+function onOpen() {
+  SpreadsheetApp.getUi().createMenu('CSV')
+    .addItem('サンプルCSVを書き出す', 'exportSampleCsv')
+    .addItem('CSVを取り込む', 'showCsvImportDialog')
+    .addToUi();
+}
+
+function exportSampleCsv() {
+  var rows = [
+    ['伝票番号', 'お届け先', '品名'],
+    ['488012345678', 'サンプル商店', 'りんご, 5kg'],
+    ['488012345679', 'テスト商会', 'みかん']
+  ];
+  var folder = getOrCreateSubfolder_(getSpreadsheetFolder_(), 'CSV出力');
+  var file = saveCsvAsShiftJis_(toCsv_(rows), 'sample_sjis.csv', folder);
+  SpreadsheetApp.getUi().alert('書き出しました：' + file.getName());
+}
+
+function showCsvImportDialog() {
+  var html = HtmlService.createHtmlOutputFromFile('Dialog')
+    .setWidth(480).setHeight(320);
+  SpreadsheetApp.getUi().showModalDialog(html, 'CSV取込');
+}
+
+// ブラウザから渡された CSV テキストの配列を受け取り、件数と先頭の伝票番号を返す
+function parseCsvOnServer(texts) {
+  return texts.map(function (text) {
+    var rows = parseCsv_(text);
+    return { dataRows: rows.length - 1, firstNo: rows[1] ? rows[1][0] : '' };
+  });
+}
+```
+
+```html
+<!-- Dialog.html -->
+<input type="file" id="csvFile" accept=".csv" multiple onchange="onCsvSelected()">
+<div id="result"></div>
+
+<script>
+var names = [];
+
+function onCsvSelected() {
+  var files = document.getElementById('csvFile').files;
+  var texts = [];
+  var done = 0;
+  names = Array.prototype.map.call(files, function (f) { return f.name; });
+
+  Array.prototype.forEach.call(files, function (f, idx) {
+    var reader = new FileReader();
+    reader.onload = function () {
+      texts[idx] = reader.result;
+      if (++done === files.length) {
+        google.script.run
+          .withSuccessHandler(render)
+          .withFailureHandler(function (e) { alert(e.message); })
+          .parseCsvOnServer(texts);
+      }
+    };
+    reader.readAsText(f, 'Shift_JIS');
+  });
+}
+
+function render(results) {
+  document.getElementById('result').textContent = results.map(function (r, i) {
+    return names[i] + '：' + r.dataRows + '件（先頭の伝票番号 ' + r.firstNo + '）';
+  }).join(' / ');
+}
+</script>
+```
+
+保存したらスプレッドシートを開き直し、メニューの「CSV → サンプルCSVを書き出す」を実行します。初回は権限の承認画面が出ます。スプレッドシートと同じフォルダの「CSV出力」に `sample_sjis.csv` ができれば書き出しは成功です。
+
+次に、そのCSVをパソコンへダウンロードし、「CSV → CSVを取り込む」で選びます。ダイアログに「sample_sjis.csv：2件（先頭の伝票番号 488012345678）」と出れば、Shift_JIS のまま読めて、桁も落ちていません。
+
 ## 長い番号はExcelで開いて保存し直さない
 
 実務で特に注意したいのが、長い伝票番号や送り状番号です。12桁程度の番号をExcelやスプレッドシートで開くと、数値として解釈され、`4.88E+11` のような科学表記になることがあります。
@@ -163,11 +269,18 @@ CSVの仕様は意外と細かいため、カンマ区切りだけで `split(','
 
 CSVは人間が確認しやすい形式に見えますが、表計算ソフトを経由するとデータ型変換で壊れることがあります。特に番号、コード、郵便番号、電話番号は文字列として扱う前提にします。
 
-## 今回の事例
+## この方法が役立った例
 
-農産物受注販売システムで、ヤマトB2クラウドの取込用CSVをShift_JISでDriveへ出力し、発行後の送り状番号入りCSVを複数ファイルで取り込む流れを実装しました。
+受注管理のシステムで、送り状発行サービスへ渡す取込用CSVをShift_JISでドライブへ出力し、発行後に送り状番号が入ったCSVを複数まとめて取り込む流れに使いました。
 
-テスト時に伝票番号が科学表記へ変わる事故があったため、表計算ソフトを経由せず、生CSVを直接読む方式に統一しました。
+確認の途中で、CSVを一度Excelで開いて保存したために伝票番号が科学表記へ変わることがありました。そこで、表計算ソフトを経由せず、ダウンロードした生のCSVを直接読む方式に統一しています。
+
+## 使う場面・使わない場面
+
+- 使う場面：送り状発行、会計、販売管理など、Shift_JIS の CSV しか受け付けないソフトと GAS の間でデータをやり取りするとき
+- 使う場面：利用者が手元のパソコンから CSV を複数まとめて選んで取り込むとき
+- 使わない場面：相手が UTF-8 の CSV を読めるなら、文字コードの変換は要りません。スプレッドシートの「ファイル → ダウンロード → CSV」（UTF-8）で足ります
+- 使わない場面：CSV がすでにドライブにあり、定期的に自動で取り込むなら、ダイアログを使わずサーバー側で `getBlob().getDataAsString('Shift_JIS')` で読む方が向いています
 
 ## 関連記事
 

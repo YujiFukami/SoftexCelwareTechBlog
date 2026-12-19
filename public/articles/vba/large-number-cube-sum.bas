@@ -129,14 +129,14 @@ Public Function MultValue1_9Array1DValue(ValueArray() As Long, Value1_9 As Long)
     Dim I        As Long
     For I = 1 To N
         If I < N Then
-            If Output(I) + ValueArray(I) * Value1_9 > 10 Then '10を超える場合は次の位に足す
+            If Output(I) + ValueArray(I) * Value1_9 >= 10 Then '10以上になる場合は次の位に足す
                 Output(I + 1) = Mid(Output(I) + ValueArray(I) * Value1_9, 1, 1)
                 Output(I) = Right(Output(I) + ValueArray(I) * Value1_9, 1)
             Else
                 Output(I) = Output(I) + ValueArray(I) * Value1_9
             End If
         Else
-            If Output(I) + ValueArray(I) * Value1_9 > 10 Then '10を超える場合は次の位に足す
+            If Output(I) + ValueArray(I) * Value1_9 >= 10 Then '10以上になる場合は次の位に足す
                 ReDim Preserve Output(1 To N + 1)
                 Output(I + 1) = Mid(Output(I) + ValueArray(I) * Value1_9, 1, 1)
                 Output(I) = Right(Output(I) + ValueArray(I) * Value1_9, 1)
@@ -231,8 +231,9 @@ Public Function SubtractionArray1DValue(ValueArray1() As Long, ValueArray2() As 
         End If
     Next
     
-    If IsEmpty(BiggerValueArray) = True Then
-        ReDim SubtractionArray1DValue(1 To 1)
+    If I = 0 Then '全桁が同じ（差が0）の場合は、0を1桁で返す
+        Dim Zero() As Long: ReDim Zero(1 To 1)
+        SubtractionArray1DValue = Zero
         Exit Function
     End If
     
@@ -252,7 +253,7 @@ Public Function SubtractionArray1DValue(ValueArray1() As Long, ValueArray2() As 
     Next
         
     '大きい桁から0の値が連続していたら除外する
-    For I = MaxN To 1 Step -1
+    For I = MaxN To 2 Step -1 '1の位は0でも残す
         If Output(I) = 0 Then
             ReDim Preserve Output(1 To I - 1)
         Else

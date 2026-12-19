@@ -5,6 +5,7 @@ slug: "dropdown-outside-click"
 tags: ["React", "UI", "ドロップダウン", "useRef", "hooks"]
 description: "useRefとmousedownイベントでカスタムドロップダウンを外側クリックで閉じるパターン。"
 date: "2026-04-16"
+updated: "2026-12-19"
 ---
 
 ## はじめに
@@ -12,6 +13,13 @@ date: "2026-04-16"
 カスタムドロップダウンやサジェストリストを実装したとき、「ドロップダウンの外をクリックしたら閉じたい」という要件は必ず出てきますよね。
 
 ブラウザの `<select>` タグなら自動で閉じてくれますが、自前で作ったドロップダウンは自分で制御する必要があります。ここでは `useRef` + `mousedown` イベントを使った定番パターンを紹介します。
+
+**この記事の前提**
+
+- 対象：React（Next.js を含む）で、入力欄の下に候補を出すドロップダウンを自作している人
+- 必要なもの：React 18 以降。見た目のクラス名は Tailwind CSS の書き方です（Tailwind が無くても動きは同じです）
+- 動かす場所：ブラウザで動くクライアントコンポーネント。Next.js の App Router では、ファイルの先頭に `'use client'` が必要です
+- 確認した時期：2026年12月（React 19.2 とデスクトップ版の Chrome で、後半の完全な例のクリック操作を確認）
 
 ## こんな場面で使えます
 
@@ -23,6 +31,8 @@ date: "2026-04-16"
 ## 実装コード
 
 ### 外クリック検知のロジック
+
+次はコンポーネントの中に書く部分の抜粋です（コンポーネント全体は後の「完全な例」にあります）。
 
 ```tsx
 import { useState, useEffect, useRef } from 'react'
@@ -75,27 +85,118 @@ useEffect(() => {
 
 ## なぜ mousedown なのか
 
-ここが一番のハマりポイントです。
+ここが一番のハマりポイントです。マウスで選択肢を1回クリックすると、ブラウザの中では次の順番でイベントが起きます。
+
+<figure>
+  <img src="/articles/nextjs/dropdown-outside-click/event-order.png" alt="選択肢を1回クリックしたときに、mousedown、入力欄のblur、mouseup、clickの順でイベントが起きることを示した時間軸の図。入力欄のonBlurで閉じて選択肢をonClickで選ぶ組み合わせでは、blurの時点で候補が消えてclickが届かず、選ばれない。選択肢をonMouseDownで選ぶと、blurより前に選び終わる" />
+  <figcaption>押した瞬間の mousedown と、離した後の click の間に、入力欄の blur が入ります。onBlur で閉じていると、click の時点で選択肢はもう画面にありません。</figcaption>
+</figure>
 
 | イベント | 問題 |
 |---------|------|
 | `click` | inputの `onBlur` が先に発火 → ドロップダウンが消える → 選択肢の `onClick` が届かない |
 | `mousedown` | `blur` より先に発火 → 選択肢を選んでから閉じる、の正しい順序になる |
 
-選択肢のクリックハンドラは必ず **`onMouseDown`** を使いましょう。`onClick` だと選択肢が消えてからクリックイベントが発生するため、何も起きません。
+入力欄から離れたときに閉じたくて `onBlur` を付けると、選択肢を `onClick` で選ぶ作りでは何も選ばれなくなります。選択肢のクリックハンドラを **`onMouseDown`** にしておけば、後から誰かが `onBlur` で閉じる処理を足しても壊れません。
+
+なお、この記事の上のコードのように「外側の mousedown で閉じる」だけで `onBlur` を使っていない場合は、`onClick` でも選べます（選択肢はコンテナの内側なので閉じられないため）。どちらの作りかで、onClick が使えるかどうかが変わります。
+
+## 実装コードの完全な例
+
+上の2つの部品をまとめた、そのまま動くコンポーネントです。候補は架空の果物の名前です。
+
+1. Next.js（App Router）のプロジェクトに `components/SuggestInput.tsx` を作り、次のコードを貼ります。
+2. `app/page.tsx` などで `import SuggestInput from '@/components/SuggestInput'` と読み込み、`<SuggestInput />` を置きます（`@/` が使えない設定なら相対パスで読み込みます）。
+3. `npm run dev` で開き、入力欄をクリックします。
+
+```tsx
+'use client'
+
+import { useState, useEffect, useRef } from 'react'
+
+// 架空の候補
+const FRUITS = ['りんご', 'みかん', 'ぶどう', 'もも', 'メロン']
+
+export default function SuggestInput() {
+  const [searchText, setSearchText] = useState('')
+  const [showDropdown, setShowDropdown] = useState(false)
+  const dropdownRef = useRef<HTMLDivElement>(null)
+
+  // 外側で mousedown されたら閉じる
+  useEffect(() => {
+    const handler = (e: MouseEvent) => {
+      if (dropdownRef.current && !dropdownRef.current.contains(e.target as Node)) {
+        setShowDropdown(false)
+      }
+    }
+    document.addEventListener('mousedown', handler)
+    return () => document.removeEventListener('mousedown', handler)
+  }, [])
+
+  const items = FRUITS.filter((item) => item.includes(searchText))
+
+  const selectItem = (item: string) => {
+    setSearchText(item)
+  }
+
+  return (
+    <div className="relative w-64" ref={dropdownRef}>
+      <input
+        value={searchText}
+        placeholder="果物を検索"
+        className="w-full border border-gray-300 rounded px-2 py-1"
+        onFocus={() => setShowDropdown(true)}
+        onChange={(e) => { setSearchText(e.target.value); setShowDropdown(true) }}
+      />
+
+      {showDropdown && items.length > 0 && (
+        <div className="absolute z-50 top-full mt-1 bg-white border border-gray-200 rounded-lg shadow-lg max-h-48 overflow-y-auto w-full">
+          {items.map((item) => (
+            <button
+              key={item}
+              type="button"
+              onMouseDown={() => {  // onClick ではなく onMouseDown
+                selectItem(item)
+                setShowDropdown(false)
+              }}
+              className="w-full text-left px-3 py-1.5 text-xs hover:bg-blue-50"
+            >
+              {item}
+            </button>
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+```
+
+次のように動けば成功です。
+
+- 入力欄をクリックすると、5つの候補が出る
+- 「みかん」をクリックすると、入力欄に「みかん」が入って候補が閉じる
+- もう一度入力欄をクリックすると「みかん」に合う候補だけが出て、ページの何もない所をクリックすると閉じる
+
+`type="button"` は、このコンポーネントを `<form>` の中に置いたときに、選択肢のボタンでフォームが送信されないようにするためのものです。
 
 ## 注意点・ハマりポイント
 
 - **`ref` は外側のコンテナに付ける**: input + ドロップダウン全体を包む `div` に付けます
 - **`max-h-48 overflow-y-auto`**: 候補が多い場合にスクロール可能にしておきましょう
-- **cleanup必須**: `useEffect` の return で `removeEventListener` を忘れるとメモリリークの原因になります
+- **cleanup必須**: `useEffect` の return で `removeEventListener` を忘れると、コンポーネントが画面から消えた後もハンドラが残り続け、メモリリークや思わぬ動作の原因になります
+- **キーボード操作**: `onMouseDown` だけだと、Tab キーで選択肢に移って Enter を押しても選ばれません（Enter で起きるのは click だけのため）。キーボードでも選べるようにしたいときは、選択肢に `onMouseDown={(e) => e.preventDefault()}`（入力欄からフォーカスを外さない）を付けたうえで、選ぶ処理は `onClick` に書く形にします。この形なら、入力欄に `onBlur` で閉じる処理があっても選べます
 
 ## 実際の活用事例
 
 このテクニックは、作業時間管理Webアプリ「[らくログタスク](https://rakulog-app.vercel.app)」で実際に使用しています。入力画面で新規作業名を入力する際のサジェストリストと、特定作業集計画面での作業名検索ドロップダウンで、外クリックによる自然な閉じ動作を実現しています。
 
+## 使う場面／使わない場面
+
+- **使う場面**：入力欄と候補リスト、ボタンとメニューのように、ひとかたまりの部品を「外をクリックしたら閉じる」ようにしたいとき
+- **使わない場面**：普通の選択肢から選ぶだけなら、ブラウザの `<select>` で十分です。キーボード操作や読み上げソフトへの対応まで必要な本格的なコンボボックスは、自作より、それらに対応済みの UI ライブラリの部品を使う方が確実です
+
 ## まとめ
 
 - 外クリック検知は **`useRef` + `mousedown` イベント** が定番パターン
-- ドロップダウンの選択肢は **`onMouseDown`**（`onClick` ではない）を使う
+- ドロップダウンの選択肢は **`onMouseDown`** で選ぶと、`onBlur` で閉じる作りでも選択が消えない
 - `useEffect` のクリーンアップで `removeEventListener` を忘れないこと

@@ -5,21 +5,125 @@ slug: "chrome-extension-storage-lifetimes"
 tags: ["Chrome拡張機能", "chrome.storage", "Service Worker", "状態管理"]
 description: "再起動後も残す設定と一時的な状態をstorage.local・storage.sessionに分け、content scriptへの公開範囲や起動時の競合を避ける方法を解説します。"
 date: "2026-09-25"
+updated: "2026-12-19"
 ---
 
 Chrome拡張で複数の保存先を使うと、同じ設定が古い値で復元されたり、意図せずブラウザー再起動後も残ったりします。保存先はデータの寿命とアクセス範囲で決めます。
+
+この記事では、`chrome.storage.local` と `chrome.storage.session` の違いを表で整理し、両方を使い分ける小さな拡張の例を示します。
+
+**この記事の前提**
+
+- 対象：Manifest V3 の Chrome 拡張を作っていて、設定や一時的な状態をどこに保存するか迷っている人
+- 必要なもの：デスクトップ版の Chrome と、manifest の `"permissions"` に `"storage"`
+- 動かす場所：拡張の Service Worker（拡張の裏で動くスクリプト）と content script（Web ページの中で動くスクリプト）
+- 確認した時期：2026年12月（表は Chrome の公式リファレンスの記載に基づきます。後半の例は、chrome.storage を模した環境で処理の流れだけを確かめています）
 
 ## 値の寿命で保存先を選ぶ
 
 利用者が設定した項目や再起動後も必要なデータにはchrome.storage.localを使います。ブラウザー再起動や拡張の再読み込みで消えてよい作業中フラグなどはchrome.storage.sessionの候補です。後者はメモリー上の領域で、拡張の再起動・更新などで消える前提です。
 
-storage.sessionは既定でcontent scriptからアクセスできない場合があります。content scriptで読む必要がある場合、利用者データを不用意に公開せず、必要な範囲だけsetAccessLevelでアクセスレベルを調整します。より安全なのはService Worker経由で必要な値だけを渡す設計です。
+公式リファレンスの記載を表にまとめると、次のようになります。
+
+| 出来事・項目 | storage.local | storage.session |
+|---|---|---|
+| ブラウザーの再起動 | 残る | 消える |
+| 拡張の再読み込み・更新 | 残る | 消える |
+| 拡張の無効化 | 残る | 消える |
+| 拡張のアンインストール | 消える | 消える |
+| content script からの読み書き | 既定でできる | 既定でできない |
+| 容量の上限 | 10MB（Chrome 113 以前は 5MB） | 10MB（Chrome 111 以前は 1MB） |
+
+Service Worker はしばらく使われないと止まり、そのときグローバル変数の値も消えます。「ブラウザーを閉じるまで覚えておきたい」値を変数に置くと途中で消えるため、そうした値の置き場として storage.session が向いています。
+
+storage.sessionは既定でcontent scriptからアクセスできません。content scriptで読む必要がある場合、`setAccessLevel` でアクセスレベルを変えられますが、変えられるのは保存領域全体の単位で、キーごとには選べません。session に入れた値がすべて Web ページ側のスクリプトから読める状態になるため、より安全なのはService Worker経由で必要な値だけを渡す設計です。
+
+逆に storage.local は、既定で content script から読み書きできます。Web ページに近い所へ見せたくない値を local に置く場合は、local 側でも `setAccessLevel` で `TRUSTED_CONTEXTS`（拡張自身の画面と Service Worker だけ）に絞ることを検討します。
 
 ## 初期値と起動順序を決める
 
 永続値と一時値を両方に複製すると、Service Worker起動時にどちらが正か曖昧になります。保存先を一つにするか、正本とキャッシュを明示します。初期化時は安全なデフォルトを用意し、読み込みが終わる前に旧値で上書きしないようにします。
 
 同一プロファイルで拡張を再起動し、各値が残るか消えるかを確認します。通常起動、更新、無効化後の再有効化など、対象とするライフサイクルもテストします。
+
+## 使い分けの例
+
+利用者が選ぶ「枠の色」は storage.local に、タブごとの「読み込んだ回数」は storage.session に置く小さな拡張です。content script は storage を直接読まず、Service Worker に必要な値だけを問い合わせます。
+
+1. 空のフォルダを作り、次の3つのファイルを置きます。
+2. Chrome で `chrome://extensions` を開き、「デベロッパーモード」をオンにして「パッケージ化されていない拡張機能を読み込む」からそのフォルダを選びます。
+3. `https://example.com/` を開きます。
+
+```json
+{
+  "manifest_version": 3,
+  "name": "storage lifetimes demo",
+  "version": "1.0",
+  "permissions": ["storage"],
+  "background": { "service_worker": "background.js" },
+  "content_scripts": [
+    { "matches": ["https://example.com/*"], "js": ["content.js"] }
+  ]
+}
+```
+
+上が `manifest.json` です。次の `background.js` が Service Worker です。
+
+```js
+// background.js
+const DEFAULT_SETTINGS = { frameColor: '#f59e0b' };
+
+// インストール・更新時：既にある設定は残し、無いキーだけ既定値を入れる
+chrome.runtime.onInstalled.addListener(async () => {
+  const current = await chrome.storage.local.get(DEFAULT_SETTINGS);
+  await chrome.storage.local.set(current);
+});
+
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message.type !== 'getPageState' || !sender.tab) return;
+
+  (async () => {
+    // 再起動後も残す設定は local から
+    const { frameColor } = await chrome.storage.local.get(DEFAULT_SETTINGS);
+
+    // ブラウザーを閉じたら消えてよい値は session に
+    const key = `loads:${sender.tab.id}`;
+    const { [key]: loads = 0 } = await chrome.storage.session.get(key);
+    await chrome.storage.session.set({ [key]: loads + 1 });
+
+    // content script には必要な値だけを返す
+    sendResponse({ frameColor, loads: loads + 1 });
+  })();
+
+  return true; // sendResponse を後で呼ぶため
+});
+```
+
+最後が `content.js` です。
+
+```js
+// content.js
+chrome.runtime.sendMessage({ type: 'getPageState' }).then((state) => {
+  document.documentElement.style.outline = `6px solid ${state.frameColor}`;
+  console.log(`このタブで ${state.loads} 回目の読み込みです`);
+});
+```
+
+次のようになれば、値ごとの寿命が分かれています。
+
+- ページの周りに橙色の枠が出て、ページのコンソール（F12）に「このタブで 1 回目の読み込みです」と出る
+- 同じタブでページを再読み込みすると、回数が 2、3 と増える
+- `chrome://extensions` で拡張を再読み込みしてからページを再読み込みすると、回数は 1 に戻る（session は消える）が、枠の色は残る（local は残る）
+
+枠の色を変えるには、`chrome://extensions` の拡張の「Service Worker」のリンクから開いたコンソールで `chrome.storage.local.set({ frameColor: '#3b82f6' })` を実行し、ページを再読み込みします。
+
+この例では、同じタブから同時に問い合わせが来ると回数がずれることがあります。正確に数える必要がある場合は、Service Worker 側で処理を1つずつ順番に行う工夫が要ります。
+
+## 使う場面／使わない場面
+
+- **storage.local を使う**：利用者が選んだ設定や、取り込んだデータなど、再起動後も必要なもの
+- **storage.session を使う**：タブごとの作業中フラグや一時的なキャッシュなど、ブラウザーを閉じたら消えてよく、Service Worker が止まっても残しておきたいもの
+- **どちらも向かない**：複数の端末で揃えたい設定は storage.sync（容量はずっと小さい）を、大きなデータや検索が必要なデータは IndexedDB を検討します。パスワードやトークンのような秘密の値は、どの領域でも暗号化はされない点に注意します
 
 ## まとめ
 

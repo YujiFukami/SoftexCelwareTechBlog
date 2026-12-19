@@ -5,9 +5,19 @@ slug: "streamlit-toolbar-css-sidebar-hidden"
 tags: ["Streamlit", "Python", "CSS", "Playwright", "トラブルシュート"]
 description: "Streamlitで右上のメニューを消すためにstToolbarを非表示にすると、畳まれたサイドバーを開くボタンも消え、他のページへ移動できなくなります。原因と、消す部品を絞るCSS、本文上部にも同じメニューを置く対策を説明します。"
 date: "2026-11-11"
+updated: "2026-12-19"
 ---
 
-サイドバーでページを切り替える<Term>Streamlit</Term>アプリで、利用者から「最初のページしか見られない」「他のページが無くなった」と言われたときの原因と対策です。Streamlit 1.67で確認しました。
+サイドバーでページを切り替える<Term>Streamlit</Term>アプリで、利用者から「最初のページしか見られない」「他のページが無くなった」と言われたときの原因と対策です。
+
+右上のメニューを隠すCSSが、サイドバーを開くボタンまで隠していたのが原因でした。この記事では、隠す部品を絞るCSSと、サイドバーが開けなくてもページを切り替えられる上部メニューの作り方を紹介します。
+
+**この記事の前提**
+
+- 対象：Streamlitで社内向けの業務アプリを作り、CSSで右上のメニューやDeployボタンを隠している人
+- 必要なもの：Python と Streamlit。`st.segmented_control`を使うため、比較的新しい版が必要です
+- 動かす場所：Streamlitアプリの`.py`ファイル（`streamlit run`で起動するもの）
+- 確認した時期：2026年11月に Streamlit 1.67、2026年12月に 1.68 で確認しました。`data-testid`（画面の部品に付いている目印の名前）は版によって変わることがあります
 
 ## 原因
 
@@ -17,11 +27,16 @@ date: "2026-11-11"
 [data-testid="stToolbar"] { display: none }
 ~~~
 
-一方、ブラウザの幅が狭い（おおよそ768px未満）と、`initial_sidebar_state="auto"`によってサイドバーが自動で畳まれます。
+一方、ブラウザの幅が狭い（おおよそ768px未満）と、`st.set_page_config`の`initial_sidebar_state="auto"`（初期値）によってサイドバーが自動で畳まれます。
 
-畳まれたサイドバーを開くボタン（`stExpandSidebarButton`）は、`stToolbar`の中にあります。ツールバーごと非表示にすると、開くボタンも消えてしまいます。その結果、ページ切り替えのメニューに届かず、最初のページしか使えなくなります。
+畳まれたサイドバーを開くボタン（`stExpandSidebarButton`、左上の「&gt;&gt;」）は、`stToolbar`の中にあります。ツールバーごと非表示にすると、開くボタンも消えてしまいます。その結果、ページ切り替えのメニューに届かず、最初のページしか使えなくなります。
 
 広い画面でも、利用者が一度サイドバーを畳むと同じ状態になります。データや機能は消えていないので、広い画面で確認している開発側は気づきにくい不具合です。
+
+<figure>
+  <img src="/articles/summary/streamlit-toolbar-css-sidebar-hidden/streamlit-expand-button-compare.png" alt="ブラウザの幅700pxで表示したStreamlitアプリの比較。左はstToolbarごと非表示にしたためサイドバーを開くボタンが無く、右は開くボタンが残り、本文の上部にもページ切り替えのボタンが出ている" />
+  <figcaption>幅700pxで表示した同じアプリです。左は stToolbar ごと隠したもの、右は消す部品を絞り、上部にもメニューを置いたものです（Streamlit 1.68、ヘッドレスの Chrome）。</figcaption>
+</figure>
 
 ## 対策1：消す部品を絞る
 
@@ -33,11 +48,30 @@ date: "2026-11-11"
 [data-testid="stAppDeployButton"] { display: none }
 ~~~
 
+それぞれ、ツールバー内の操作ボタン群、右上の「⋮」メニュー、Deployボタンです。サイドバーを開くボタンは残ります。
+
 ## 対策2：本文の上部にも同じメニューを置く
 
 ページの切り替えをサイドバーだけに頼らず、本文の上部にも置きます。既存のサイドバーのラジオボタン（`key="nav"`）は残し、上部のメニューから同じ状態を書き換えます。
 
+次のコードを`app.py`として保存し、`streamlit run app.py`で起動すると、そのまま動きます。ページ名と中身は架空のものです。
+
 ~~~python
+import streamlit as st
+
+st.set_page_config(page_title="受注管理（サンプル）", initial_sidebar_state="auto")
+
+# 対策1：消す部品を絞る
+st.markdown("""
+<style>
+[data-testid="stToolbarActions"],
+[data-testid="stMainMenu"],
+[data-testid="stAppDeployButton"] { display: none }
+</style>
+""", unsafe_allow_html=True)
+
+NAV = ["受注一覧", "出荷予定", "設定"]
+
 with st.sidebar:
     nav = st.radio("メニュー", NAV, key="nav", label_visibility="collapsed")
 
@@ -47,22 +81,34 @@ def top_nav_changed():
         st.session_state.nav = st.session_state.nav_top
 
 
+# 対策2：本文の上部にも同じメニューを置く
 st.session_state.nav_top = nav  # ウィジェットを作る前なら、毎回代入できる
 st.segmented_control("ページ", NAV, key="nav_top",
                      on_change=top_nav_changed, label_visibility="collapsed")
+
+st.header(nav)
+st.write(f"ここに「{nav}」の画面を表示します。")
 ~~~
 
-コールバックは次の実行の先頭で動くので、その時点ではサイドバーのラジオボタンはまだ作られていません。そのため、`st.session_state.nav`を書き換えられます。
+上部の「出荷予定」を押すと、見出しとサイドバーのラジオボタンの両方が「出荷予定」に変われば成功です。サイドバーで選び直したときも、上部の選択がそれに合わせて変わります。
 
-`segmented_control`は、選択を解除すると`None`を返します。コールバックで`None`を無視し、毎回`nav`の値を入れ直すと、選択が外れた見た目になりません。
+コールバック（`on_change`に渡した関数）は次の実行の先頭で動くので、その時点ではサイドバーのラジオボタンはまだ作られていません。そのため、`st.session_state.nav`を書き換えられます。Streamlitでは、ウィジェットを作った後にその`key`の値を書き換えるとエラーになるので、この順番が大事です。
+
+`segmented_control`は、選択中のボタンをもう一度押すと選択が解除され、`None`を返します。コールバックで`None`を無視し、毎回`nav`の値を入れ直すと、選択が外れた見た目になりません。
 
 ## 確認方法
 
 既存のテストがサイドバーのラジオボタンを操作している場合、ラジオボタンを残しておけば、テストを変えずに済みます。
 
-画面の確認は、<Term>Playwright</Term>で幅を変えて行います（例：1500pxと700px）。`stExpandSidebarButton`の大きさが0×0なら、開くボタンが隠れています。
+画面の確認は、<Term>Playwright</Term>などのブラウザ自動操作で幅を変えて行います（例：1500pxと700px）。`stExpandSidebarButton`の大きさが0×0なら、開くボタンが隠れています。700pxで確かめたときは、直す前が0×0、直した後が28×28でした（Streamlit 1.68）。
 
-設定で`fileWatcherType = "none"`にしている場合、コードを直してもサーバーを再起動するまで反映されません。再起動するときは、そのアプリのコマンドラインとポートに一致するプロセスだけを対象にします。
+設定ファイル（`.streamlit/config.toml`）で`fileWatcherType = "none"`にしている場合、コードを直してもサーバーを再起動するまで反映されません。再起動するときは、そのアプリのコマンドラインとポートに一致するプロセスだけを対象にします。同じPCで動いているほかのStreamlitアプリまで止めないためです。
+
+## 使う場面・使わない場面
+
+- 使う場面：利用者にStreamlitの開発用メニューを見せたくない社内アプリで、ページ切り替えをサイドバーに置いている場合
+- 使わない場面：`st.navigation`の`position="top"`などで、最初からページ切り替えを上部に置いている場合は、対策2は要りません
+- `data-testid`を狙うCSSは、Streamlitの版上げで効かなくなったり、別の部品を巻き込んだりすることがあります。版を上げたら、狭い幅での表示を必ず確かめます
 
 ## 関連記事
 

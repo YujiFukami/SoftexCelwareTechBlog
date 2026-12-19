@@ -5,6 +5,7 @@ slug: "svg-chrome-subpixel-viewbox-puppeteer"
 tags: ["SVG", "Vanilla JS", "Chrome", "Puppeteer", "viewBox", "Canvas", "ブラウザ検証"]
 description: "Chrome更新後にSVGの1px未満の線が霞む原因、devicePixelRatio基準の線幅下限、viewBoxズーム・パンのクランプ、インストール済みChromeをPuppeteerで検証する方法をまとめます。"
 date: "2026-08-26"
+updated: "2026-12-19"
 ---
 
 <Term>SVG</Term>で作図ツールを作っていると、コードを変えていないのに、<Term>Chrome</Term>更新後に線が急に霞んで見えることがあります。特に`stroke-width`へ`0.05`のような1px未満の値を指定している場合に起きやすい症状です。
@@ -13,28 +14,42 @@ date: "2026-08-26"
 
 この記事では、SVG作図ツールで起きやすい2つの表示問題と、<Term>Puppeteer</Term>で実際にインストール済みChromeを使って検証する方法をまとめます。
 
+**この記事の前提**
+
+- 対象：SVGで曲線を描く作図ツールやビューアを作っていて、Chrome の更新後に見た目が変わった人
+- 必要な知識：SVG の`viewBox`と`stroke-width`、JavaScript の基本。後半の検証は Node.js と Puppeteer を使います
+- 動かす場所：前半のコードはブラウザ側の JavaScript、後半の検証スクリプトは Node.js で実行します。Windows のデスクトップ版 Chrome で確認しました
+- 確認した時期：2026年12月（Chrome 159）。細い線の見え方は Chrome の版で変わります
+
 ## 1px未満の線はブラウザ更新で見え方が変わる
 
 SVGの`stroke-width`に1px未満の値を指定すると、ブラウザの描画実装によって見え方が変わることがあります。
 
-今回の症状では、以前のChromeでは1デバイスピクセル未満の線幅が、実質的に1pxの不透明な線として描かれていました。現在のChromeでは、指定幅に比例した薄いアルファで描かれるため、`0.05px`なら非常に薄く表示され、霞んだように見えます。
+筆者の作図ツールでは、以前のChromeでは1デバイスピクセル（画面の物理的な点1つ）未満の線幅が、実質的に1pxの不透明な線として描かれていました。2026年8月ごろの更新以降のChromeでは、指定幅に比例した薄い色で描かれるため、`0.05px`なら非常に薄く表示され、霞んだように見えます。
+
+<figure>
+  <img src="/articles/vanillajs/svg-chrome-subpixel-viewbox-puppeteer/svg-thin-line-compare.png" alt="同じリサジュー曲線を、stroke-width 0.05pxのまま描いた場合と、1デバイスピクセルに引き上げた場合で並べた比較画像。0.05pxの方はほとんど見えないほど薄い" />
+  <figcaption>左は stroke-width="0.05" のまま、右は後で紹介する resolveStrokeWidth() で1デバイスピクセルに引き上げたものです（Chrome 159、devicePixelRatio = 1）。</figcaption>
+</figure>
 
 | 経路 | 挙動 |
 | --- | --- |
-| 画面表示のSVG | 1px未満の線が薄いアルファで描かれ、霞む |
-| Canvas経由の画像書き出し | 1pxに切り上がることがあり、くっきり見える |
+| 画面表示のSVG | 1px未満の線が薄く描かれ、霞む |
+| Canvas経由の画像書き出し | 書き出しの作り方によっては、くっきり見えることがある |
 
-「画面は汚いのに、書き出したPNGはきれい」という場合、この差を疑います。
+「画面は汚いのに、書き出したPNGはきれい」という場合、この差を疑います。ただし、書き出し側がどう見えるかは作り方次第です。たとえば解像度を上げてCanvasへ描くと、線は相対的に太くなります。この環境（Chrome 159、2026年12月）で、SVGを同じ大きさのままCanvasへ`drawImage()`した場合は、画面と同じ薄さでした。
 
 ## 線幅はデバイスピクセル基準で下限を設ける
 
 画面の物理ピクセルより細い線は、安定して描けません。線幅はCSSピクセルへ変換し、最低1デバイスピクセルを保証します。
 
+`devicePixelRatio`は、CSSの1pxが画面の何ドットに当たるかを表す値です。高解像度の画面では`2`などになり、そのときの1デバイスピクセルはCSSの`0.5px`です。
+
 ```js
 const AppConfig = {
   line: {
-    widthScale: 20,
-    minDevicePixels: 1
+    widthScale: 20,      // スライダーの値（0.01〜0.2など）をCSSピクセルへ直す倍率
+    minDevicePixels: 1   // 最低でも画面の1ドット分の太さにする
   }
 };
 
@@ -44,11 +59,14 @@ function resolveStrokeWidth(lineWidth) {
   return Math.max(cssWidth, AppConfig.line.minDevicePixels / devicePixelRatio);
 }
 
+// path は線を描く SVG 要素、userValue は線幅スライダーの値
 path.setAttribute('stroke-width', resolveStrokeWidth(userValue));
 path.setAttribute('vector-effect', 'non-scaling-stroke');
 ```
 
 `vector-effect="non-scaling-stroke"`を併用すると、拡大縮小しても線幅が一定に保たれます。線幅スライダーの値も、画面上の見た目に反映されやすくなります。
+
+次の表は、修正前に設定値をそのまま`stroke-width`へ入れていた場合と、修正後の`resolveStrokeWidth()`を通した場合の比較です（devicePixelRatio = 1 の画面）。
 
 | 設定値 | 修正前の実効幅 | 修正後の目安 |
 | --- | --- | --- |
@@ -57,7 +75,9 @@ path.setAttribute('vector-effect', 'non-scaling-stroke');
 | `0.10` | 薄い | 2px相当 |
 | `0.20` | 薄い | 4px相当 |
 
-細い印象を出したい場合は、1px未満の線幅に頼るより、1pxのまま`stroke-opacity`や色を調整する方が安定します。
+この方法の弱点は、下限より細い範囲ではスライダーを動かしても線が細くならないことです。上の表でも`0.01`と`0.05`は同じ1pxになります。
+
+細い印象を出したい場合は、1px未満の線幅に頼るより、1pxのまま`stroke-opacity`や色を調整する方が安定します。何千本もの線を細く描き、重なった所ほど濃く見せたい場合は、Canvasで1区間ずつ描く方法も検討します（[1px未満の細い線をCanvasで描き、重なった所ほど濃くする方法](/articles/vanillajs/canvas-subpixel-line-segment-overlap)）。
 
 ## viewBoxのズームは最小倍率を1にする
 
@@ -68,26 +88,40 @@ const zoom = {
   minScale: 1,
   maxScale: 100
 };
+
+function setZoom(nextScale) {
+  zoomScale = Math.min(Math.max(nextScale, zoom.minScale), zoom.maxScale);
+  // このあと clampViewBox() と updateViewBox() を呼ぶ（後述）
+}
 ```
 
 最小倍率を1にすれば、縮小方向では全体表示より外へ出ません。ズームアウトボタンは、1未満へ下げるのではなく、1で止めます。
 
 ## パン位置は描画範囲内へクランプする
 
-拡大中にドラッグできる場合は、表示範囲が描画範囲の外へ出ないように`viewBox`の`x`と`y`を丸めます。
+拡大中にドラッグできる場合は、表示範囲が描画範囲の外へ出ないように`viewBox`の`x`と`y`を範囲内に収めます。値を上限と下限の間に押し込むこの処理を、クランプと呼びます。
 
-表示範囲は`[x, x + width / scale]`です。これが`[0, width]`に収まる条件は次の通りです。
+図全体の幅を`width`、倍率を`scale`とすると、表示範囲は`[x, x + width / scale]`です。これが`[0, width]`に収まる条件は次の通りです。
 
 ```text
 0 <= x <= width * (1 - 1 / scale)
 ```
 
+たとえば`width = 1000`、`scale = 4`なら、表示範囲の幅は250なので、`x`は0〜750の間に収めます。
+
 ```js
+// vb は { x, y, width, height }。width と height は図全体の大きさ（倍率1のときの viewBox）
+// zoomScale は現在の倍率、svg は対象の SVG 要素
 function clampViewBox() {
   const maxX = Math.max(vb.width * (1 - 1 / zoomScale), 0);
   const maxY = Math.max(vb.height * (1 - 1 / zoomScale), 0);
   vb.x = Math.min(Math.max(vb.x, 0), maxX);
   vb.y = Math.min(Math.max(vb.y, 0), maxY);
+}
+
+function updateViewBox() {
+  svg.setAttribute('viewBox',
+    `${vb.x} ${vb.y} ${vb.width / zoomScale} ${vb.height / zoomScale}`);
 }
 ```
 
@@ -107,19 +141,9 @@ initialize() -> clampViewBox() -> updateViewBox()
 
 ## Puppeteerはインストール済みChromeを指定する
 
-「Chrome更新後に壊れた」問題を<Term>Puppeteer</Term>で再現する場合、バンドルChromiumでは再現できないことがあります。Puppeteerはバージョンごとに固定のChromiumを使うため、ユーザーが実際に使っているChromeの挙動とずれるためです。
+「Chrome更新後に壊れた」問題を<Term>Puppeteer</Term>で再現する場合、Puppeteerが自動で用意するブラウザでは再現できないことがあります。Puppeteerはバージョンごとに決まった版のChromeを使うため、利用者が実際に使っているChromeの挙動とずれるためです。
 
-PCにインストール済みのChromeを`executablePath`で指定します。
-
-```js
-const puppeteer = require('puppeteer');
-
-const browser = await puppeteer.launch({
-  headless: 'new',
-  executablePath: 'C:/Program Files/Google/Chrome/Application/chrome.exe',
-  userDataDir: 'C:/path/to/scratchpad/chrome-profile'
-});
-```
+PCにインストール済みのChromeを`executablePath`で指定します。インストール済みのChromeだけを使うなら、ブラウザをダウンロードしない`puppeteer-core`でも動きます。
 
 `userDataDir`は一時フォルダにします。普段使いのChromeプロファイルと衝突させないためです。
 
@@ -127,35 +151,64 @@ const browser = await puppeteer.launch({
 
 Puppeteerでは、属性値、JavaScriptエラー、画面スクリーンショット、書き出し画像をまとめて検証できます。
 
+次のスクリプトは、検証したいHTML（ここでは`index.html`）と同じフォルダに`check.js`として保存し、`npm install puppeteer`のあと`node check.js`で実行します。IDの`lissajous-svg`、`svgContainer`、`zoomLevel`は自分の画面に合わせて変えてください。
+
 ```js
-const state = await page.evaluate(() => {
-  const curve = document.querySelector('#lissajous-svg polyline');
-  return {
-    strokeWidth: curve.getAttribute('stroke-width'),
-    viewBox: document.getElementById('lissajous-svg').getAttribute('viewBox'),
-    zoom: document.getElementById('zoomLevel').textContent,
-    dpr: window.devicePixelRatio
-  };
-});
+// check.js
+const path = require('path');
+const puppeteer = require('puppeteer'); // puppeteer-core でも可
+
+(async () => {
+  const browser = await puppeteer.launch({
+    headless: true, // Puppeteer 22以降は true が新しいヘッドレスモード
+    executablePath: 'C:/Program Files/Google/Chrome/Application/chrome.exe',
+    userDataDir: path.join(__dirname, 'chrome-profile')
+  });
+  const errors = [];
+  try {
+    const page = await browser.newPage();
+    page.on('pageerror', (error) => errors.push(String(error)));
+    page.on('console', (message) => {
+      if (message.type() === 'error') errors.push(message.text());
+    });
+
+    console.log('Chrome:', await browser.version());
+    await page.goto('file:///' + path.join(__dirname, 'index.html').replace(/\\/g, '/'));
+
+    const state = await page.evaluate(() => {
+      const svg = document.getElementById('lissajous-svg');
+      const curve = svg.querySelector('polyline');
+      return {
+        strokeWidth: curve.getAttribute('stroke-width'),
+        viewBox: svg.getAttribute('viewBox'),
+        zoom: document.getElementById('zoomLevel').textContent,
+        dpr: window.devicePixelRatio
+      };
+    });
+    console.log(state);
+
+    // 要素単位で撮ると、描画エリアだけを比較できる
+    const el = await page.$('#svgContainer');
+    await el.screenshot({ path: 'screen_after.png' });
+  } finally {
+    await browser.close();
+  }
+  console.log(errors.length ? errors : 'JavaScriptエラーなし');
+})();
 ```
 
-```js
-page.on('pageerror', (error) => errors.push(String(error)));
-page.on('console', (message) => {
-  if (message.type() === 'error') errors.push(message.text());
-});
+成功すると、次のように実際に使ったChromeの版と属性値が表示され、同じフォルダに`screen_after.png`ができます。
+
+```text
+Chrome: Chrome/159.0.8154.110
+{ strokeWidth: '1', viewBox: '0 0 300 300', zoom: '100%', dpr: 1 }
+JavaScriptエラーなし
 ```
 
-要素単位でスクリーンショットを撮ると、描画エリアだけを比較できます。
+書き出しボタンを実際に押さず、生成されたdata URLを取り出す検証も有効です。次は上のスクリプトの`try`の中に足す抜粋です。`FileExportManager.prepareDownload()`と`downloadLinkPNG`は筆者の作図ツールの関数と要素なので、自分の書き出し処理に置き換えます。
 
 ```js
-const el = await page.$('#svgContainer');
-await el.screenshot({ path: 'screen_after.png' });
-```
-
-書き出しボタンを実際に押さず、生成されたdata URLを取り出す検証も有効です。
-
-```js
+// 先頭に const fs = require('fs'); を追加しておく
 const dataUrl = await page.evaluate(async () => {
   await FileExportManager.prepareDownload('png');
   return document.getElementById('downloadLinkPNG').href;
@@ -175,6 +228,12 @@ fs.writeFileSync('export_after.png', Buffer.from(dataUrl.split(',')[1], 'base64'
 - 実機Chromeで画面表示と書き出し画像を比較できる
 - JavaScriptエラーが出ていない
 
+## 使う場面・使わない場面
+
+- 使う場面：線の数がそれほど多くなく、どの線もはっきり見えてほしい作図ツールやビューア。`viewBox`でズーム・パンする画面全般
+- 使わない場面：何千本もの線を重ねて濃淡を出したい場合。1pxの下限を付けると細くならず、重なりの濃淡も出にくいので、Canvasで描く方が向いています
+- Puppeteerの検証は、自動で用意されるブラウザで再現しない「特定の版のChromeだけで起きる」不具合のときに特に役立ちます
+
 ## まとめ
 
 SVG作図ツールでは、1px未満の線幅と`viewBox`操作が表示崩れの原因になりやすいです。
@@ -192,6 +251,7 @@ SVG作図ツールでは、1px未満の線幅と`viewBox`操作が表示崩れ�
 
 ## 関連記事
 
+- [1px未満の細い線をCanvasで描き、重なった所ほど濃くする方法](/articles/vanillajs/canvas-subpixel-line-segment-overlap)
 - [SVGだけでfaviconを作り、PNGも用意する方法](/articles/vanillajs/svg-favicon-png)
 - [Canvasで画像を書き出すときのサイズと背景色の注意点](/articles/vanillajs/canvas-export)
 - [スライダー入力でプレビューだけ軽く更新するデバウンス設計](/articles/vanillajs/slider-preview-debounce)

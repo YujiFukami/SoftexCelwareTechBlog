@@ -5,15 +5,25 @@ slug: "transparent-logo-intro-thumbnail-template"
 tags: ["HyperFrames", "sharp", "透過PNG", "オープニング", "サムネイル"]
 description: "白地ロゴの縁を保ちながら透過PNGへ変換する考え方と、事例名を差し替えて使うオープニング・静止画テンプレートを紹介します。マークの二重表示と素材確認の注意点も整理します。"
 date: "2026-10-28"
+updated: "2026-12-19"
 ---
 
 動画ごとにロゴを加工し直し、タイトル位置を調整すると、見た目が揃わず作業も増えます。<Term>HyperFrames</Term>の共通シーンへロゴと事例名の置き場をまとめ、透過素材も一度作っておくと、次の動画へ転用しやすくなります。
+
+この記事では、白背景のロゴ画像（JPEG）から縁のきれいな透過PNGを作る方法と、事例名だけを差し替えて使うオープニング・サムネイルの作り方を紹介します。
+
+**この記事の前提**
+
+- 対象：HyperFrames（HTML で動画を作るツール）で、紹介動画を何本も作っている人。手元に白背景のロゴ画像しかない人
+- 必要なもの：Node.js と、画像処理ライブラリの <Term>sharp</Term>（`npm install sharp`）。動画部分は HyperFrames の CLI（`npx hyperframes`）
+- 動かす場所：透過の処理はパソコンのターミナルで実行する Node.js のスクリプト。オープニングとサムネイルは HyperFrames のプロジェクトの HTML
+- 確認した時期：2026年12月（透過のスクリプトは sharp 0.34 で、架空のロゴ画像を使って動作を確認）
 
 ## 白背景とインク色の混ざりとして考える
 
 白背景のJPEGには、ロゴの縁に白とインクが混ざった画素があります。白に近い画素をすべて透明にすると、縁がギザギザになったり白いにじみが残ったりします。
 
-色数の少ないロゴなら、観測した画素を「白と既知のインク色の混合」とみなし、混ざり具合を不透明度として推定できます。次は1画素分の計算例です。
+色数の少ないロゴなら、観測した画素を「白と既知のインク色の混合」とみなし、混ざり具合を不透明度として推定できます。たとえば紺色のインクが半分だけ乗った縁の画素は、白と紺のちょうど中間の色に見えます。これを「紺色・不透明度50%」の画素に置き換えれば、どんな背景に重ねても縁が自然になじみます。次は1画素分の計算例です。
 
 ~~~js
 function estimatePixel(pixel, inks) {
@@ -34,15 +44,99 @@ function estimatePixel(pixel, inks) {
 }
 ~~~
 
-<Term>sharp</Term>で画像をraw RGBへ変換し、画素ごとにこの処理を行い、RGBAのPNGとして出力します。背景が均一な白で、インク色が既知という前提です。写真、グラデーション、ロゴ内部の白い塗りにはそのまま適用できません。透過の元データが入手できるなら、それを使う方が確実です。
+`pixel` は観測した `[R, G, B]`、`inks` はロゴに使われているインク色の一覧です。インク色ごとに「白からどれだけそのインク色に寄っているか」を不透明度 `alpha` として求め、いちばん説明がつく（誤差の小さい）インク色を選んで `[R, G, B, A]` を返します。
 
-外枠の細線は処理前に切り落とし、出力は白・濃色の両背景へ重ねて確認します。JPEGのにじみで誤差が大きい画素がある場合、候補色やしきい値を見直します。
+<Term>sharp</Term>で画像をraw RGB（画素の値をそのまま並べたデータ）へ変換し、画素ごとにこの処理を行い、RGBAのPNGとして出力します。背景が均一な白で、インク色が既知という前提です。写真、グラデーション、ロゴ内部の白い塗りにはそのまま適用できません。透過の元データが入手できるなら、それを使う方が確実です。
+
+<figure>
+  <img src="/articles/hyperframes/transparent-logo-intro-thumbnail-template/alpha-before-after.png" alt="架空の白背景ロゴを、元のJPEGのまま、白に近い画素を消しただけ、白とインクの混ざりとして推定、の3通りで濃い背景に重ねた比較画像。白に近い画素を消しただけでは文字の縁に白いにじみと穴が残り、混ざりとして推定した方は縁がなじんでいる" />
+  <figcaption>架空のロゴで比べたものです。真ん中は縁に白いにじみが残り、右は縁がなじみます。右では円の中の白いチェックも透明になっています。ロゴの内部に白い塗りがある場合は、この方法だけでは足りません。</figcaption>
+</figure>
+
+### 透過PNGを作るスクリプト（完全な例）
+
+次のスクリプトを `make-transparent.mjs` という名前で保存し、同じフォルダで `npm install sharp` を実行してから使います。`INKS` は架空のロゴの色（紺と橙）なので、自分のロゴの色に置き換えます。インク色は、ロゴの中のべた塗り部分の色をスポイトなどで調べます。
+
+~~~js
+import sharp from 'sharp';
+
+// 白背景と、どのインク色の混ざりかを推定し、[R, G, B, A] を返す
+function estimatePixel(pixel, inks) {
+  let best = null;
+  for (const ink of inks) {
+    const direction = ink.map(value => 255 - value);
+    const denominator = direction.reduce((sum, value) => sum + value * value, 0);
+    if (denominator === 0) continue;
+    const numerator = direction.reduce((sum, value, index) =>
+      sum + (255 - pixel[index]) * value, 0);
+    const alpha = Math.max(0, Math.min(1, numerator / denominator));
+    const error = direction.reduce((sum, value, index) =>
+      sum + (255 - alpha * value - pixel[index]) ** 2, 0);
+    if (best === null || error < best.error) best = { ink, alpha, error };
+  }
+  if (best === null) throw new Error("Non-white ink colors are required");
+  return [...best.ink, Math.round(best.alpha * 255)];
+}
+
+// 架空のロゴのインク色（紺と橙）。実際のロゴの色に置き換える
+const INKS = [[30, 58, 138], [234, 88, 12]];
+
+const input = process.argv[2] ?? 'logo-white.jpg';
+const output = process.argv[3] ?? 'logo-transparent.png';
+
+const { data, info } = await sharp(input)
+  .toColourspace('srgb')
+  .removeAlpha()
+  .raw()
+  .toBuffer({ resolveWithObject: true });
+
+const out = Buffer.alloc(info.width * info.height * 4);
+for (let i = 0, o = 0; i < data.length; i += info.channels, o += 4) {
+  out.set(estimatePixel([data[i], data[i + 1], data[i + 2]], INKS), o);
+}
+
+await sharp(out, { raw: { width: info.width, height: info.height, channels: 4 } })
+  .png()
+  .toFile(output);
+
+console.log(`${output} を作りました（${info.width}×${info.height}）`);
+~~~
+
+```bash
+node make-transparent.mjs logo-white.jpg logo-transparent.png
+```
+
+`logo-transparent.png を作りました（480×160）` のように表示され、PNG ができれば成功です（数字は元画像の大きさです）。
+
+外枠の細線は処理前に切り落とし、出力は白・濃色の両背景へ重ねて確認します。JPEGのにじみで誤差が大きい画素がある場合、候補色やしきい値（たとえば不透明度が一定以下の画素は完全に透明にする、など）を見直します。
 
 ## オープニングはシーンと差し替え値を分ける
 
 共通シーンにはロゴ、位置、動き、文字の見た目を置き、利用側から事例名だけを渡します。[HyperFramesのcompositionガイド](https://hyperframes.app/docs/2-concepts/1-compositions)にある外部シーンの読み込みを使うと、複数動画で同じシーンを参照できます。
 
 変数属性の書式は利用版のスキーマで確認します。制作時の記録では`data-composition-variables`、`data-var-text`、`data-variable-values`を使いましたが、別版へコピーする際はそのまま動くと決めつけず、最小のシーンで置換結果を確認してください。
+
+形のイメージとして、関係する属性だけを抜き出すと次のようになります（抜粋です。アニメーションの記述や、動画全体の `index.html` の残りの部分は省いています）。
+
+```html
+<!-- compositions/intro.html（共通シーン）：事例名の変数を宣言し、文字に結び付ける -->
+<template>
+  <div id="root" data-composition-id="intro" data-width="1920" data-height="1080"
+       data-composition-variables='[{"id":"caseName","type":"string","label":"事例名","default":"事例名"}]'>
+    <img id="intro-logo" src="assets/logo-transparent.png" alt="">
+    <h1 id="intro-title" data-var-text="caseName">事例名</h1>
+  </div>
+</template>
+
+<!-- 各動画の index.html：シーンを読み込み、事例名だけを渡す -->
+<div id="intro" data-composition-id="intro"
+     data-composition-src="compositions/intro.html"
+     data-variable-values='{"caseName":"架空の事例A"}'
+     data-start="0" data-duration="4" data-track-index="1"
+     data-width="1920" data-height="1080"></div>
+```
+
+動画ごとに変えるのは最後の `data-variable-values` の事例名だけで、ロゴや動きを直したいときは共通シーンを1か所直せば済みます。
 
 ロゴのマークだけを先に動かし、その後に文字を出す場合、マークを含んだロゴ全体を途中で重ねるとマークが二重に見えます。文字部分だけを別素材にするか、マークが着地してから全体画像へ切り替えます。
 
@@ -54,11 +148,17 @@ function estimatePixel(pixel, inks) {
 npx hyperframes snapshot thumbnail-project --at 0
 ~~~
 
-静止画用の属性や出力サイズの扱いはCLIの利用版で確認し、実際のPNG寸法も検査します。動画のルートHTMLの横へ別のルートを追加するより、サムネイルは別フォルダのプロジェクトにすると入口が明確になります。
+このコマンドは、`thumbnail-project` フォルダのプロジェクトの0秒時点を PNG として書き出します。静止画用の属性や出力サイズの扱いはCLIの利用版で確認し、実際のPNG寸法も検査します。動画のルートHTMLの横へ別のルートを追加するより、サムネイルは別フォルダのプロジェクトにすると入口が明確になります。
 
 ## 共通素材を更新したときの確認
 
 透過PNGは濃色背景でも縁が浮かないこと、オープニングは途中のフレームでも二重にならないこと、長い事例名が収まることを確認します。素材とシーンの版を記録すれば、過去動画を同じ見た目で再生成できます。
+
+## 使う場面／使わない場面
+
+- **使う場面**：白背景の JPEG しか手元にない、色数の少ない（2〜3色程度の）ロゴを、動画やサムネイルの濃い背景に重ねたいとき。同じ形式の動画を何本も作り、オープニングをそろえたいとき
+- **使わない場面**：元のデザインデータ（SVG や透過PNG）が手に入るなら、そちらを使います。写真やグラデーションを含むロゴ、内部に白い塗りがあるロゴは、この推定だけではきれいに抜けないため、画像編集ソフトで手作業で整えるか、元データを入手します
+- 動画が1本きりなら、共通シーンに分けるより、その動画の中に直接書く方が早いこともあります
 
 ## 関連記事
 

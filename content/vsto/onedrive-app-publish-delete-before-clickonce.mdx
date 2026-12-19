@@ -5,13 +5,21 @@ slug: "onedrive-app-publish-delete-before-clickonce"
 tags: ["VSTO", "ClickOnce", "OneDrive", "PowerShell", "発行"]
 description: "OneDrive 同期フォルダ配下の VSTO プロジェクトで ClickOnce 発行時に app.publish の削除エラーが出る場合の、事前削除手順をまとめます。"
 date: "2026-05-20"
+updated: "2026-12-19"
 ---
 
 ## はじめに
 
 <Term>VSTO</Term> プロジェクトを OneDrive 同期フォルダ配下に置いていると、<Term>ClickOnce</Term> 発行時に `bin\Release\app.publish` を削除できず、発行が止まることがあります。
 
-原因になりやすいのは、前回発行で作られた言語サテライト DLL や `Application Files` 配下のファイルが、OneDrive クライアントに一時的にロックされることです。Visual Studio の発行処理は `app.publish` を丸ごと作り直そうとするため、削除できないファイルがあるとビルド全体が失敗します。
+原因になりやすいのは、前回発行で作られた言語サテライト DLL（`ja` などの言語別フォルダーに入る、メッセージの翻訳用の DLL）や `Application Files` 配下のファイルが、OneDrive クライアントに一時的にロックされることです。ロックとは、同期のために OneDrive がファイルを開いていて、ほかのプログラムが消したり書き換えたりできない状態です。Visual Studio の発行処理は `app.publish` を丸ごと作り直そうとするため、削除できないファイルがあると発行全体が失敗します。
+
+**この記事の前提**
+
+- 対象：OneDrive などの同期フォルダーの中で VSTO アドインを開発し、ClickOnce で発行している人
+- 必要なもの：Visual Studio（VSTO の開発ツール入り）と、Windows のコマンドプロンプトまたは PowerShell
+- 動かす場所：削除のコマンドは、プロジェクトのフォルダー（`.csproj` や `.vbproj` があるフォルダー）で実行します
+- 確認した時期：2026年5月。OneDrive がいつファイルをつかむかは同期の状況で変わるため、毎回起きるとは限りません
 
 ## こんな場面で使えます
 
@@ -24,23 +32,39 @@ date: "2026-05-20"
 
 発行前に `app.publish` フォルダを手動で削除します。Release だけでなく Debug 側にも作られることがあるため、両方削除しておくと安全です。
 
-<Term>PowerShell</Term> では次のようにします。
+<Term>PowerShell</Term> では、プロジェクトのフォルダーへ移動してから次のようにします。
 
 ```powershell
 Remove-Item -Recurse -Force ".\bin\Release\app.publish" -ErrorAction SilentlyContinue
 Remove-Item -Recurse -Force ".\bin\Debug\app.publish" -ErrorAction SilentlyContinue
 ```
 
-繰り返し使う場合は、発行前に実行するバッチファイルとして置いておきます。
+繰り返し使う場合は、発行前に実行するバッチファイルとして置いておきます。次の内容を `clean-app-publish.bat` という名前で、`.csproj`（VB の場合は `.vbproj`）と同じフォルダーに保存します。
 
 ```bat
 @echo off
-rd /s /q "bin\Release\app.publish" 2>nul
-rd /s /q "bin\Debug\app.publish" 2>nul
+rem Put this file in the same folder as the .csproj file.
+cd /d "%~dp0"
+if not exist "*.csproj" if not exist "*.vbproj" (
+  echo [ERROR] project file not found. Put this file in the project folder.
+  exit /b 1
+)
+if exist "bin\Release\app.publish" rd /s /q "bin\Release\app.publish"
+if exist "bin\Debug\app.publish" rd /s /q "bin\Debug\app.publish"
+if exist "bin\Release\app.publish" goto failed
+if exist "bin\Debug\app.publish" goto failed
 echo deleted app.publish folders.
+exit /b 0
+:failed
+echo [ERROR] Could not delete app.publish. Pause OneDrive sync and try again.
+exit /b 1
 ```
 
-この手順を実行してから Visual Studio の発行をやり直します。
+- `cd /d "%~dp0"` で、どこから実行してもバッチファイルのあるフォルダーで動くようにしています
+- プロジェクトファイルが無いフォルダーでは何も消さずに止まるので、置き場所を間違えても別のフォルダーを消しません
+- 文字化けを避けるため、表示する文は英語にしています
+
+コマンドプロンプトで実行し、`deleted app.publish folders.` と出れば成功です。`[ERROR] Could not delete app.publish.` と出たときは、OneDrive がまだファイルをつかんでいます。同期を一時停止してから、もう一度実行します。成功したら Visual Studio の発行をやり直します。
 
 ## なぜ削除で直るのか
 
@@ -59,7 +83,12 @@ echo deleted app.publish folders.
 
 ## 実際の活用事例
 
-<Term>ClickOnce</Term> 発行を頻繁に行うアドインでは、発行前チェックリストに `app.publish` の削除を入れておくと、原因調査に時間を取られにくくなります。特に言語別フォルダや satellite assembly が多いプロジェクトでは、OneDrive のロックに当たりやすいため効果があります。
+<Term>ClickOnce</Term> 発行を頻繁に行うアドインでは、発行前チェックリストに `app.publish` の削除を入れておくと、原因調査に時間を取られにくくなります。特に言語別フォルダーやサテライトアセンブリ（上で説明した言語別の DLL）が多いプロジェクトでは、ファイルの数が多いぶん OneDrive のロックに当たりやすいため効果があります。
+
+## 使う場面／使わない場面
+
+- **使う場面**：OneDrive などの同期フォルダーから動かせない事情があり、発行のたびに `app.publish` の削除エラーで止まるとき
+- **使わない場面**：プロジェクトを同期フォルダーの外（たとえば `C:\dev\` のようなローカルフォルダー）へ移せるとき。移せば削除の手順そのものが要らなくなるので、そちらを先に検討します。エラーの中身が `app.publish` の削除ではない場合（署名やバージョン番号のエラーなど）も、この手順では直りません
 
 ## 関連記事
 

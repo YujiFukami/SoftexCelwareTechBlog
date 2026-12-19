@@ -5,13 +5,21 @@ slug: "ogp-twitter-card-social-preview"
 tags: ["Next.js", "OGP", "Twitter Card", "SNS", "SEO"]
 description: "XやSNSにURLを貼ったときに、タイトル・説明文・画像付きカードを表示するためのNext.js Metadata API設定パターンを解説します。"
 date: "2026-05-13"
+updated: "2026-12-19"
 ---
 
 ## はじめに
 
 ブログ記事やサービスページをXに貼ったとき、URLだけが表示されるよりも、画像付きのカードが表示された方が内容は伝わりやすくなります。
 
-このリンクプレビューを整えるために使うのが <Term>OGP</Term> と <Term>Twitter Card</Term> です。<Term>Next.js</Term> ではMetadata APIを使うと、サイト全体の共通設定と記事ごとの個別設定を分けて管理できます。
+このリンクプレビューを整えるために使うのが <Term>OGP</Term> と <Term>Twitter Card</Term> です。<Term>Next.js</Term> ではMetadata API（`metadata` や `generateMetadata` を書き出すと、Next.js が `<head>` の `<meta>` タグを作ってくれる仕組み）を使うと、サイト全体の共通設定と記事ごとの個別設定を分けて管理できます。
+
+**この記事の前提**
+
+- 対象：Next.js の App Router でブログやサービスサイトを作っていて、SNSに貼ったときのカード表示を整えたい人
+- 必要なもの：App Router を使う Next.js（`params` を `await` で受け取る書き方は Next.js 15 以降のもの）。このブログは Next.js 16 で動かしています
+- 動かす場所：`src/lib/seo.ts`（共通設定）、`src/app/layout.tsx`（サイト全体）、記事ページの `page.tsx`（記事ごと）の3つのファイル
+- 確認した時期：2026年12月。X など各SNSのカードの見せ方は、SNS側の都合で変わることがあります
 
 ## こんな場面で使えます
 
@@ -24,20 +32,23 @@ date: "2026-05-13"
 
 最低限、次の情報を設定しておくと扱いやすくなります。
 
-- サイト名
-- ページタイトル
-- ページ説明文
-- OGP画像
-- ページURL
-- X向けのカード形式
+| 設定するもの | 出力される `<meta>` タグの例 |
+| --- | --- |
+| サイト名 | `og:site_name` |
+| ページタイトル | `og:title`、`twitter:title` |
+| ページ説明文 | `og:description`、`twitter:description` |
+| OGP画像 | `og:image`、`twitter:image` |
+| ページURL | `og:url` |
+| X向けのカード形式 | `twitter:card` |
 
-Xで大きな画像を出したい場合は、<Term>Twitter Card</Term> の `summary_large_image` を指定します。
+Xで大きな画像を出したい場合は、<Term>Twitter Card</Term> の `summary_large_image` を指定します。小さな正方形の画像でよい場合は `summary` です。
 
 ## 共通SEO設定を1ファイルにまとめる
 
-まず、サイト名、URL、説明文、OGP画像のパスを共通ファイルにまとめます。
+まず、サイト名、URL、説明文、OGP画像のパスを共通ファイル `src/lib/seo.ts` にまとめます。値はこのブログのものなので、自分のサイトの名前・URL・説明文に書き換えてください。
 
 ```ts
+// src/lib/seo.ts
 export const SITE_NAME = "Softex Celware Tech Blog";
 export const SITE_URL = "https://tech.softex-celware.com";
 export const SITE_DESCRIPTION =
@@ -62,9 +73,21 @@ export const TWITTER_CARD = "summary_large_image";
 
 ## layout.tsxでサイト全体のOGPを設定する
 
-<Term>Next.js</Term> の `src/app/layout.tsx` で、サイト全体の標準メタデータを設定します。
+<Term>Next.js</Term> の `src/app/layout.tsx` で、サイト全体の標準メタデータを設定します。次は、`metadata` の部分と、そのために必要な `import` を抜き出したものです（`RootLayout` 本体やフォントの設定は省いています）。
 
 ```tsx
+// src/app/layout.tsx（抜粋）
+import type { Metadata } from "next";
+import {
+  DEFAULT_OG_IMAGE,
+  SITE_DESCRIPTION,
+  SITE_NAME,
+  SITE_URL,
+  SOCIAL_DESCRIPTION,
+  SOCIAL_TITLE,
+  TWITTER_CARD,
+} from "@/lib/seo";
+
 export const metadata: Metadata = {
   title: {
     default: SITE_NAME,
@@ -90,13 +113,24 @@ export const metadata: Metadata = {
 };
 ```
 
-`metadataBase` は重要です。`/og-image.png` のような相対パスを、実際の本番ドメインを基準にした絶対URLとして扱うために使います。
+`metadataBase` は重要です。SNSは `og:image` を絶対URL（`https://` から始まるURL）で読みます。`metadataBase` を設定しておくと、`/og-image.png` のような相対パスが `https://tech.softex-celware.com/og-image.png` のように、本番ドメインを基準にした絶対URLに直されて出力されます。
+
+`title.template` の `%s` には、各ページで指定したタイトルが入ります。記事ページで `title: "記事名"` とすると、ブラウザのタブには「記事名 | Softex Celware Tech Blog」と出ます。
 
 ## 記事ページでは記事ごとのタイトルと説明文を使う
 
-記事詳細ページでは、共通のOGP画像を使いつつ、タイトルと説明文は記事ごとに変えます。
+記事詳細ページ（このブログでは `src/app/articles/[category]/[slug]/page.tsx`）では、共通のOGP画像を使いつつ、タイトルと説明文は記事ごとに変えます。`getArticle` は、記事ファイルを読んでタイトルや説明文を返す、このブログ独自の関数です。自分のサイトの記事データの読み方に置き換えてください。
 
 ```tsx
+// src/app/articles/[category]/[slug]/page.tsx（抜粋）
+import type { Metadata } from "next";
+import { getArticle } from "@/lib/articles";
+import { DEFAULT_OG_IMAGE, SITE_NAME, TWITTER_CARD } from "@/lib/seo";
+
+type Props = {
+  params: Promise<{ category: string; slug: string }>;
+};
+
 export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { category, slug } = await params;
   const article = getArticle(category, slug);
@@ -127,13 +161,44 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
 
 これで、トップページを共有したときはサイト全体の説明、記事を共有したときは記事タイトルと記事説明文が使われます。
 
+### openGraph は「まるごと上書き」になる
+
+記事ページで `siteName` や `images` をもう一度書いているのには理由があります。Next.js は、`layout.tsx` と `page.tsx` のメタデータを**浅く**合わせます。`openGraph` のような入れ子のものは、子のページで書くと、親の `openGraph` の中身はすべて捨てられ、子の内容だけが使われます（Next.js の公式ドキュメントの「Merging」の節に書かれています）。
+
+| 記事ページの書き方 | 記事を共有したときの `og:site_name` と `og:image` |
+| --- | --- |
+| `openGraph` を書かない | `layout.tsx` の値がそのまま使われる（ただし `og:title` もサイト全体のものになる） |
+| `openGraph` に `title` と `description` だけ書く | 両方とも出なくなる（親の `siteName` と `images` が捨てられる） |
+| 上のコードのように `siteName` と `images` も書く | 記事のタイトルと共通画像の両方が出る |
+
+同じ理由で、`layout.tsx` に書いた `locale: "ja_JP"` も、記事ページの `openGraph` に書かなければ記事では出ません。親と同じにしたい項目は、上のように共通ファイルの値を記事ページでも指定します。
+
 ## OGP画像の置き場所
 
 共通画像は `public/og-image.png` に置きます。
 
 推奨サイズは `1200 x 630px` です。XやSNS上では縮小されるため、細かい文字を詰め込みすぎず、タイトルと内容が一目で分かる画像にします。
 
-画像を差し替えるときは、ファイル名を変えずに `public/og-image.png` を上書きすると、コード側の変更を最小化できます。
+画像を差し替えるときは、ファイル名を変えずに `public/og-image.png` を上書きすると、コード側の変更を最小化できます。ただし、SNSは一度読んだ画像をしばらく覚えているため、上書きしてもすぐには変わらないことがあります。
+
+## 出力されたタグを確かめる
+
+設定できたかは、実際に出力された `<meta>` タグで確かめます。`npm run dev` で開発サーバーを起動し、ブラウザで記事ページを開いて「ページのソースを表示」で `og:` や `twitter:` を検索します。コマンドで見る場合は次のようにします（`localhost:3000` と記事のURLは自分の環境に合わせます）。
+
+```bash
+curl -s http://localhost:3000/articles/nextjs/ogp-twitter-card-social-preview | grep -o '<meta[^>]*\(og:\|twitter:\)[^>]*>'
+```
+
+次のような行が出れば成功です。`og:image` が `https://` から始まる絶対URLになっていることも確かめます。
+
+```text
+<meta property="og:title" content="Next.jsでOGP / Twitter Cardを設定してSNSリンクプレビューを整える"/>
+<meta property="og:site_name" content="Softex Celware Tech Blog"/>
+<meta property="og:image" content="https://tech.softex-celware.com/og-image.png"/>
+<meta name="twitter:card" content="summary_large_image"/>
+```
+
+SNSに貼ったときの実際の見え方は、本番に公開した後で確かめます。localhost のURLはSNS側から読めないためです。
 
 ## 注意点
 
@@ -142,6 +207,7 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
 - SNS側のキャッシュにより、画像や文言の反映が遅れることがある
 - 記事ページ、用語ページ、開発事例ページでタイトルと説明文を個別に設定する
 - `metadataBase` を設定して、画像URLが本番ドメインで解決されるようにする
+- 子のページで `openGraph` を書くと親の `openGraph` は丸ごと置き換わるので、残したい項目は子でも書く
 
 ## SEOとの関係
 
@@ -149,10 +215,15 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
 
 技術ブログでは、記事本文、用語集、開発事例の内部リンクを整えた上で、SNS共有時のカード表示も整えると、読者が入りやすく、回遊しやすい構成になります。
 
+## 使う場面／使わない場面
+
+- **使う場面**：画像は全ページ共通の1枚でよく、タイトルと説明文だけページごとに変えたいとき。記事ごとに画像がある場合も、`images` に記事の画像を渡せば同じ形で使えます
+- **使わない場面**：記事ごとにタイトル入りの画像を自動で作りたいとき。この場合は、Next.js の `opengraph-image.tsx`（ファイルを置くと、そのページ用の画像を生成して `og:image` に設定してくれる仕組み）を検討します。ただし、`openGraph.images` を自分で書くと、そちらが優先されます
+
 ## まとめ
 
 <Term>Next.js</Term> でSNSリンクプレビューを整えるなら、共通SEO設定を1ファイルにまとめ、`layout.tsx` でサイト全体の <Term>OGP</Term> と <Term>Twitter Card</Term> を設定します。
 
-記事詳細ページでは `generateMetadata` を使い、記事タイトル・説明文・共通OGP画像を設定します。
+記事詳細ページでは `generateMetadata` を使い、記事タイトル・説明文・共通OGP画像を設定します。`openGraph` は親の設定が丸ごと置き換わるので、サイト名や画像も記事ページで指定し直します。
 
 まずは `public/og-image.png` の共通画像を1枚用意し、サイト全体で使い回せる状態にするのが実装しやすい進め方です。

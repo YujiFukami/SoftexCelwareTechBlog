@@ -5,27 +5,82 @@ slug: "keyboard-navigation-contained"
 tags: ["WPF", "KeyboardNavigation", "ListView", "TreeView", "キーボード操作"]
 description: "WPF の ListView や TreeView で矢印キー操作中にフォーカスが隣のコントロールへ飛ぶ問題を、DirectionalNavigation=Contained で防ぐ方法を解説します。"
 date: "2026-05-09"
+updated: "2026-12-19"
 ---
 
 ## はじめに
 
 <Term>WPF</Term> で複数の `ListView`、`TreeView`、`TabControl` を並べた画面では、矢印キーで操作している最中にフォーカスが隣のコントロールへ飛ぶことがあります。
 
-たとえば、左側のリストで最下行まで移動してから下矢印を押すと、右側のエディタへフォーカスが移ってしまうような挙動です。
+たとえば、左側のペイン（画面を区切った1つの領域）でリストの下にあるボタンを選んでいるときに右矢印を押すと、右側のエディタへフォーカスが移ってしまうような挙動です。
 
-これは <Term>WPF</Term> の `KeyboardNavigation.DirectionalNavigation` の既定値が `Continue` で、端まで来たら次のコントロールへ移動できるためです。
+これは、`StackPanel` や `Grid` などのパネルでは `KeyboardNavigation.DirectionalNavigation`（矢印キーでフォーカスをどう動かすかの設定）の既定値が `Continue` で、端まで来たら次のコントロールへ移動できるためです。この記事では、その動きを `Contained` で止める方法を紹介します。
+
+**この記事の前提**
+
+- 対象：WPF で、リストやツリーとボタン・入力欄を組み合わせたペインを並べた画面を作っている人
+- 必要なもの：WPF のアプリ（.NET Framework 4.x、または .NET 6 以降の WPF）。XAML を書けること
+- 動かす場所：XAML の要素に添付プロパティ（`KeyboardNavigation.～` のように、どの要素にも付けられる設定）として書きます
+- 確認した時期：2026年12月。Windows 11 の .NET Framework 4.8 の WPF で、矢印キーを押す操作をプログラムから送って確かめました
 
 ## こんな場面で使えます
 
 - <Term>WPF</Term> でリストやツリーを複数並べた画面を作る
-- 矢印キーでリスト内を操作させたい
-- リスト端で隣のコントロールへフォーカスが移るのを止めたい
+- 矢印キーでペイン内を操作させたい
+- ペインの端で隣のコントロールへフォーカスが移るのを止めたい
 - <Term>AvalonDock</Term> 内の複数ペインでキーボード操作を安定させたい
 - Tab キーの移動は残しつつ、矢印キーだけ閉じ込めたい
 
+## まず知っておくこと：リストの中は最初から閉じ込められている
+
+`ListBox`、`ListView`、`TreeView` は、コントロール自身の既定値が最初から `Contained` になっています。この記事の確認では、これらの項目にフォーカスがある状態で最後の項目から下矢印や右矢印を押しても、フォーカスはリストの外へ出ませんでした。
+
+| コントロール | `DirectionalNavigation` の既定値（確認した値） |
+|---|---|
+| `ListBox`・`ListView`・`TreeView` | `Contained` |
+| `TabControl`・`DataGrid` | `Contained` |
+| `Grid`・`StackPanel`・`DockPanel` などのパネル | `Continue` |
+
+そのため、`ListView` や `TreeView` そのものに `Contained` を書いても、見た目の動きは変わらないことが多いです。飛び出しが起きるのは、ペインの中でリストの外にあるボタンや入力欄にフォーカスがあるときです。止めたい範囲を囲むパネル（ペインのルート要素）に設定するのが効果的です。
+
+<figure>
+  <img src="/articles/wpf/keyboard-navigation-contained/pane-contained-before-after.png" alt="左のペインと右のエディタを並べた画面の図を2つ並べた比較。左の図では、ペインの実行ボタンで右矢印キーを押すとエディタへフォーカスが飛ぶ。右の図では、ペインに Contained を設定しているので、右矢印キーを押してもペインの中で止まる" />
+  <figcaption>ペインのボタンにフォーカスがある状態で右矢印キーを押したときの動きです。左は既定のまま、右はペインの StackPanel に Contained を付けたときです。</figcaption>
+</figure>
+
 ## 実装コード
 
-対象のコントロールに `KeyboardNavigation.DirectionalNavigation="Contained"` を設定します。
+止めたい範囲を囲むパネルに `KeyboardNavigation.DirectionalNavigation="Contained"` を設定します。
+
+次の XAML は、左にペイン（検索ボックス・リスト・実行ボタン）、右にエディタを並べた画面の全体です。新しい WPF アプリの `MainWindow.xaml` の `<Grid>` の部分を、この中身に置き換えると試せます（`x:Class` などの Window の属性は、作られたものをそのまま使います）。
+
+```xaml
+<Grid>
+  <Grid.ColumnDefinitions>
+    <ColumnDefinition Width="220" />
+    <ColumnDefinition />
+  </Grid.ColumnDefinitions>
+
+  <!-- 左のペイン：この中で矢印キーの移動を止める -->
+  <StackPanel Grid.Column="0" Margin="8"
+              KeyboardNavigation.DirectionalNavigation="Contained">
+    <TextBox Text="検索" Margin="0,0,0,8" />
+    <ListBox Height="120">
+      <ListBoxItem>見積書</ListBoxItem>
+      <ListBoxItem>請求書</ListBoxItem>
+      <ListBoxItem>納品書</ListBoxItem>
+    </ListBox>
+    <Button Content="実行" Margin="0,8,0,0" />
+  </StackPanel>
+
+  <!-- 右のエディタ -->
+  <TextBox Grid.Column="1" Margin="8" AcceptsReturn="True" Text="エディタ" />
+</Grid>
+```
+
+アプリを起動し、「実行」ボタンをクリックしてから右矢印キーを押します。フォーカスがボタンに残れば成功です。`KeyboardNavigation.DirectionalNavigation="Contained"` の行を消して同じ操作をすると、フォーカスが右のエディタへ移ります。
+
+リストやツリーに書く場合の形は次のとおりです。既定で `Contained` のため、多くの場合は書かなくても同じ動きですが、意図を明示しておきたいときや、スタイルで既定値が変えられているときに使えます。
 
 ```xaml
 <ListView x:Name="ProcedureList"
@@ -35,46 +90,28 @@ date: "2026-05-09"
 </ListView>
 ```
 
-`TreeView` でも同じです。
-
-```xaml
-<TreeView x:Name="ProjectTree"
-          ItemsSource="{Binding Projects}"
-          KeyboardNavigation.DirectionalNavigation="Contained">
-  <!-- ... -->
-</TreeView>
-```
-
-ペイン全体に効かせたい場合は、外側のコンテナへ付けます。
-
-```xaml
-<Grid KeyboardNavigation.DirectionalNavigation="Contained">
-  <ListView ItemsSource="{Binding Items}" />
-  <TextBox />
-</Grid>
-```
-
 ## 実装パターン
 
-`DirectionalNavigation` の主な選択肢は次のとおりです。
+`DirectionalNavigation` で選べる値は次のとおりです（Microsoft の `KeyboardNavigationMode` の説明を、矢印キーの動きに当てはめて書いています）。
 
 | 値 | 挙動 |
 |---|---|
 | `Continue` | コンテナ内を進み、端まで来たら隣のコントロールへ移る |
 | `Contained` | コンテナ内で完結し、端で止まる |
 | `Cycle` | コンテナ内を巡回し、端で逆端に戻る |
-| `Local` | 直近の親 NavigationContainer 内だけで移動する |
-| `None` | 矢印キーによる移動をしない |
+| `Once` | コンテナ全体で1回だけフォーカスを受け取る（主に Tab キー向けの値。矢印キーに使うと、この記事の確認では端でコンテナの外へ出た） |
+| `Local` | 主に Tab キーの順番（`TabIndex`）に関わる値で、TabIndex をこのコンテナの中だけで数える。それ以外は `Continue` と同じ |
+| `None` | このコンテナの中では矢印キーによる移動をしない |
 
-通常のリスト操作では `Contained` が扱いやすいです。ゲームパッド風や候補一覧のように端で折り返したい UI なら `Cycle` も選択肢になります。
+通常のペインでは `Contained` が扱いやすいです。ゲームパッド風や候補一覧のように端で折り返したい UI なら `Cycle` も選択肢になります。この記事の確認では、`ListBox` に `Cycle` を付けると、最後の項目で下矢印を押したときに最初の項目へ戻りました。
 
 ## 設計のポイント
 
-矢印キーと Tab キーは別の設定です。矢印キーだけ閉じ込めたい場合は、`DirectionalNavigation` だけを変更し、`TabNavigation` は既定のままにします。
+矢印キーと Tab キーは別の設定です。矢印キーだけ閉じ込めたい場合は、`DirectionalNavigation` だけを変更し、`TabNavigation` は既定のままにします。上の XAML でも、Tab キーはこの設定の影響を受けず、リストの項目から実行ボタン、さらに右のエディタへと順に移動できました。
 
 ```xaml
-<ListView KeyboardNavigation.DirectionalNavigation="Contained"
-          KeyboardNavigation.TabNavigation="Continue" />
+<StackPanel KeyboardNavigation.DirectionalNavigation="Contained"
+            KeyboardNavigation.TabNavigation="Continue" />
 ```
 
 検索ボックスから Enter でリストへ移動する、Esc で検索を閉じる、といった独自操作は `KeyDown` イベントや command で別途実装します。
@@ -82,19 +119,25 @@ date: "2026-05-09"
 ## 注意点・ハマりポイント
 
 - `Contained` は矢印キー移動の設定であり、Tab キーの制御ではない
-- ItemsControl が入れ子になっている場合は、外側と内側の両方に設定が必要なことがある
+- `ListBox`・`ListView`・`TreeView` は既定で `Contained` なので、飛び出しを止めたいときは、リストではなく周りのパネルに設定する
+- ItemsControl が入れ子になっている場合や、項目の中にボタンなどを置いている場合は、外側と内側の両方に設定が必要なことがある。実際に矢印キーを押して確かめる
 - 端で逆端に戻したい場合は `Contained` ではなく `Cycle` を使う
-- `TextBox` 内のカーソル移動まで止めたいわけではない場合、コンテナ単位で設定範囲を調整する
-- <Term>AvalonDock</Term> のペイン単位で暴れる場合は、各ペインのルート要素に設定する
+- `TextBox` の中では、矢印キーは文字カーソルの移動に使われるため、`Contained` を付けてもカーソル移動は止まらない
+- <Term>AvalonDock</Term> のペイン単位で飛び出す場合は、各ペインのルート要素に設定する
 
 ## 実際の活用事例
 
-左にプロジェクト一覧、中央にモジュール一覧、右にコードビューアを置くような解析ツールでは、ユーザーはリスト内を矢印キーで連続移動します。
+左にプロジェクト一覧、中央にモジュール一覧、右にコードビューアを置くような解析ツールでは、ユーザーはペイン内を矢印キーで連続移動します。
 
-このときリスト端でエディタへフォーカスが移ると操作感が悪くなります。各リストやペインに `Contained` を設定しておくと、キーボード操作がリスト内で完結し、画面全体の操作が安定します。
+このときペインの端でエディタへフォーカスが移ると操作感が悪くなります。各ペインのルート要素に `Contained` を設定しておくと、キーボード操作がペイン内で完結し、画面全体の操作が安定します。
+
+## 使う場面／使わない場面
+
+- **使う場面**：ペインを並べた画面で、矢印キーで操作している最中に、別のペインへフォーカスが移ると困るとき
+- **使わない場面**：入力フォームのように、矢印キーで次の入力欄へ進めた方が便利な画面。この場合は既定の `Continue` のままにします。ペインどうしを行き来する手段が Tab キーしかなくなるので、Tab で移動できることも確かめておきます
 
 ## まとめ
 
-<Term>WPF</Term> で矢印キーのフォーカス移動が意図せず隣へ飛ぶ場合は、まず `KeyboardNavigation.DirectionalNavigation="Contained"` を試します。
+<Term>WPF</Term> で矢印キーのフォーカス移動が意図せず隣へ飛ぶ場合は、止めたい範囲を囲むパネルに `KeyboardNavigation.DirectionalNavigation="Contained"` を試します。
 
-1 行の XAML で改善できることが多く、リストやツリー中心の業務 UI では初期設定として入れておく価値があります。
+`ListBox`・`ListView`・`TreeView` の中は最初から閉じ込められているので、飛び出しの原因はリストの外のコントロールであることが多いです。1 行の XAML で改善できることが多く、ペインを並べる業務 UI では初期設定として入れておく価値があります。

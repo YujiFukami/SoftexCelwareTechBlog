@@ -5,13 +5,21 @@ slug: "canvas-export"
 tags: ["バニラJS", "Canvas", "画像エクスポート", "PNG", "dataURL"]
 description: "グリッド＋ヒント数字＋罫線をCanvasに合成して1枚のPNGとして保存。サーバー不要でクライアント側完結。"
 date: "2026-04-17"
+updated: "2026-12-19"
 ---
 
 ## はじめに
 
-Webアプリの表示内容を画像として保存したいとき、`html2canvas` のようなDOMスクリーンショットライブラリを使う方法もあります。でも、「画面に表示していない要素（ヒント数字など）も含めて出力したい」「きれいなピクセル品質で出したい」となると、**<Term>Canvas</Term>に直接描画して合成する** のが一番柔軟です。
+Webアプリの表示内容を画像として保存したいとき、`html2canvas` のような、画面（DOM）を撮影して画像にするライブラリを使う方法もあります。ただ、「画面に表示していない要素（ヒント数字など）も含めて出力したい」「ぼやけのない、くっきりした画像で出したい」となると、**<Term>Canvas</Term>に直接描画して合成する** のが一番柔軟です。
 
-ここでは、グリッド＋上部/左部のヒント数字＋罫線を1枚のPNGに合成するパターンを紹介します。サーバー不要でクライアント側完結です。
+ここでは、イラストロジック（ノノグラム）の盤面を例に、グリッド＋上部/左部のヒント数字＋罫線を1枚のPNGに合成するパターンを紹介します。描画も保存もブラウザの中だけで行うので、サーバーは要りません。
+
+**この記事の前提**
+
+- 対象：Webアプリの盤面・表・グラフなどを、画面とは別のレイアウトで1枚の画像にして保存させたい人
+- 必要な知識：JavaScript の基本と、Canvas 2D の `fillRect()`・`strokeRect()`・`fillText()` が何をするか
+- 動かす場所：ブラウザの JavaScript。下の「動かしてみる」の HTML をファイルに保存して開けば試せます
+- 確認した時期：2026年12月（Windows のデスクトップ版 Chrome で描画を確認）
 
 ## こんな場面で使えます
 
@@ -23,6 +31,14 @@ Webアプリの表示内容を画像として保存したいとき、`html2canva
 ## 実装コード
 
 ### Canvas上に合成描画
+
+関数に渡すデータは次の3つです。
+
+| 引数 | 中身 | 例 |
+|---|---|---|
+| `rowHints` | 各行のヒント数字の配列 | `[[6], [1, 1], [1, 1, 1, 1], ...]` |
+| `colHints` | 各列のヒント数字の配列 | `[[5], [1, 1], ...]` |
+| `grid` | 盤面。`1`＝塗り、`0`＝空白、それ以外＝未確定 | `[[0, 0, 1, ...], ...]` |
 
 ```javascript
 function renderPuzzleWithHints(rowHints, colHints, grid) {
@@ -102,6 +118,8 @@ function renderPuzzleWithHints(rowHints, colHints, grid) {
 }
 ```
 
+ヒント数字は、盤面の外側（上と左）に1段ずつ積み上げて描きます。列ヒントは盤面に近い方から下詰め、行ヒントは右詰めにするため、`h.length - d` で位置を逆算しています。
+
 ### ダウンロード処理
 
 ```javascript
@@ -112,22 +130,90 @@ a.download = 'puzzle-with-hints.png';
 a.click();
 ```
 
-`document.createElement('a') + click()` で一時的なリンクを作成してクリックすれば、ファイル保存ダイアログが開きます。
+`document.createElement('a') + click()` で一時的なリンクを作ってクリックすると、`download` 属性に書いた名前で画像が保存されます。保存先を毎回たずねるか、ダウンロードフォルダへそのまま保存するかは、ブラウザの設定によって変わります。
+
+### 動かしてみる
+
+次の HTML をファイル（例：`puzzle-export.html`）に保存し、ブラウザで開いてボタンを押すと、架空の 10×10 の盤面（にっこり顔）がヒント付きの PNG として保存されます。`renderPuzzleWithHints` は上のコードをそのまま使います。
+
+```html
+<!DOCTYPE html>
+<meta charset="utf-8">
+<button id="save">画像として保存（ヒント数字を含む）</button>
+<script>
+// （ここに上の renderPuzzleWithHints 関数を貼る）
+
+// 架空の盤面。# が塗り、. が空白
+const pattern = [
+  '..######..',
+  '.#......#.',
+  '#..#..#..#',
+  '#..#..#..#',
+  '#........#',
+  '#.#....#.#',
+  '#..####..#',
+  '.#......#.',
+  '..######..',
+  '..........',
+];
+const grid = pattern.map(row => [...row].map(ch => (ch === '#' ? 1 : 0)));
+
+// 1行（1列）分の並びから、連続した塗りの長さをヒント数字にする
+function hintsOf(line) {
+  const hints = [];
+  let run = 0;
+  for (const v of line) {
+    if (v === 1) run++;
+    else if (run) { hints.push(run); run = 0; }
+  }
+  if (run) hints.push(run);
+  return hints.length ? hints : [0];
+}
+const rowHints = grid.map(hintsOf);
+const colHints = grid[0].map((_, c) => hintsOf(grid.map(row => row[c])));
+
+document.getElementById('save').addEventListener('click', () => {
+  const a = document.createElement('a');
+  a.href = renderPuzzleWithHints(rowHints, colHints, grid);
+  a.download = 'puzzle-with-hints.png';
+  a.click();
+});
+</script>
+```
+
+保存された画像を開いて、盤面の上と左にヒント数字が並んでいれば成功です（下の図の左側と同じ見た目になります）。
 
 ## 使い方・カスタマイズ
 
 ### 5マスごとの太線で見やすく
 
+盤面が大きくなると、どの列を見ているか分かりにくくなります。5マスごとに太い線を引くと、数えやすくなります。次のコードを `renderPuzzleWithHints` の中の、グリッドセルを描いた後（`return` の直前）に入れます。横線と縦線の両方を引き、外枠も太くしています。
+
 ```javascript
-for (let r = 0; r <= rows; r++) {
-  ctx.lineWidth = (r % 5 === 0) ? 2 : 1;
-  ctx.strokeStyle = (r % 5 === 0) ? '#333' : '#aaa';
-  ctx.beginPath();
-  ctx.moveTo(rowHintW, colHintH + r * cs);
-  ctx.lineTo(totalW, colHintH + r * cs);
-  ctx.stroke();
-}
+  // ─── 5マスごとの太線（グリッドを描いた後、return の前に入れる）───
+  ctx.lineWidth = 2;
+  ctx.strokeStyle = '#333';
+  for (let r = 0; r <= rows; r++) {
+    if (r % 5 !== 0 && r !== rows) continue; // 5の倍数の行と、下の外枠だけ
+    ctx.beginPath();
+    ctx.moveTo(rowHintW, colHintH + r * cs);
+    ctx.lineTo(rowHintW + cols * cs, colHintH + r * cs);
+    ctx.stroke();
+  }
+  for (let c = 0; c <= cols; c++) {
+    if (c % 5 !== 0 && c !== cols) continue; // 5の倍数の列と、右の外枠だけ
+    ctx.beginPath();
+    ctx.moveTo(rowHintW + c * cs, colHintH);
+    ctx.lineTo(rowHintW + c * cs, colHintH + rows * cs);
+    ctx.stroke();
+  }
+  ctx.lineWidth = 1;
 ```
+
+<figure>
+  <img src="/articles/vanillajs/canvas-export/thick-lines-compare.png" alt="同じ10×10の盤面をヒント数字付きでPNGにした画像を2枚並べた比較。左は細い罫線だけ、右は5マスごとと外枠に太い線が入っている" />
+  <figcaption>左は記事の関数そのままの出力、右は5マスごとの太線を足した出力です。右の方が、何列目・何行目かを数えやすくなります（ヘッドレスの Chrome で描画）。</figcaption>
+</figure>
 
 ### 応用例
 
@@ -137,16 +223,34 @@ for (let r = 0; r <= rows; r++) {
 
 ## 注意点・ハマりポイント
 
-- **セルサイズの自動計算**: 出力画像の上限サイズ（例: 1600px）から逆算すると、大サイズ盤面でも破綻しません
-- **`textBaseline = 'middle'`**: これを設定しないと文字が縦方向にズレます
-- **dataURLはメモリ上に展開される**: 超大きい<Term>Canvas</Term>だとメモリ消費が大きいので、`canvas.toBlob()` + `URL.createObjectURL()` の方が効率的です
+- **セルサイズの自動計算**: 出力画像の上限の目安（例: 1600px）から逆算すると、大きな盤面でも画像が巨大になりません。ただしヒント欄の幅は実際のフォントサイズで決まるため、ヒントが深い盤面では1600pxを少し超えることがあります。厳密に収めたい場合は、最後に `totalW`・`totalH` を確かめて縮小します
+- **`textBaseline = 'middle'`**: 既定の `alphabetic` のままだと、指定した y 座標が文字の下端（ベースライン）になり、数字がセルの上の方へずれます。`middle` にすると、セルの中央に揃います
+- **dataURLはメモリ上に展開される**: dataURL は画像全体を長い文字列にしたものなので、超大きい<Term>Canvas</Term>だとメモリ消費が大きくなります。その場合は `canvas.toBlob()` + `URL.createObjectURL()` の方が効率的です
+
+`toBlob()` を使う場合のダウンロード処理は次の形です。関数の最後を `return canvas;` に変えて、Canvas そのものを受け取ります。
+
+```javascript
+canvas.toBlob(blob => {
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  a.href = url;
+  a.download = 'puzzle-with-hints.png';
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(url), 1000); // 保存が始まった後で、使い終わったURLを解放する
+}, 'image/png');
+```
 
 ## 実際の活用事例
 
 このテクニックは、「[イラストロジック自動解答Web版](https://nonogram-solver-creator.vercel.app/)」（[GitHub](https://github.com/YujiFukami/nonogram-solver-creator)）の「画像として保存（ヒント数字を含む）」機能で実際に使用しています。画面表示とは別レイアウトで、ヒント数字を含めた完成盤面を1枚のPNGとして出力しています。
 
+## 使う場面／使わない場面
+
+- **使う場面**：盤面・表・グラフのように、形がデータから決まるものを、画面とは別のレイアウトや大きさで保存したいとき
+- **使わない場面**：画面に見えている見た目をそのまま保存したいとき。文字の折り返しや CSS の装飾まで Canvas で描き直すのは手間が大きいので、`html2canvas` のようなライブラリの方が早く済みます
+
 ## まとめ
 
 - 複数要素を合成するなら **<Term>Canvas</Term>直接描画** が最も柔軟
 - `canvas.toDataURL()` + `<a download>` で **サーバー不要のPNG保存** が完結
-- セルサイズは出力上限から逆算するとスケール破綻を防げる
+- セルサイズは出力上限から逆算すると、盤面が大きくても画像が大きくなりすぎない

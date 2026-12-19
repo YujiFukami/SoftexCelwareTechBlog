@@ -5,15 +5,23 @@ slug: "vba-lexer-parser"
 tags: ["CodeAnalysis", "VBA", "Lexer", "Parser", "DSL"]
 description: "String.Containsや正規表現だけでは壊れやすいコード解析を、LexerとParserで安定させる基本パターンです。"
 date: "2026-05-09"
+updated: "2026-12-19"
 ---
 
 ## はじめに
 
-VBA、SQL、設定ファイル、独自DSLを解析するとき、最初は `String.Contains` や正規表現で十分に見えることがあります。しかし、識別子の境界を正しく扱えないと、すぐに誤検出が起きます。
+VBA、SQL、設定ファイル、独自DSL（その用途だけのために作った小さな言語や書式）を解析するとき、最初は `String.Contains` や正規表現で十分に見えることがあります。しかし、識別子（変数名や関数名）の境界を正しく扱えないと、すぐに誤検出が起きます。
 
 例えば `SleepApi` を探したいとき、単純な文字列検索では `MySleepApi` や `SleepApiCount` にも一致してしまいます。コメントや文字列リテラルの中にある名前まで拾ってしまうこともあります。
 
-この問題は、<Term>Lexer</Term>でソースをトークンに分けてから処理すると大きく減らせます。<Term>Lexer</Term>は「字句解析器」のことで、ソース文字列を識別子、キーワード、文字列、コメント、記号などの単位に分ける処理です。<Term>Parser</Term>は、そのトークン列から手続きや宣言などの構造を読み取る処理です。
+この問題は、<Term>Lexer</Term>でソースをトークンに分けてから処理すると大きく減らせます。<Term>Lexer</Term>は「字句解析器」のことで、ソース文字列を識別子、キーワード、文字列、コメント、記号などの単位（トークン）に分ける処理です。<Term>Parser</Term>は、そのトークン列から手続きや宣言などの構造を読み取る処理です。
+
+**この記事の前提**
+
+- 対象：VBAなどのソースコードを読み取って、呼び出し関係の調査や未使用コードの検出をするツールを作りたい人
+- 必要なもの：C# が動く環境（.NET 7 以降の SDK。後半の完全な例は raw 文字列リテラル `"""` を使うため）
+- 動かす場所：コンソールアプリ（`dotnet new console` で作ったプロジェクトの `Program.cs`）
+- 確認した時期：2026年12月（.NET 11 SDK の環境で、後半の完全な例が動くことを確認）
 
 ## こんな場面で使えます
 
@@ -25,7 +33,7 @@ VBA、SQL、設定ファイル、独自DSLを解析するとき、最初は `Str
 
 ## 実装パターン
 
-全体の流れは次の通りです。
+全体の流れは次の通りです。Lexer がトークンに分け、Parser が手続きや宣言を取り出し、Resolver（名前がどの宣言を指すかを決める処理）が呼び出し関係を調べます。
 
 ```text
 Source Text
@@ -50,7 +58,7 @@ Resolver
   - Used declarations
 ```
 
-トークン種別は、必要な粒度から始めます。最初から完全なASTを目指す必要はありません。
+トークン種別は、必要な粒度から始めます。最初から完全なAST（構文全体を木の形で表したデータ）を目指す必要はありません。
 
 ```csharp
 public enum TokenKind
@@ -69,6 +77,14 @@ public enum TokenKind
 
 public sealed class Token
 {
+    public Token(TokenKind kind, string text, int lineNumber, int column)
+    {
+        Kind = kind;
+        Text = text;
+        LineNumber = lineNumber;
+        Column = column;
+    }
+
     public TokenKind Kind { get; }
     public string Text { get; }
     public int LineNumber { get; }
@@ -76,10 +92,10 @@ public sealed class Token
 }
 ```
 
-VBAなら、英字または `_` から始まり、英数字または `_` が続くものを識別子候補として扱います。キーワード一覧に含まれていれば `Keyword`、そうでなければ `Identifier` にします。
+VBAの識別子は文字で始まり、文字・数字・`_` が続きます。`_` から始まる名前はVBAでは書けません。行末の ` _`（行継続）を識別子と取り違えないよう、`_` は先頭の条件に入れません。キーワード一覧に含まれていれば `Keyword`、そうでなければ `Identifier` にします。次のコードは字句解析ループの一部の抜粋です（`i`・`line`・`col` はループ側で持っている位置です）。
 
 ```csharp
-if (char.IsLetter(c) || c == '_')
+if (char.IsLetter(c))
 {
     int start = i;
     while (i < source.Length &&
@@ -130,21 +146,234 @@ if (c == '\'')
 }
 ```
 
-文字列も同様に、`"..."` の内側を識別子としてスキャンしないようにします。VBAでは `""` が文字列内のダブルクォートを表すため、そのエスケープも扱います。
+文字列も同様に、`"..."` の内側を識別子としてスキャンしないようにします。VBAでは `""` が文字列内のダブルクォートを表すため、そのエスケープも扱います。VBAには `'` のほかに `Rem` で始まるコメントもあるので、必要なら同じように行末までを1トークンにします。
 
 <Term>Parser</Term>は、最初から全構文を理解する必要はありません。実務では「行番号付きトークン列から、Sub、Function、Property、<Term>Declare</Term>、Constなどだけを取り出す」程度でも十分な価値があります。
+
+## 動かして確かめる完全な例
+
+ここまでの部品を1つにまとめた、そのまま動くコンソールアプリです。架空のVBAコードの中から `Sleep` という名前を、文字列検索と Lexer の両方で探して結果を比べます。
+
+1. `dotnet new console -n LexerDemo` でプロジェクトを作ります。
+2. できた `Program.cs` の中身を、次のコードで丸ごと置き換えます。
+3. `LexerDemo` フォルダで `dotnet run` を実行します。
+
+```csharp
+using System;
+using System.Collections.Generic;
+using System.Linq;
+
+// 架空のVBAコード（Sleep という名前があちこちに出てくる）
+string source = """
+Private Declare PtrSafe Sub Sleep Lib "kernel32" (ByVal ms As Long)
+
+Sub Main()
+    ' MySleep ではなく Sleep を呼ぶ
+    Dim msg As String
+    msg = "Sleep します"
+    MySleep 100
+    Sleep 100
+End Sub
+""";
+
+// 1. 文字列検索：Sleep を含む行を数える
+int byContains = source.Split('\n')
+    .Count(l => l.Contains("Sleep", StringComparison.OrdinalIgnoreCase));
+Console.WriteLine($"文字列検索で Sleep を含む行: {byContains}");
+
+// 2. Lexer：Identifier トークンだけを見る
+foreach (var t in Lexer.Tokenize(source))
+{
+    if (t.Kind == TokenKind.Identifier &&
+        string.Equals(t.Text, "Sleep", StringComparison.OrdinalIgnoreCase))
+    {
+        Console.WriteLine($"Identifier Sleep: {t.LineNumber}行目 {t.Column}列目");
+    }
+}
+
+public enum TokenKind
+{
+    Identifier, Keyword, Number, String, Punct,
+    Comment, Preprocessor, Newline, Whitespace, Eof,
+}
+
+public sealed class Token
+{
+    public Token(TokenKind kind, string text, int lineNumber, int column)
+    {
+        Kind = kind;
+        Text = text;
+        LineNumber = lineNumber;
+        Column = column;
+    }
+
+    public TokenKind Kind { get; }
+    public string Text { get; }
+    public int LineNumber { get; }
+    public int Column { get; }
+}
+
+public static class Lexer
+{
+    // VBAのキーワードは大文字小文字を区別しない（ここでは一部だけ）
+    static readonly HashSet<string> Keywords = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Private", "Public", "Declare", "PtrSafe", "Sub", "Function", "End",
+        "Lib", "ByVal", "ByRef", "As", "Dim", "Long", "String",
+    };
+
+    public static List<Token> Tokenize(string source)
+    {
+        var tokens = new List<Token>();
+        int i = 0, line = 1, col = 1;
+        bool lineStart = true; // 行頭（空白を除く）かどうか
+
+        while (i < source.Length)
+        {
+            char c = source[i];
+            int start = i;
+
+            // 改行（CRLF / LF / CR）
+            if (c == '\r' || c == '\n')
+            {
+                i += (c == '\r' && i + 1 < source.Length && source[i + 1] == '\n') ? 2 : 1;
+                tokens.Add(new Token(TokenKind.Newline, source.Substring(start, i - start), line, col));
+                line++;
+                col = 1;
+                lineStart = true;
+                continue;
+            }
+
+            // 空白
+            if (c == ' ' || c == '\t')
+            {
+                while (i < source.Length && (source[i] == ' ' || source[i] == '\t')) i++;
+                tokens.Add(new Token(TokenKind.Whitespace, source.Substring(start, i - start), line, col));
+                col += i - start;
+                continue;
+            }
+
+            // コメント：' から行末まで1トークン
+            if (c == '\'')
+            {
+                while (i < source.Length && source[i] != '\r' && source[i] != '\n') i++;
+                tokens.Add(new Token(TokenKind.Comment, source.Substring(start, i - start), line, col));
+                col += i - start;
+                lineStart = false;
+                continue;
+            }
+
+            // 行頭の # はプリプロセッサ行（#If など）として行末まで1トークン
+            if (c == '#' && lineStart)
+            {
+                while (i < source.Length && source[i] != '\r' && source[i] != '\n') i++;
+                tokens.Add(new Token(TokenKind.Preprocessor, source.Substring(start, i - start), line, col));
+                col += i - start;
+                lineStart = false;
+                continue;
+            }
+
+            // 文字列："..." の中の "" は " 1文字を表す
+            if (c == '"')
+            {
+                i++;
+                while (i < source.Length)
+                {
+                    if (source[i] == '"')
+                    {
+                        if (i + 1 < source.Length && source[i + 1] == '"') { i += 2; continue; }
+                        i++;
+                        break;
+                    }
+                    if (source[i] == '\r' || source[i] == '\n') break; // 閉じ忘れ
+                    i++;
+                }
+                tokens.Add(new Token(TokenKind.String, source.Substring(start, i - start), line, col));
+                col += i - start;
+                lineStart = false;
+                continue;
+            }
+
+            // 識別子：VBAでは文字で始まり、文字・数字・_ が続く
+            if (char.IsLetter(c))
+            {
+                while (i < source.Length &&
+                       (char.IsLetterOrDigit(source[i]) || source[i] == '_'))
+                {
+                    i++;
+                }
+
+                string text = source.Substring(start, i - start);
+
+                // Rem で始まるコメント
+                if (string.Equals(text, "Rem", StringComparison.OrdinalIgnoreCase))
+                {
+                    while (i < source.Length && source[i] != '\r' && source[i] != '\n') i++;
+                    tokens.Add(new Token(TokenKind.Comment, source.Substring(start, i - start), line, col));
+                    col += i - start;
+                    lineStart = false;
+                    continue;
+                }
+
+                var kind = Keywords.Contains(text) ? TokenKind.Keyword : TokenKind.Identifier;
+                tokens.Add(new Token(kind, text, line, col));
+                col += i - start;
+                lineStart = false;
+                continue;
+            }
+
+            // 数値
+            if (char.IsDigit(c))
+            {
+                while (i < source.Length && (char.IsDigit(source[i]) || source[i] == '.')) i++;
+                tokens.Add(new Token(TokenKind.Number, source.Substring(start, i - start), line, col));
+                col += i - start;
+                lineStart = false;
+                continue;
+            }
+
+            // それ以外の記号は1文字ずつ（行継続の _ もここに入る）
+            i++;
+            tokens.Add(new Token(TokenKind.Punct, c.ToString(), line, col));
+            col++;
+            lineStart = false;
+        }
+
+        tokens.Add(new Token(TokenKind.Eof, "", line, col));
+        return tokens;
+    }
+}
+```
+
+次のように表示されれば成功です。
+
+```text
+文字列検索で Sleep を含む行: 5
+Identifier Sleep: 1行目 29列目
+Identifier Sleep: 8行目 5列目
+```
+
+文字列検索では、宣言、コメント、文字列の中、`MySleep` の行まで含めて5行が引っかかります。Lexer で `Identifier` だけを見ると、本物の `Sleep` である宣言（1行目）と呼び出し（8行目）の2か所だけが残ります。
+
+この例は説明用の最小限の Lexer です。キーワードは一部だけで、日付リテラル（`#2026/12/19#`）、16進数（`&H10`）、型宣言文字（`Count%` の `%`）などは区別していません。実際のツールでは、解析したいコードに出てくる書き方に合わせて足していきます。
 
 ## 注意点・ハマりポイント
 
 - VBAは識別子の大文字小文字を基本的に区別しません。比較には `OrdinalIgnoreCase` を使います。
 - コメントや文字列の中の識別子を検索対象にしないだけで、誤検出はかなり減ります。
 - `#If`、`#End If` などのプリプロセッサ行は、通常のコードとは別トークンにしておくと後で扱いやすくなります。
-- <Term>VBIDE</Term>の行情報だけに頼らず、<Term>Lexer</Term>/<Term>Parser</Term>側でも開始行と終了行を持つと、ファイル入力のテストができます。
+- <Term>VBIDE</Term>（VBAエディタをプログラムから操作する仕組み）の行情報だけに頼らず、<Term>Lexer</Term>/<Term>Parser</Term>側でも開始行と終了行を持つと、Excel を起動せずにファイル入力だけでテストができます。
 - フルASTを作る前に、必要な構造だけを抽出する軽量<Term>Parser</Term>から始めると実装コストを抑えられます。
 
 ## 実際の活用事例
 
-VBAコード解析ツールでは、関数名や宣言名を文字列検索で拾う方式から、<Term>Lexer</Term>ベースの識別子スキャンへ切り替えました。これにより、`Sleep` と `MySleep` のような部分一致の誤検出を避け、<Term>SymbolTable</Term>や<Term>Resolver</Term>の入力として使える安定した識別子列を得られるようになりました。
+VBAコード解析ツールで、関数名や宣言名を文字列検索で拾う方式から、<Term>Lexer</Term>ベースの識別子スキャンへ切り替えた例があります。`Sleep` と `MySleep` のような部分一致の誤検出がなくなり、<Term>SymbolTable</Term>（宣言された名前の一覧）や<Term>Resolver</Term>の入力として使える、安定した識別子列が得られるようになりました。
+
+## 使う場面／使わない場面
+
+- **使う場面**：名前の参照を数える、呼び出し関係を調べる、未使用の宣言を探すなど、名前の境界やコメント・文字列の区別が結果を左右する処理
+- **使わない場面**：一度きりの目視の調査で、多少の誤検出を人が見て除けば済むとき。エディタの「単語単位で検索」や正規表現の `\bSleep\b` で足ります
+- **代わりの手**：C# や JavaScript など、公式やコミュニティのパーサーが公開されている言語なら、自前で作るより既存のものを使う方が確実です
 
 ## まとめ
 
