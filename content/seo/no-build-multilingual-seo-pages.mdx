@@ -5,27 +5,65 @@ slug: "no-build-multilingual-seo-pages"
 tags: ["SEO", "多言語", "hreflang", "Node.js", "静的サイト", "i18n"]
 description: "JavaScriptで12言語を切り替える1ページのアプリは、URLが1つしかなく海外の検索にほとんど出ません。依存なしのNodeスクリプトで言語別の静的ページを生成し、hreflangやsitemapを整える方法を説明します。"
 date: "2026-11-25"
+updated: "2026-12-23"
 ---
 
-JavaScriptの辞書と`data-i18n`属性で12言語を切り替える1ページのWebアプリは、URLが1つしかありません。Googleは読み込み直後のHTML（日本語）しか言語として扱わないので、海外の検索にほとんど出ませんでした。実際に、検索での表示の92%が日本からでした。
+JavaScriptの辞書と`data-i18n`属性で12言語を切り替える1ページのWebアプリは、URLが1つしかありません。Googleは1つのURLを1つの言語のページとして扱い、言語ごとにURLを分けることを勧めています。そのため、最初に表示される日本語のページとしてしか登録されず、海外の検索にはほとんど出ません。あるアプリでは、検索での表示の92%が日本からでした（Search Consoleの集計、2026年11月）。
 
-ほかにも、`canonical`が空、`sitemap.xml`と`robots.txt`がない、2つのホスティングに重複して公開している、という基本の漏れもありました。
+この記事では、ビルドの仕組みを入れずに、小さなスクリプトで言語別のURLを作り、検索エンジンに各言語のページを見つけてもらう方法を説明します。
+
+**この記事の前提**
+
+- 対象：HTMLとJavaScriptだけで作った多言語のアプリを、ビルドなしで公開している人
+- 必要なもの：<Term>Node.js</Term>（追加のパッケージは不要）
+- 動かす場所：生成スクリプトは手元のパソコンで動かし、出来たファイルをそのまま公開します
+- 確認した時期：2026年11〜12月。Googleの扱いは公式の説明に沿っていますが、検索への効き方はサイトによって違います
+
+## まず見直す基本の漏れ
+
+言語の対応の前に、次のような基本の漏れがないかも確かめます。あるアプリでは、次の3つがそろって抜けていました。
+
+- `canonical`（正規のURLを示すタグ）が空
+- `sitemap.xml`と`robots.txt`がない
+- 2つのホスティングに同じものを重複して公開している（どちらが正規かを`canonical`で示す）
 
 ## 言語別のページを生成する
 
 依存パッケージのない<Term>Node.js</Term>のスクリプトで、`index.html`をひな形に、言語別の静的なページを生成します。
 
-1. **辞書を読み込む**：辞書ファイルが`I18n.register("en", {...})`の形なら、`vm`で偽の`I18n.register`を渡して実行するだけで取り出せる
+<figure>
+  <img src="/articles/seo/no-build-multilingual-seo-pages/generate-flow.png" alt="ひな形のindex.htmlと言語ごとの辞書から、Nodeスクリプトで言語別のindex.html、sitemap.xml、robots.txtを作る流れの図" />
+  <figcaption>ひな形と辞書から、言語別のページと sitemap などを生成します。CSS や JavaScript は複製せず、全ページで共有します。</figcaption>
+</figure>
+
+1. **辞書を読み込む**：辞書ファイルが`I18n.register("en", {...})`の形なら、Node.jsの`vm`モジュールで、偽の`I18n.register`を渡して実行するだけで中身を取り出せる
 2. **`/{lang}/index.html`を生成し、次を書き換える**
-   - `<html lang>`、`<title>`、description、OGPの各項目、自分自身を指す`canonical`
+   - `<html lang>`、`<title>`、description、<Term>OGP</Term>の各項目、自分自身を指す`canonical`
    - `data-i18n="キー"`を持つ要素の中身（子要素を含まない要素だけ）と、プレースホルダーやtitle属性の値
    - **`<base href="../">`を入れる**：CSS、JavaScript、Web WorkerのURL、画像、相対リンクが、どの言語のページからでもサイトの先頭を基準に解決される。ファイルを複製しなくて済む
-3. **全ページに`<Term>hreflang</Term>`を出力する**：12言語と`x-default`を出す。ひな形（日本語のページ）にも、目印のコメントの間へ同じものを差し込む。何度実行しても増えないようにする
+3. **全ページに<Term>hreflang</Term>を出力する**：12言語と`x-default`（どの言語にも当てはまらない人向けのページ）の`link`要素を出す。ひな形（日本語のページ）にも、目印のコメントの間へ同じものを差し込む。何度実行しても増えないようにする
 4. **sitemapとrobots.txt**：`sitemap.xml`に各URLと代替言語のリンクを、`robots.txt`にサイトマップの場所を書く
+
+たとえば英語のページ`/en/index.html`の`head`は、次のようになります（URLは架空の例で、言語は3つに省略しています）。
+
+~~~html
+<html lang="en">
+<head>
+  <base href="../">
+  <title>Puzzle Maker</title>
+  <link rel="canonical" href="https://example.com/app/en/">
+  <link rel="alternate" hreflang="ja" href="https://example.com/app/">
+  <link rel="alternate" hreflang="en" href="https://example.com/app/en/">
+  <link rel="alternate" hreflang="zh-CN" href="https://example.com/app/zh-CN/">
+  <link rel="alternate" hreflang="x-default" href="https://example.com/app/">
+</head>
+~~~
+
+`canonical`は自分自身を、`hreflang`は全言語を指します。`hreflang`の組は、どの言語のページでも同じにします。
 
 ## JavaScript側の変更
 
-- 表示言語は、**ページの`<html lang>`で決める**。保存済みの言語やブラウザの言語で自動的に切り替えない（Googleの推奨に合わせる）
+- 表示言語は、**ページの`<html lang>`で決める**。保存済みの言語やブラウザの言語で自動的に切り替えない（ブラウザの言語による自動の転送や切り替えは避けるよう、Googleが勧めているため）
 - 言語の選択欄で選んだら、`new URL(lang === "ja" ? "./" : lang + "/", document.baseURI)`へ移動する
 - ブラウザの言語とページの言語が違うときは、その言語の文で「〇〇語でも見られます」というバーを出すだけにする
 
@@ -34,6 +72,7 @@ JavaScriptの辞書と`data-i18n`属性で12言語を切り替える1ページ�
 ## つまずきどころ
 
 - **`file://`では確認できない**：`/zh-CN/`へのリンクはフォルダの一覧になります（サーバーなら`index.html`が返ります）。言語の切り替えは、ローカルサーバーか本番で確認します
+- **ページ内リンクも`base`の影響を受ける**：`<base href="../">`を入れると、`href="#faq"`のようなページ内リンクも`../#faq`、つまり日本語のページへ飛びます。言語別のページでは、ページ内リンクを使わないか、生成時に自分のページのパス付きに書き換えます
 - **生成物はコミットする**：ホスティング側はビルド不要のままにします。ひな形、辞書、本文を直したら、必ず再生成してからコミットします
 - **翻訳の漏れ**：新しく追加した文言が他の言語で英語のままになっていないか、生成後の各言語のページで確認します。静的なページは、Googleにそのまま読まれます
 
@@ -46,6 +85,12 @@ JavaScriptの辞書と`data-i18n`属性で12言語を切り替える1ページ�
 - `<html lang>`がページの言語と合っている
 - 構造化データ（JSON-LD）がJSONとして正しい
 - sitemapのURLとページが一致している
+
+## 使う場面と使わない場面
+
+- 使う場面：HTMLとJavaScriptだけの小さなアプリで、言語の数に対してページの数が少なく、ビルドの仕組みを増やしたくないとき
+- 使わない場面：ページが数十を超えるサイトや、すでにNext.jsなどのフレームワークを使っているサイト。フレームワークの多言語の機能に任せる方が保守しやすくなります
+- 効果の見方：公開後すぐには変わりません。数週間たってから、Search Consoleで国別の表示回数を比べます
 
 ## 関連記事
 

@@ -5,15 +5,24 @@ slug: "cross-project-public-symbols"
 tags: ["CodeAnalysis", "VBA", "SymbolTable", "Resolver", "References"]
 description: "別プロジェクトのPublic関数や宣言を呼んでいる箇所を、参照設定とSymbolTableを使って抽出する方法です。"
 date: "2026-05-09"
+updated: "2026-12-23"
 ---
 
 ## はじめに
 
 VBAでは、別ブックや別プロジェクトを参照設定して、そこにある `Public Sub`、`Public Function`、API宣言、定数を呼び出すことがあります。
 
-コード移植や単体配布をするときは、「このプロジェクトが外部ライブラリのどのPublicシンボルに依存しているか」を知る必要があります。内部だけを解析していると、この依存関係を見落とします。
+コード移植や単体配布をするときは、「このプロジェクトが外部ライブラリのどのPublicシンボル（外から呼べる関数・宣言・定数の名前）に依存しているか」を知る必要があります。内部だけを解析していると、この依存関係を見落とします。
 
 ここでは、対象プロジェクトで解決できない名前を、参照中プロジェクトのPublicシンボルから探すパターンを紹介します。
+
+**この記事の前提**
+
+- 対象：VBAのコードを読み込んで解析するツールを、C#などで作っている人
+- 必要な知識：VBAの参照設定と、Public／Privateの違い。字句解析（<Term>Lexer</Term>）と<Term>SymbolTable</Term>（名前と定義の対応表）の考え方
+- 動かす場所：解析ツールの中（C#）。VBAのコードは、ブックから書き出したテキストとして読み込む想定です
+- コードについて：C#のコードは解析ツールからの**抜粋**で、`SymbolTable` の組み立て、識別子の取り出し、結果をためる処理は省いています
+- 確認した時期：2026年12月
 
 ## こんな場面で使えます
 
@@ -22,6 +31,19 @@ VBAでは、別ブックや別プロジェクトを参照設定して、そこ�
 - 必要なPublic関数だけをコピーして単体配布したい
 - 不要な参照設定を削除できるか調べたい
 - 複数プロジェクトにまたがるコード解析をしたい
+
+たとえば、ブック `Sales.xlsm` が共通ライブラリ `CommonLib.xlam` を参照していて、次のように書いているとします（架空の例です）。
+
+```vb
+Public Sub ShowCustomer()
+    Dim nameText As String
+    nameText = TrimAll(Range("B2").Value)   ' CommonLib にある関数
+    Sleep 500                               ' CommonLib にある API 宣言
+    MsgBox nameText
+End Sub
+```
+
+`Sales.xlsm` の中には `TrimAll` も `Sleep` もありません。この解析は、「`TrimAll` は `CommonLib.M_String` の、`Sleep` は `CommonLib.M_Api` の Public シンボル」という結果を返します。この結果があれば、`CommonLib` の参照を外して単体で配るときに、何をコピーすればよいかが分かります。
 
 ## 実装パターン
 
@@ -57,7 +79,7 @@ public sealed class ExternalReferenceResult
 }
 ```
 
-Analyzerは、実際に参照設定されているプロジェクトだけを候補にします。
+Analyzerは、実際に参照設定されているプロジェクトだけを候補にします。次のコードは抜粋で、`ScanAndCollect` が見つけたものをためておき、`BuildResult()` で上の結果モデルにまとめます。
 
 ```csharp
 public static ExternalReferenceResult Analyze(
@@ -89,7 +111,7 @@ public static ExternalReferenceResult Analyze(
 }
 ```
 
-検索時は、まず対象プロジェクト内で解決できるか確認します。内部にある名前なら、外部参照としては扱いません。
+検索時は、まず対象プロジェクト内で解決できるか確認します。内部にある名前なら、外部参照としては扱いません。VBAも、同じ名前が自分のプロジェクトにあれば、そちらを先に使います。
 
 ```csharp
 private static void ScanAndCollect(
@@ -125,33 +147,50 @@ public IEnumerable<Symbol> LookupPublicOnly(string name)
     => Lookup(name).Where(s => s.Access == AccessLevel.Public);
 ```
 
-単体配布用にコピー文を作る場合は、元の場所をコメントで残すと後から追いやすくなります。
+単体配布用にコピー文を作る場合は、元の場所をコメントで残すと後から追いやすくなります。上の例で `CommonLib` から2つをコピーすると、出力は次のようになります。
 
 ```vb
 '=== Procedure TOC ===
-'SleepApi  source: CommonLib.M_Api
+'Sleep     source: CommonLib.M_Api
 'TrimAll   source: CommonLib.M_String
 
-'source: CommonLib.M_Api.SleepApi
-Public Declare PtrSafe Sub Sleep Lib "kernel32" (...)
+'source: CommonLib.M_Api.Sleep
+Public Declare PtrSafe Sub Sleep Lib "kernel32" (ByVal dwMilliseconds As Long)
 
 'source: CommonLib.M_String.TrimAll
 Public Function TrimAll(ByVal s As String) As String
-    ...
+    ' 前後の半角・全角スペースとタブを取り除く
+    Do While Len(s) > 0 And InStr(" 　" & vbTab, Left$(s, 1)) > 0
+        s = Mid$(s, 2)
+    Loop
+    Do While Len(s) > 0 And InStr(" 　" & vbTab, Right$(s, 1)) > 0
+        s = Left$(s, Len(s) - 1)
+    Loop
+    TrimAll = s
 End Function
 ```
+
+この出力を `Sales.xlsm` の標準モジュールに貼れば、`CommonLib` の参照を外しても `ShowCustomer` はそのまま動きます。`PtrSafe` は64ビット版のOfficeで必要な書き方で、VBA7（Office 2010以降）なら32ビット版でもそのまま使えます。
 
 ## 注意点・ハマりポイント
 
 - 参照設定を見ずに全プロジェクトを検索すると、同名Publicシンボルの誤検出が増えます。
 - 対象プロジェクト内で解決できる名前は、外部検索しません。これだけで処理時間も誤検出も減ります。
 - 外部から利用できるのはPublicに限定します。PrivateやFriendを混ぜると、実際には呼べない依存として出てしまいます。
+- `Option Private Module` を書いた標準モジュールのPublic手続きは、同じプロジェクトの中からしか呼べません。参照先のSymbolTableを作るときは、このモジュールのシンボルも外部からは見えないものとして扱います。
+- 参照中の2つのプロジェクトに同じ名前のPublic関数があるとき、VBAは参照設定の一覧で上にある方を使います。上のコードは両方を結果に入れるので、どちらが実際に呼ばれるかを決めたい場合は、参照の順番も持たせます。
 - 結果の並び順は、プロジェクト名、シンボル名などで固定します。差分レビューが読みやすくなります。
 - コピー用出力では、PrivateをPublicに変換するかどうかを明確に決めます。配布先から呼ぶ必要があるならPublic化が必要です。
 
 ## 実際の活用事例
 
 VBAコード解析ツールでは、対象プロジェクトの本文を<Term>Lexer</Term>でスキャンし、内部<Term>SymbolTable</Term>で解決できなかった名前だけを、参照設定済みプロジェクトのPublicシンボルから探しました。これにより、ライブラリ依存の可視化や、必要な関数だけをコピーするための出力を作れるようになりました。
+
+## 使う場面と使わない場面
+
+- 使う場面：共通ライブラリのブックやアドインを参照している複数のブックを整理するとき、単体で配れる形にしたいとき
+- 使わない場面：参照先が1つで手続きも数本なら、VBEで参照を外してコンパイルし、エラーになった名前を拾う方が早く済みます
+- 別の仕組みが要る場面：`Application.Run "Book.xlsm!Macro"` のように文字列で呼ぶ場合や、Excel・Officeのライブラリ（DLLなど）の参照は、この方法では見つかりません
 
 ## まとめ
 

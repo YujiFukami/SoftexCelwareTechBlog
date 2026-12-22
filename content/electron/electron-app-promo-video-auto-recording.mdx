@@ -5,12 +5,19 @@ slug: "electron-app-promo-video-auto-recording"
 tags: ["Electron", "Playwright", "FFmpeg", "画面録画", "CDP", "動画"]
 description: "Electronアプリの操作画面を、PlaywrightとCDPのスクリーンキャストで1920×1080（縦は1080×1920）の動画にする方法です。カーソルの表示、狙った場所のクリック、FFmpegでのmp4化、時刻のずれの注意点まで分かります。"
 date: "2026-12-08"
-updated: "2026-12-15"
+updated: "2026-12-23"
 ---
 
 アプリの紹介動画やポートフォリオに、実際の操作画面の録画を入れたいことがあります。手で画面録画すると、操作のもたつき、通知の写り込み、解像度のばらつきが出がちです。
 
 この記事では、<Term>Electron</Term>アプリを<Term>Playwright</Term>で動かしながら、カーソル付きで1920×1080（縦長は1080×1920）の素材を自動で録る方法をまとめます。
+
+**この記事の前提**
+
+- 対象：自分で作っている Electron アプリ（または Web アプリ）の操作画面を、紹介動画の素材として録りたい人
+- 必要なもの：Node.js、`playwright`（npm で入れる）、<Term>FFmpeg</Term>（コマンドとして呼べる状態）
+- 動かす場所：録画の手順を書いた台本（`record.mjs` などのスクリプト）を、アプリとは別の作業用フォルダに置き、そこで `node record.mjs` と実行します
+- 確認した時期：2026年12月。Windows 11、Electron 45、playwright-core 1.64、FFmpeg 9.0 で確かめました。細かい動き（コマの時刻など）は版によって変わることがあります
 
 ## なぜ recordVideo ではないのか
 
@@ -37,7 +44,42 @@ await cdp.send("Emulation.setDeviceMetricsOverride", {
 
 ## 2. スクリーンキャストで録って、FFmpegでつなぐ
 
+スクリーンキャストは、描いた画面を1コマずつ JPEG で送ってくる CDP の機能です。ただし、**画面が変わらない間はコマが来ません**。そのため、届いたコマをそのまま並べると、止まっている場面が消えて早回しのような動画になります。
+
+そこで、各コマに付いている時刻（`metadata.timestamp`）を使い、<Term>FFmpeg</Term> の concat 用リスト（つなぐファイルと、それぞれを見せる長さを書いたテキスト）に「コマごとの長さ＝次のコマとの時刻の差」を書いて埋めます。
+
+<figure>
+  <img src="/articles/electron/electron-app-promo-video-auto-recording/screencast-frame-durations.png" alt="操作の時間軸、画面が変わったときだけ届くコマ、各コマを次のコマまでの時間だけ見せる動画の長さを、上下に並べて示した図。最後のコマは止めた時刻まで見せる" />
+  <figcaption>コマは画面が変わったときだけ届くので、次のコマまでの時間をそのコマの長さにします。最後のコマは止めた時刻まで見せます（時間は説明用の例）。</figcaption>
+</figure>
+
+次の台本は、起動から mp4 を作るまでを1つにまとめた最小の形です。アプリとは別の作業用フォルダを作り、そこで `npm install playwright` してから `record.mjs` として置き、`node record.mjs` で動かします。`APP_DIR` には、アプリのフォルダ（`package.json` があり、`electron` を入れたフォルダ）の場所を書きます。「3. 操作する」の部分を、自分のアプリの操作に書き換えて使います。
+
 ~~~js
+// record.mjs : 作業用フォルダで node record.mjs と実行する
+import { _electron as electron } from "playwright";
+import fs from "node:fs";
+import path from "node:path";
+import { execFileSync } from "node:child_process";
+import { createRequire } from "node:module";
+
+const APP_DIR = "../my-app"; // アプリのフォルダ（package.json がある所）
+// アプリに入っている electron の実行ファイルの場所
+const electronPath = createRequire(path.resolve(APP_DIR, "package.json"))("electron");
+
+fs.rmSync("frames", { recursive: true, force: true });
+fs.mkdirSync("frames");
+
+// 1. アプリを起動して、描く大きさを決める
+const app = await electron.launch({ executablePath: electronPath, args: [APP_DIR] });
+const page = await app.firstWindow();
+await page.waitForLoadState("domcontentloaded");
+const cdp = await page.context().newCDPSession(page);
+await cdp.send("Emulation.setDeviceMetricsOverride", {
+  width: 1600, height: 900, deviceScaleFactor: 1.2, mobile: false, // → 1920×1080
+});
+
+// 2. スクリーンキャストを始める（時刻はどれも「1970年からの秒」）
 const frames = [];
 cdp.on("Page.screencastFrame", async (f) => {
   const file = `frames/${String(frames.length).padStart(5, "0")}.jpg`;
@@ -45,27 +87,46 @@ cdp.on("Page.screencastFrame", async (f) => {
   frames.push({ file, t: f.metadata.timestamp });
   await cdp.send("Page.screencastFrameAck", { sessionId: f.sessionId });
 });
+const startAt = Date.now() / 1000;
 await cdp.send("Page.startScreencast", { format: "jpeg", quality: 92 });
-// …操作…
+
+// 3. 操作する（ここを自分のアプリの操作に書き換える）
+await page.waitForTimeout(1000);
+await page.mouse.move(760, 430, { steps: 40 });
+await page.mouse.click(760, 430);
+await page.waitForTimeout(1500);
+
+const stopAt = Date.now() / 1000;
 await cdp.send("Page.stopScreencast");
-~~~
+await app.close();
 
-画面が変わらない間はコマが来ません。そこで、<Term>FFmpeg</Term> の concat 用リストに「コマごとの長さ（次のコマとの時刻の差）」を書いて埋めます。
-
-~~~js
+// 4. コマの並びを FFmpeg の concat 用リストに書く
+frames[0].t = Math.max(frames[0].t, startAt); // 1コマ目の時刻が古いときの手当て
 const lines = frames.map((f, i) => {
-  const next = frames[i + 1];
-  const dur = next ? next.t - f.t : 0.6; // 最後のコマは固定の長さにする
-  return `file '${f.file}'\nduration ${dur.toFixed(3)}`;
+  const end = frames[i + 1] ? frames[i + 1].t : stopAt; // 最後のコマは止めた時刻まで
+  return `file '${f.file}'\nduration ${Math.max(end - f.t, 0.04).toFixed(3)}`;
 });
-fs.writeFileSync("list.txt", lines.join("\n"));
+lines.push(`file '${frames.at(-1).file}'`); // 最後のコマをもう1行書く（理由は下で説明）
+fs.writeFileSync("list.txt", lines.join("\n") + "\n");
+
+// 5. mp4 にする（-t で、録った長さちょうどに切る）
+const total = stopAt - frames[0].t;
+execFileSync("ffmpeg", [
+  "-y", "-f", "concat", "-safe", "0", "-i", "list.txt",
+  "-vf", "fps=30,scale=1920:1080:flags=lanczos,format=yuv420p",
+  "-c:v", "libx264", "-crf", "17", "-t", total.toFixed(3), "out.mp4",
+], { stdio: "inherit" });
+console.log(`コマ数 ${frames.length}、長さ ${total.toFixed(2)} 秒 → out.mp4`);
 ~~~
 
-~~~bash
-ffmpeg -f concat -safe 0 -i list.txt \
-  -vf "fps=30,scale=1920:1080:flags=lanczos,format=yuv420p" \
-  -c:v libx264 -crf 17 out.mp4
-~~~
+できた `out.mp4` が 1920×1080 で、長さが操作にかかった時間（この例なら3秒前後）になっていれば成功です。長さと大きさは `ffprobe -v error -show_entries stream=width,height:format=duration out.mp4` で確かめられます。
+
+書くときの要点は次のとおりです。
+
+- **コマの時刻は「1970年からの秒」**です。この環境では `Date.now() / 1000` と同じ物差しだったので、止めた時刻（`stopAt`）との差で最後のコマの長さを決めています。
+- **最後のコマを2回書く**のは、FFmpeg の concat が、最後のファイルに書いた `duration` を使わないことがあるためです。この環境（FFmpeg 9.0）でも、最後の `duration` を 0.6 秒にしても 5 秒にしても、動画の長さは変わりませんでした。同じコマをもう1行書き、`-t` で全体の長さを切りそろえると、狙った長さになります。
+- `require("electron")` は、Node.js から呼ぶと Electron の実行ファイルの場所を返します。それを `executablePath` に渡すので、台本をアプリの外に置いても、アプリと同じ版の Electron で起動できます。
+- 実行すると、作業用フォルダに `frames/` フォルダと `list.txt` ができます。作り直すたびに `frames/` は空にしています。
 
 ## 3. カーソルを描く
 
@@ -75,21 +136,23 @@ ffmpeg -f concat -safe 0 -i list.txt \
 - `window` の `mousemove`（capture）で位置を動かす
 - `mousedown` でオレンジの輪を広げて消す（クリックした印）
 
+この部品は、Playwright の `page.addInitScript()` で、ページが読み込まれるたびに入れておくと、画面が切り替わっても消えません。
+
 Playwright の `mouse.move` を、なめらかな曲線の上で16ミリ秒ごとに刻んで動かすと、人が操作しているように見えます。
 
 ## 4. 狙った場所を押す
 
 3Dの画面では、押したい点の画面座標が分かりません。そこで、**確かめ用のときだけ** window に関数を出します。
 
-- 「世界の座標 → 画面の座標」を返す関数
-- 自作の移動の矢印の位置と大きさ
+- 「世界の座標（3D空間の中の位置）→ 画面の座標」を返す関数
+- 自作の移動の矢印（部品をつまんで動かすための、3方向の矢印の操作部品）の位置と大きさ
 - カメラを注視点のまわりに回す・寄る関数
 
 起動時のURLに `?selftest` が付いたときだけ出すようにすれば、通常の利用には影響しません。カーソルで探す動きは録画に写ってしまうので、点は計算で求めてまっすぐ押します。カメラも `setTimeout` で少しずつ動かし、急に飛ばないようにします。
 
 ## 5. 静止画は録画から抜き出す
 
-Electron では `page.screenshot()` が CSS の大きさ（1600×900）でしか撮れません。フルサイズの静止画は、録画の mp4 から抜き出します。
+この環境の Electron では、`page.screenshot()` が CSS の大きさ（1600×900）でしか撮れませんでした。フルサイズの静止画は、録画の mp4 から抜き出します。
 
 ~~~bash
 ffmpeg -ss 12.5 -i out.mp4 -frames:v 1 still.png      # 12.5秒の所
@@ -156,15 +219,21 @@ QRコードを載せるなら、作った画像を読み取りライブラリ（
 
 ## つまずきどころ
 
-- **最初のコマの時刻が古いことがある**。`startScreencast` 直後の1コマ目は、ページを開いた頃の時刻のことがあります。「録った時間」から最後のコマの長さを決めると、最後が数秒止まった動画になります。最後のコマは固定の長さにし、`ffprobe` で長さが操作の時間と合うかを見ます。
+- **最初のコマの時刻が古いことがある**。`startScreencast` 直後の1コマ目は、ページを開いた頃の時刻のことがあります。「録り始めからの時間」から逆算して最後のコマの長さを決めると、最後が数秒止まった動画になります。上の台本のように、1コマ目の時刻を録り始めの時刻にそろえ、最後のコマは「止めた時刻との差」（または固定の長さ）にして、`ffprobe` で長さが操作の時間と合うかを見ます。
 - **ランダムな結果が映えないことがある**。「おまかせ」系のボタンは、押す直前に `Math.random` を種つきの乱数に差し替え、先にいくつか試して見栄えのよい種を選んでおきます。
 - **スクロールで固定の帯の裏に隠れる**。`scrollIntoView({ block: "nearest" })` だと、sticky の帯の下に要素が来て別の物を押すことがあります。端に近いときだけ `block: "center"` にします。
 - **画面写しにカーソルが残る**。マウスを画面の外へ動かしても、矢印の要素は最後の位置に残ります。静止画の前に `visibility: hidden` にします。
 - **WebGL の録画は長くなる**。ソフトウェア描画では、台本の時間より長い録画になります。編集側に「早送りしてよい」と伝えます。
 
+## 使う場面／使わない場面
+
+- **使う場面**：同じ操作を何度も撮り直す紹介動画やマニュアル動画。台本を直して流し直すだけで、同じ解像度・同じ速さの素材がそろいます
+- **使わない場面**：1回きりの短い録画。OS の画面録画や Playwright の `recordVideo` の方が早く済みます
+- **使わない場面**：ファイルを開く画面やメニューなど、OS が出す窓を見せたいとき。スクリーンキャストに写るのはページの中だけなので、OS の画面録画（FFmpeg の gdigrab など）を使います
+
 ## 運用のポイント
 
-- 録画の台本はアプリのフォルダに入れず、作業用の一時フォルダに置く。アプリに足すのは「確かめのときだけ出す入口」だけにする
+- 録画の台本（操作の順番を書いたスクリプト）はアプリのフォルダに入れず、作業用の一時フォルダに置く。アプリに足すのは「確かめのときだけ出す入口」だけにする
 - 編集で切り出し・早回しする前提で、少し長めに、ゆっくり撮る
 - 撮る前に、画面に出る名前などを見せる用に整える。個人名や顧客のデータが写っていないか、全部の録画からコマを抜き出して目で確かめる（`fps=6/長さ,scale=480:-1,tile=3x2` で6コマの一覧が作れる）
 

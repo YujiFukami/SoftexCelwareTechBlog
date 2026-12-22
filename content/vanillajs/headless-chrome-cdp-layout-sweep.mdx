@@ -5,11 +5,19 @@ slug: "headless-chrome-cdp-layout-sweep"
 tags: ["ヘッドレスChrome", "Chrome DevTools Protocol", "CDP", "Node.js", "レスポンシブ", "レイアウト確認"]
 description: "画面が多い管理画面を、幅を変えて全部目で見るのは大変です。ヘッドレスChromeをCDPで動かして全ページを回り、横のはみ出しや狭い入力欄などの崩れをDOMの大きさで判定して一覧にする方法をまとめます。"
 date: "2026-12-08"
+updated: "2026-12-23"
 ---
 
-タブやページの多い管理画面を、いくつもの画面幅で全部目で見るのは大変です。撮った画像を縮めて見ると、狭くつぶれた入力欄や、縦に1文字ずつ割れた見出しを見落とします。実際に、利用者の画面で入力欄がつぶれていたのを見落としたことがありました。
+タブやページの多い管理画面を、いくつもの画面幅で全部目で見るのは大変です。撮った画像を縮めて見ると、狭くつぶれた入力欄や、縦に1文字ずつ割れた見出しを見落としがちです。利用者に指摘されて初めて気づく、ということも起きます。
 
 この記事では、<Term>ヘッドレス</Term>の Chrome を <Term>Chrome DevTools Protocol</Term>（CDP）で動かして全ページを回り、崩れを **DOM の大きさで判定**して一覧に出す方法を紹介します。画像は、一覧に出た所と要所だけを見れば済みます。
+
+**この記事の前提**
+
+- 対象：タブやページの多い Web の管理画面を、いくつもの画面幅で確かめたい人
+- 必要なもの：Google Chrome と、Node.js 22 以降（組み込みの `WebSocket` を使うため）。追加のライブラリは要りません
+- 動かす場所：確かめたい画面を手元のサーバーで開ける状態にし、ターミナルから `node` で動かします。コードの Chrome の場所は Windows の例です
+- 確認した時期：2026年12月（Windows 11、Chrome、Node.js 24）
 
 ## 判定する崩れ
 
@@ -71,19 +79,25 @@ const CHECK = `(() => {
 
 ## Node.js から CDP で回す
 
-<Term>Node.js</Term>（組み込みの `WebSocket` と `fetch` が使える版）だけで動きます。Puppeteer などのライブラリは使いません。
+<Term>Node.js</Term> の組み込みの `WebSocket` と `fetch` だけで動きます（`WebSocket` が設定なしで使えるのは Node.js 22 から）。Puppeteer などのライブラリは使いません。
+
+次のコードを `sweep.mjs` として保存し、上の `CHECK` の定義を `import` の行の後ろに貼ります。
 
 ~~~js
-// node sweep.mjs <出力先> <幅>
+// node sweep.mjs <出力先> <幅> [URL]
 import { spawn } from 'node:child_process';
 import { writeFileSync, mkdirSync } from 'node:fs';
+import { resolve } from 'node:path';
 
-const [, , out, W] = process.argv; const width = +W;
+// ここに上の CHECK の定義を貼る
+
+const [, , out, W, url = 'http://localhost:5173/'] = process.argv; const width = +W;
 mkdirSync(out, { recursive: true });
-const port = 9336 + (width % 7);   // 幅ごとに別の port にして並べて動かせるようにする
-const chrome = spawn('C:/Program Files/Google/Chrome/Application/chrome.exe', [
+const port = 10000 + width;   // 幅ごとに別の port にして、並べて動かせるようにする
+const CHROME = 'C:/Program Files/Google/Chrome/Application/chrome.exe';   // Mac・Linux では Chrome の場所に書き換える
+const chrome = spawn(CHROME, [
   '--headless=new', `--remote-debugging-port=${port}`, `--window-size=${width},900`,
-  '--user-data-dir=' + out + '/prof', 'about:blank'
+  '--user-data-dir=' + resolve(out, 'prof'), 'about:blank'
 ], { stdio: 'ignore' });
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
@@ -108,7 +122,7 @@ const ev = async x => (await send('Runtime.evaluate', { expression: x, awaitProm
 const metrics = h => send('Emulation.setDeviceMetricsOverride', { width, height: h, deviceScaleFactor: 1, mobile: width < 500 });
 
 await send('Runtime.enable'); await send('Page.enable'); await metrics(900);
-await send('Page.navigate', { url: 'http://localhost:5173/' }); await sleep(3000);
+await send('Page.navigate', { url }); await sleep(3000);
 
 const click = t => ev(`(() => { const b = [...document.querySelectorAll('button')].find(b => b.textContent.trim().startsWith(${JSON.stringify(t)})); if (!b) return 'nf'; b.click(); return 'ok'; })()`);
 
@@ -136,6 +150,54 @@ ws.close(); chrome.kill();   // 自分で起動した Chrome だけを止める
 
 ページの回り方（タブやメニューの名前）だけを、対象の画面に合わせて書き換えます。崩れがあったページだけが一覧に出るので、そこの画像を開いて確かめます。
 
+### 試し方と、出力の例
+
+わざと崩した見本のページで試すと、出力の読み方が分かります。次の HTML を `index.html` として保存し、同じフォルダで手元のサーバー（例 `npx http-server -p 5173`）を動かします。
+
+~~~html
+<!DOCTYPE html>
+<html lang="ja">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>崩れの見本</title>
+<style>
+  body { font-family: sans-serif; margin: 16px; }
+  .card { border: 1px solid #ccc; padding: 12px; margin: 12px 0; }
+  .row { display: flex; gap: 8px; }
+  .wide { width: 700px; }
+</style>
+<nav><button>一覧</button> <button>入力</button></nav>
+<main id="page"></main>
+<script>
+  const pages = {
+    一覧: '<div class="card"><h3>売上の一覧</h3><table class="wide"><tr><td>架空商事</td><td>12,000円</td></tr></table></div>',
+    入力: '<div class="card"><h3>明細の入力</h3><div class="row"><label>品名</label><input style="flex:1 1 0;min-width:0"><input style="flex:30"><button>追加</button></div></div>',
+  };
+  document.querySelectorAll('nav button').forEach(b => b.onclick = () => { document.getElementById('page').innerHTML = pages[b.textContent]; });
+</script>
+</html>
+~~~
+
+スマホの幅（390px）で回すと、次のように出ます（2026年12月、この見本での結果）。
+
+~~~bash
+node sweep.mjs out390 390 http://localhost:5173/
+~~~
+
+~~~text
+一覧
+   カードからはみ出し「売上の一覧」
+入力
+   狭い入力欄 15px「明細の入力」
+集計
+   タブが見つからない
+設定
+   タブが見つからない
+errors 0
+~~~
+
+幅 700px の表がカードの外へ出ていること、品名の入力欄が 15px までつぶれていることが、画像を見なくても分かります。「タブが見つからない」は、回る先の名前が画面に無いという意味です（見本には「集計」「設定」が無いため）。`out390` フォルダには、ページごとの PNG と `report.json` ができます。
+
 ## 回す幅
 
 1440、1280、1024（ノートパソコン）と、390、360（スマホ）で回します。1024 と 1280 では、別々の崩れが出ることがあります。幅ごとに別の port と出力先にすると、並べて動かせます。
@@ -152,7 +214,13 @@ ws.close(); chrome.kill();   // 自分で起動した Chrome だけを止める
 
 - 「ボタンが割れる」は、タブのように余白の大きいボタンを誤って拾います。全ページに出るものは外して読みます。
 - confirm などのダイアログが出ると、ページが止まります。`Page.javascriptDialogOpening` を受けて `Page.handleJavaScriptDialog` で閉じます。
+- `position: fixed` の要素は `offsetParent` が `null` になるため、この判定では見えていない扱いになり、調べる対象から外れます。固定のヘッダーやボタンも調べたい場合は、`vis` を `getClientRects().length` だけにします。
 - 終わったら、自分で起動した Chrome だけを止めます。ふだん使っている Chrome を止めないよう、専用の `--user-data-dir` で起動しておきます。
+
+## 使いどころ
+
+- **向く場面**：画面やタブが多く、いくつもの画面幅で「明らかな崩れ」が無いかを短い時間で確かめたいとき。直したあとに、もう一度回して崩れが消えたかを確かめるのにも向きます
+- **向かない場面**：色、重なり、余白のバランスのような、大きさの数字では表せない見た目の良し悪しは拾えません。前回との画像の差を見たいなら、画像を比べる見た目の回帰テスト（Playwright のスクリーンショット比較など）の方が向きます
 
 ## 関連記事
 

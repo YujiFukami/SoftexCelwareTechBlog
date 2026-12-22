@@ -5,11 +5,19 @@ slug: "static-site-share-menu-youtube-embed-english"
 tags: ["バニラJS", "静的サイト", "YouTube", "Web Share API", "多言語対応", "SEO"]
 description: "素のJSで作った静的なWebツールに、英語版のページ、クリックまで読み込まないYouTube埋め込み、X・Facebook・画像つき共有のメニューを足す方法です。非公開動画の確かめ方やスマホで共有が断られる原因も分かります。"
 date: "2026-12-15"
+updated: "2026-12-23"
 ---
 
-素のJSで作った作図ツール（ビルドなしの静的サイト）に、英語版、使い方の動画、SNSへの共有メニューを足しました。どれも小さな機能ですが、`/en/` からの相対パスが404になる、非公開の動画が埋め込みで見られない、スマホで画像の共有が断られる、といったつまずきがありました。
+素のJSで作った作図ツールのような、ビルドなしの静的サイトに、英語版、使い方の動画、SNSへの共有メニューを足したいことがあります。どれも小さな機能ですが、`/en/` からの相対パスが404になる、非公開の動画が埋め込みで見られない、スマホで画像の共有が断られる、といったつまずきがあります。
 
 この記事では、ビルドツールを使わずにこの3つを足す方法と、注意点をまとめます。
+
+**この記事の前提**
+
+- 対象：HTML・CSS・JavaScript のファイルをそのまま置くだけの静的サイト（React などのフレームワークやビルドツールなし）に、機能を足したい人
+- 必要なもの：サイトのファイルを置く場所（GitHub Pages など）と、確認用の手元のサーバー
+- 動かす場所：ブラウザの JavaScript。oEmbed の確認だけは、ターミナルの `curl` で行います
+- 確認した時期：2026年12月。SNS の共有URLや YouTube の動きは、サービス側の都合で変わることがあります
 
 ## 1. 英語版は /en/ の静的ページにする
 
@@ -26,7 +34,7 @@ button.textContent = L("画像を保存", "Save image");
 
 ### 相対パスの読み込みに注意
 
-JSが相対パスで読む物（例 `vendor/mp4-muxer.js`）は、`/en/` のページからだと `/en/vendor/…` を探して404になります。言語で前に付ける物を変えます。
+JSが相対パスで読む物（例 `vendor/mp4-muxer.js`）は、`/en/` のページからだと `/en/vendor/…` を探して404になります。相対パスは、JSファイルの場所ではなく、開いているページの場所を基準にするためです。言語で前に付ける物を変えます。
 
 ~~~js
 const base = LANG === "en" ? "../" : "";
@@ -35,12 +43,12 @@ await import(base + "vendor/mp4-muxer.js");
 
 ### 検索エンジン向けの設定
 
-- 両方の言語のページに、<Term>hreflang</Term> の `ja`・`en`・`x-default` を書く（ここでは x-default を英語にした）
+- 両方の言語のページに、<Term>hreflang</Term> の `ja`・`en`・`x-default` を書く（`x-default` は、どの言語にも当てはまらない人に見せるページ。この例では英語にしています）
 - サイトマップに `xhtml:link` の alternate を入れる
 - 言語の切り替えは、ブラウザの言語で自動で飛ばさず、リンクにする
 - 作図画面の切り替えリンクは、押した時に今の状態（`?R=…` などの引数）を付けて移る
 
-ローカルで動かす Node のサーバーは、末尾が `/` のときに `index.html` を足して返すようにしておきます。そうしないと `/en/` が開けません。
+手元の確認に Node で作った簡単なサーバーを使う場合は、末尾が `/` のときに `index.html` を足して返すようにしておきます。そうしないと `/en/` が開けません。
 
 ## 2. YouTube はクリックまで読み込まない
 
@@ -55,20 +63,35 @@ function youtubeId(url) {
 }
 ~~~
 
-最初は動画を読み込まず、サムネイル（`https://i.ytimg.com/vi/動画ID/hqdefault.jpg`）に再生ボタンを重ねて見せます。押したら、`youtube-nocookie.com/embed/動画ID?autoplay=1` の<Term>iframe</Term>に入れ替えます。ページの表示が重くならず、押すまでYouTubeのCookieも使われません。
+最初は動画を読み込まず、サムネイル（`https://i.ytimg.com/vi/動画ID/hqdefault.jpg`）に再生ボタンを重ねて見せます。押したら、`youtube-nocookie.com/embed/動画ID?autoplay=1` の<Term>iframe</Term>に入れ替えます。
+
+~~~js
+function showVideo(box, id) {
+  box.innerHTML = "";
+  const iframe = document.createElement("iframe");
+  iframe.src = `https://www.youtube-nocookie.com/embed/${id}?autoplay=1`;
+  iframe.allow = "autoplay; encrypted-media; picture-in-picture";
+  iframe.allowFullscreen = true;
+  box.append(iframe);
+}
+~~~
+
+押すまで YouTube のプレーヤーを読み込まないので、ページの表示が重くなりません。押す前に読むのはサムネイルの画像だけで、プレーヤーの Cookie もその時点では使われません。
 
 英語ページでは、引数に `cc_load_policy=1&cc_lang_pref=en&hl=en` を足して英語の字幕を出します。
 
 ### 非公開の動画は埋め込めない
 
-非公開の動画は、埋め込むと「この動画は非公開です」と表示されます。組み込む前に、<Term>oEmbed</Term> のURLで確かめます。
+非公開の動画は、埋め込むと「この動画は非公開です」と表示されます。組み込む前に、<Term>oEmbed</Term>（URLを渡すと埋め込み用の情報を返す仕組み）のURLで確かめます。
 
 ~~~bash
 curl -s -o /dev/null -w "%{http_code}" \
   "https://www.youtube.com/oembed?url=https://youtu.be/xxxxxxxxxxx"
 ~~~
 
-200なら埋め込めます。403なら、非公開か埋め込みが禁止されています。公開したあとは、動画のページの投稿日と長さを、構造化データの `VideoObject` に入れておきます。
+200なら埋め込めます。200以外なら埋め込めません。非公開や埋め込みが禁止された動画では 401 が返るという報告が多く、存在しない動画IDでは 400 が返りました（2026年12月の確認）。返る番号は公式に説明されていないので、「200かどうか」で判断します。
+
+公開したあとは、動画のページの投稿日と長さを、構造化データの `VideoObject` に入れておきます。
 
 ## 3. 共有メニューを作る
 
@@ -80,7 +103,7 @@ curl -s -o /dev/null -w "%{http_code}" \
 
 XとFacebookでは画像を直接付けられません。表示されるのはリンク先の<Term>OGP</Term>画像です。
 
-InstagramやTikTokには、Web から投稿する入口がありません。そこで `navigator.canShare({ files: [file] })` が true の端末（スマホや、Windows の Chrome・Edge）だけに「画像つきで共有」を出し、`navigator.share()` で端末の共有画面を開きます。
+InstagramやTikTokには、Web から投稿する入口がありません。そこで `navigator.canShare({ files: [file] })` が true の端末（スマホや、Windows の Chrome・Edge など）だけに「画像つきで共有」を出し、`navigator.share()` で端末の共有画面を開きます。
 
 ~~~js
 let shareFile = null;
@@ -94,19 +117,22 @@ async function openShareMenu() {
 }
 
 imageShareButton.addEventListener("click", () => {
-  navigator.share({ files: [shareFile], text: shareText });
+  navigator.share({ files: [shareFile], text: shareText }).catch((e) => {
+    // 利用者が共有画面を閉じたときも AbortError で失敗扱いになる
+    if (e.name !== "AbortError") console.warn(e);
+  });
 });
 ~~~
 
-**画像はメニューを開いた時に先に作ります。** ボタンを押してから Canvas を `toBlob` すると、待っている間に「利用者の操作」の扱いが切れ、スマホでは `share()` が断られることがあります。
+**画像はメニューを開いた時に先に作ります。** `share()` は、ボタンを押すなどの「利用者の操作」の直後にしか呼べません。ボタンを押してから Canvas を `toBlob` すると、待っている間にその扱いが切れ、スマホでは `share()` が断られることがあります（`NotAllowedError`）。
 
 動画（MP4）を書き出したあとの窓にも、`canShare` が通る端末なら「動画を共有」を出しておくと便利です。
 
 ## 4. アドレス欄を描くたびに書き換えない
 
-描くたびに `history.replaceState` で `?R=…` をアドレス欄に書き続ける作りは、利用者には分かりにくいものでした。URLは「共有する時」にだけ作るように変えました。
+描くたびに `history.replaceState` で `?R=…` のような状態の引数をアドレス欄に書き続ける作りは、利用者には「何が起きているのか」分かりにくくなります。URLは「共有する時」にだけ作る方が分かりやすくなります。
 
-<Term>Google Search Console</Term>の表示も、次のように読みます。
+引数付きのURLが共有されて検索エンジンに見つかると、<Term>Google Search Console</Term>に次の表示が出ることがあります。どちらも慌てて直す必要はありません。
 
 | 表示 | 意味 |
 | --- | --- |
@@ -115,9 +141,18 @@ imageShareButton.addEventListener("click", () => {
 
 ## 5. 同じアニメーションを2か所で動かす
 
-全画面の再生と、図の中の再生で、同じアニメーションを使いたいことがあります。描く先の canvas を `get canvas()` で切り替え、操作ボタンのHTMLは1つの関数から2か所に出します。図の中では、横の数値の欄を0.1秒ごとに書き換えます。
+作図ツールでは、全画面の再生と、作図画面の中の再生で、同じアニメーションを使いたいことがあります。描く先の canvas を `get canvas()`（参照されるたびに今の描き先を返す仕組み）で切り替え、再生・停止などのボタンのHTMLは1つの関数から2か所に出します。
 
-止めたときに、動いていた形をそのまま作図画面に残さないことも大事です。アニメーションは小数の値や場面ごとの点の数・線の太さで描いているため、整数のスライダーに写すと別の形になります。始める前の状態を保存しておき、止めたら戻します。
+~~~js
+const player = {
+  fullscreen: false,
+  get canvas() {
+    return this.fullscreen ? fullCanvas : editorCanvas;
+  },
+};
+~~~
+
+止めたときに、アニメーションの途中の形をそのまま作図画面に残さないことも大事です。アニメーションでは値を小数で少しずつ動かしますが、作図画面のスライダーが整数しか持てない場合、写すと丸められて別の形になります。再生を始める前の状態を保存しておき、止めたら戻します。
 
 ## つまずきどころ
 
@@ -125,6 +160,11 @@ imageShareButton.addEventListener("click", () => {
 - **非公開の動画を埋め込んでしまう**。組み込む前に oEmbed が200か確かめます。
 - **スマホで画像の共有が断られる**。押してから画像を作ると、利用者の操作と見なされないことがあります。先に作っておきます。
 - **アニメーションの途中の形が残る**。止めたら、始める前の状態に戻します。
+
+## 使いどころ
+
+- **向く場面**：サーバーの処理がなく、ファイルを置くだけで公開している小さなツールやサイトに、少しずつ機能を足したいとき
+- **向かない場面**：言語が3つ以上に増える、ページ数が多いといった場合は、ページを手で複製すると直し忘れが増えます。ビルドツールや静的サイト生成ツールで、1つの元から各言語のページを作る方が安全です
 
 ## 関連記事
 

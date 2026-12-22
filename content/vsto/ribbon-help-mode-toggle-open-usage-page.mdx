@@ -5,18 +5,28 @@ slug: "ribbon-help-mode-toggle-open-usage-page"
 tags: ["VSTO", "C#", "Ribbon XML", "Excel", "toggleButton", "ヘルプ"]
 description: "リボンのボタンの右クリックのメニューには、アドインから項目を足せません。代わりにtoggleButtonで「使い方モード」を作り、次に押したボタンの機能を動かさずに、その使い方ページをブラウザで開く方法を説明します。"
 date: "2026-12-08"
+updated: "2026-12-23"
 ---
 
-アドインのボタンが増えると、「このボタンは何をするのか」をすぐ確かめたくなります。最初は「ボタンを右クリックして『使い方のページへ』」という形を考えましたが、リボンのボタンの右クリックのメニューには、アドインから項目を足せませんでした。
+アドインのボタンが増えると、使う人は「このボタンは何をするのか」をすぐ確かめたくなります。「ボタンを右クリックして『使い方のページへ』」という形が思い浮かびますが、リボンのボタンの右クリックのメニューには、アドインから項目を足せません。
 
-この記事では、その代わりに作った「使い方モード」の切り替えボタンと、ボタンごとに使い方ページを開く仕組みを説明します。公開ツール「[階層化フォーム](/tools/kaiso)」のリボンで使っている方法です。
+この記事では、その代わりになる「使い方モード」の切り替えボタンと、ボタンごとに使い方ページを開く仕組みを説明します。使い方モードを入れてから次に押したボタンは、機能を動かさずに、そのボタンの使い方ページをブラウザで開きます。公開ツール「[階層化フォーム](/tools/kaiso)」のリボンで使っている方法です。
+
+**この記事の前提**
+
+- 対象：Excel などの Office の VSTO アドインに、自分で作ったリボンのタブがあり、ボタンごとの説明ページを用意している人
+- 必要なもの：Visual Studio で作る VSTO アドイン（C#）。リボンは「リボン（XML）」の項目で作る Ribbon XML 方式です（ビジュアル デザイナー方式では書き方が変わります）
+- 動かす場所：XML はアドインのリボンの XML ファイル、C# はその XML と対になるリボンのクラス（`IRibbonExtensibility` を実装したクラス）です
+- 確認した時期：2026年12月。Microsoft 365 版の Excel（Windows）で確かめました
 
 ## リボンの右クリックのメニューには足せない
+
+2026年12月時点で調べた範囲では、次のとおりです。
 
 - リボンのボタンを右クリックしたときのメニュー（「クイック アクセス ツール バーに追加」「リボンのユーザー設定」など）は、Officeが決めています。customUIからも<Term>VSTO</Term>からも項目を足せません。
 - customUIの `contextMenus` で足せるのは、セル、図形、シート見出しなどを右クリックしたときのメニュー（`idMso="ContextMenuCell"` など）だけです。リボンの上は対象外です。
 - screentipやsupertip（マウスを乗せたときの説明）には、リンクを置けません。
-- F1キーも、アドインのボタンの上ではOfficeのヘルプに行くだけで、横取りできません。
+- F1キーも、この環境ではアドインのボタンの上でOfficeのヘルプが開くだけで、アドインから横取りする方法は見つかりませんでした。
 
 ## 解決策：切り替えボタン「使い方モード」
 
@@ -27,7 +37,7 @@ date: "2026-12-08"
 3. 使い方モードなら、ボタンのidから使い方ページを引いてブラウザで開き、機能は動かさない。モードはオフに戻す。
 4. ボタンのidとページの対応表は1か所に持つ。表に無いidは、概要のページを開く。
 
-<Term>Ribbon XML</Term>には、次のように切り替えボタンを置きます。
+<Term>Ribbon XML</Term>には、次のように切り替えボタンを置きます。`imageMso` は Office に組み込まれたアイコンの名前です。Office の版によっては表示されないこともあるので、出ない場合は「ファイル → オプション → リボンのユーザー設定」でアイコンにマウスを乗せて出る名前に変えてください。
 
 ~~~xml
 <toggleButton id="tglHelpMode" label="使い方モード" size="normal" imageMso="ContextHelp"
@@ -35,9 +45,15 @@ date: "2026-12-08"
               supertip="押してから、このタブのほかのボタンを押すと、機能を動かす代わりにその機能の使い方のページを開きます。" />
 ~~~
 
-C#側（<Term>IRibbonExtensibility</Term>を実装したクラス）では、次のようにします。
+C#側（<Term>IRibbonExtensibility</Term>を実装したクラス）では、次のようにします。`GetCustomUI` などリボンのクラスにもともとある部分は省き、使い方モードに関係する所だけを載せています。
 
 ~~~csharp
+// using System; using System.Collections.Generic; using System.Diagnostics;
+// using Microsoft.Office.Core;  // IRibbonControl・IRibbonUI
+
+private IRibbonUI _ribbon;
+public void Ribbon_Load(IRibbonUI ribbonUI) { _ribbon = ribbonUI; }   // customUI の onLoad="Ribbon_Load"
+
 internal const string HelpBaseUrl = "https://example.com/tools/myaddin";
 internal static readonly Dictionary<string, string> HelpPages = new Dictionary<string, string>(StringComparer.Ordinal)
 {
@@ -65,7 +81,19 @@ public void OnToggleSheetMap(IRibbonControl control)
     if (TryShowHelp(control)) return;                    // ← 各ボタンの最初に 1 行
     Globals.ThisAddIn.ToggleSheetMap();
 }
+
+private static void OpenUrlInBrowser(string url)
+{
+    try { Process.Start(new ProcessStartInfo(url) { UseShellExecute = true }); }  // 既定のブラウザで開く
+    catch { /* ブラウザを開けなくても、Excel を止めない */ }
+}
 ~~~
+
+動かすと、次のようになれば成功です。
+
+1. 「使い方モード」を押すと、ボタンが押された見た目になる
+2. 続けて「シートの地図」のボタン（id が `btnSheetMap`）を押すと、機能は動かず、ブラウザで `https://example.com/tools/myaddin/features/sheet-map` が開く
+3. 「使い方モード」のボタンは押されていない見た目に戻り、もう一度「シートの地図」を押すと、今度は機能が動く
 
 `InvalidateControl` を呼ぶと、Officeが `getPressed` を呼び直し、切り替えボタンの押された見た目が戻ります。
 
@@ -77,6 +105,8 @@ public void OnToggleSheetMap(IRibbonControl control)
 | 表に無いidは概要のページへ | 後で足したボタンで「何も起きない」を避けるため |
 | ページのURLは変えない前提 | 表にURLを書くので、ページ側の見出しに `id` を付けて `#見出し` で飛ばす |
 
+`Process.Start` に URL を渡すときは、.NET Framework では `UseShellExecute` の既定値が true ですが、明示しておくと、のちに .NET（Core 系）へ移したときも同じ動きになります。
+
 ページ側をNext.jsで作るときは、見出しに `scroll-mt-24` のような余白を付けると、固定ヘッダーの下に見出しが隠れません。
 
 ## つまずきどころ
@@ -84,6 +114,12 @@ public void OnToggleSheetMap(IRibbonControl control)
 - **splitButtonの中のボタン**：▼のメニューの項目も、それぞれの `onAction` に1行入れる必要があります。
 - **切り替えボタン自身**：使い方モード中にもう一度切り替えボタンを押すと、`onAction` に `pressed=false` が来てオフになるだけです。切り替えボタンや「使い方」ボタン自体のidも、表では概要のページにしておきます。
 - **ボタンを足すときの決まり**：何人かで並行してボタンを足すときは、「`onAction` の最初の1行」と「表の1行」を必ず足す決まりにしておきます。忘れると、そのボタンだけ使い方モードが効きません。
+
+## 使う場面と使わない場面
+
+- 向いている場面：ボタンが10個を超えるなど、名前だけでは働きが分かりにくいリボン。説明のページを別に持っていて、ボタンから直接そこへ案内したいとき
+- 向かない場面：ボタンが数個だけなら、`screentip`・`supertip`（マウスを乗せたときの説明）で足ります。社内の閉じた環境でブラウザを開けない場合は、ページの代わりにアドインの中の説明の窓を開く形にします
+- 1つのボタンに `onAction` の1行を足し忘れると、そのボタンだけ使い方モードが効きません。ボタンが多い場合は、表と `onAction` の対応を確かめる簡単な試験を用意しておくと安心です
 
 ## 関連記事
 

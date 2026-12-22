@@ -5,22 +5,30 @@ slug: "claude-code-codex-plugin-local-scope"
 tags: ["Claude Code", "Codex", "プラグイン", "コードレビュー", "開発運用"]
 description: "Claude Codeが書いたスクリプトを、Codexにも読むだけで検査させる方法です。プラグインを試し用の1フォルダだけに入れ、他のプロジェクトや機密のあるフォルダに影響させない手順と、モデル指定のつまずき、2つのAIの検査結果の比べ方を説明します。"
 date: "2026-12-15"
+updated: "2026-12-23"
 ---
 
-<Term>Claude Code</Term>が書いたスクリプトを、別の会社のAIである<Term>Codex</Term>にも読ませて検査したくなりました。OpenAI が出している Claude Code 向けの Codex プラグインを使うと、Claude Code から Codex の検査を呼べます。
+<Term>Claude Code</Term>が書いたスクリプトを、別の会社のAIである<Term>Codex</Term>にも読ませて検査したいことがあります。OpenAI が出している Claude Code 向けの Codex プラグイン（openai/codex-plugin-cc）を使うと、Claude Code から Codex の検査を呼べます。
 
-ただし、そのまま入れると困ることが2つありました。この記事では、プラグインを1つのフォルダだけに入れて使う手順を説明します。
+ただし、そのまま入れると、全プロジェクトに影響が出たり、見せたくないフォルダで Codex が動いたりします。この記事では、プラグインを1つのフォルダだけに入れて使う手順を説明します。
 
-## 避けたかったこと
+**この記事の前提**
 
-- **全プロジェクトにフックが入ること。** プラグインは SessionStart、SessionEnd、Stop のフックを持っています。普通に入れると、すべてのプロジェクトのチャットで動きます。
+- 対象：Claude Code を使っていて、Codex にも「2人目の目」としてコードを検査させたい人
+- 必要なもの：Claude Code、<Term>Node.js</Term> と <Term>npm</Term>、<Term>Git</Term>、Codex を使える ChatGPT のアカウント
+- 動かす場所：手元のパソコンのターミナル（試し用に作った Git のフォルダの中）
+- 確認した時期：2026年12月、Windows。プラグインとコマンドの版、モデルの名前は短い間隔で変わります
+
+## 避けたいこと
+
+- **全プロジェクトにフックが入ること。** プラグインは、チャットの開始や終了のときに自動で動く処理（フック）を持っています。普通に入れると、すべてのプロジェクトのチャットで動きます。
 - **鍵やお客様の素材があるフォルダで Codex が動くこと。** Claude Code に設定した禁止のルールは、Codex には効きません。
 
 そこで、試し用のフォルダを別に作り、プラグインはそのフォルダの中だけで有効にします。
 
 ## 手順1：Codex のコマンドを版を決めて入れる
 
-Codex のコマンドを<Term>npm</Term>で入れます。版は固定し、公開から1週間ほどたった版を選びます。出たばかりの版は不具合が残っていることがあるためです。
+Codex のコマンドを<Term>npm</Term>で入れます。版は固定し、公開から1週間ほどたった版を選びます。出たばかりの版は不具合が残っていることがあるためです。次の版番号は例です。`npm view @openai/codex versions` で公開されている版を確かめてから決めます。
 
 ~~~bash
 npm install -g @openai/codex@0.174.0
@@ -28,7 +36,7 @@ codex --version
 codex login status
 ~~~
 
-ChatGPT でログイン済みなら、そのまま使えます。認証のファイル（auth.json）は開きません。
+`codex login status` で ChatGPT でログイン済みと出れば、そのまま使えます。ログインの情報が入ったファイル（auth.json）は開いたり写したりしません。
 
 ## 手順2：試し用の Git のフォルダを作る
 
@@ -40,6 +48,16 @@ ChatGPT でログイン済みなら、そのまま使えます。認証のファ
 
 main との差分が、そのまま検査の対象になります。
 
+~~~bash
+mkdir codex-trial && cd codex-trial
+git init
+echo "# Codex trial" > README.md
+git add README.md && git commit -m "init"
+git switch -c review-target
+cp ../my-project/scripts/sample.ps1 .   # 検査したいファイルの写し（例）
+git add sample.ps1 && git commit -m "add review target"
+~~~
+
 ## 手順3：プラグインをそのフォルダだけに入れる
 
 試し用のフォルダに移動してから、`--scope local`（`-s local`）を付けて入れます。
@@ -50,18 +68,20 @@ claude plugin marketplace add openai/codex-plugin-cc --scope local
 claude plugin install codex@openai-codex -s local
 ~~~
 
-こうすると、設定はそのフォルダの `.claude/settings.local.json` に書かれます。`~/.claude/plugins/installed_plugins.json` には `"scope": "local"` とフォルダの場所（`projectPath`）が記録されます。そのため、他のフォルダのチャットにはプラグインが出てきません。
+こうすると、設定はそのフォルダの `.claude/settings.local.json` に書かれます。`~/.claude/plugins/installed_plugins.json` には `"scope": "local"` とフォルダの場所（`projectPath`）が記録されます。そのため、他のフォルダのチャットにはプラグインが出てきません（2026年12月の版で確認）。
 
 プラグインのファイルの実体は `~/.claude/plugins/cache/openai-codex` に置かれます。
 
 ## 手順4：読むだけの検査を流す
 
-スラッシュコマンドを使わなくても、プラグインのスクリプトを直接呼べます。
+チャットの中では `/codex:review` で検査を呼べます。スラッシュコマンドを使わずに、ターミナルからプラグインのスクリプトを直接呼ぶこともできます。
 
 ~~~bash
 cd codex-trial
 node ~/.claude/plugins/cache/openai-codex/codex/<版>/scripts/codex-companion.mjs review --wait --base main --model <モデル名>
 ~~~
+
+`<版>` はキャッシュのフォルダにある版の名前、`<モデル名>` は次の節で調べるモデルの名前に置き換えます。検査が終わると、指摘の一覧が表示されます。
 
 より厳しく見てほしいときは、`review` の代わりに `adversarial-review` を使います。後ろに、特に見てほしい点を書けます。
 
@@ -71,30 +91,36 @@ node ~/.claude/plugins/cache/openai-codex/codex/<版>/scripts/codex-companion.mj
 
 `~/.codex/config.toml` の `model` に新しすぎるモデルが書かれていると、「ChatGPT のアカウントでは使えない」と出て止まることがあります。
 
-設定は書き換えず、`--model` でその版のコマンドが知っているモデルを指定します。使えるモデルの一覧は `~/.codex/models_cache.json` にあります（モデルの slug の一覧と `client_version`）。
+設定は書き換えず、`--model` でその版のコマンドが知っているモデルを指定します。使えるモデルの一覧は `~/.codex/models_cache.json` にあります（モデルの名前の一覧と `client_version`）。
 
 ### 読むだけでもコマンドは動く
 
-サンドボックスを読み取り専用にしても、Codex は PowerShell で git や `node スクリプト` を実際に動かして確かめます。だから、鍵のあるフォルダの中では動かしません。試し用のフォルダを分けたのはこのためです。
+サンドボックス（AIが触れる範囲を制限する仕組み）を読み取り専用にしても、Codex は PowerShell で git や `node スクリプト` を実際に動かして確かめます。だから、鍵のあるフォルダの中では動かしません。試し用のフォルダを分けるのはこのためです。
 
 ### その他
 
-- Node.js 22 以降では DEP0190 の注意が出ますが、問題なく動きます。
-- この検査の使用量は `~/.codex/sessions` に残りませんでした。ChatGPT のプランの枠の中で動いていました。
+- Node.js 22 以降では DEP0190 の注意（古い書き方への警告）が出ますが、この環境では問題なく動きました。
+- この環境では、検査の使用量は `~/.codex/sessions` に残らず、ChatGPT のプランの枠の中で動いていました。
 
-## Claude と Codex の検査を比べた結果
+## Claude と Codex の検査を比べた例
 
-直す前の同じスクリプトを、両方に検査させました。
+直す前の同じスクリプトを、両方に検査させた1回の結果です。
 
 | 項目 | 結果 |
 |---|---|
 | Claude の指摘 | 11件 |
 | Codex の指摘 | 15件 |
-| 重なり | 約半分 |
+| 重なり | 5件ほど |
 | Codex だけの指摘 | 10件 |
 | いちばん大事な穴 | Claude だけが見つけた |
 
-どちらか片方では見落としが出ます。**両方を流して、指摘を足し算にします。Codex だけに任せることはしません。**
+1回だけの比べなので、どちらが優れているとは言えません。ただ、どちらか片方だけでは見落としが出ることは分かります。**両方を流して、指摘を足し算にします。Codex だけに任せることはしません。**
+
+## 使う場面と使わない場面
+
+- 使う場面：公開前のスクリプトや、壊すと困る自動化の処理を、もう1つの目で確かめたいとき
+- 使わない場面：鍵やお客様の素材を含むファイルの検査。写しを作れない場合は、Codex には渡しません
+- 代わりの手：プラグインを入れずに、試し用フォルダで `codex` のコマンドを直接使う方法もあります
 
 ## 戻し方
 

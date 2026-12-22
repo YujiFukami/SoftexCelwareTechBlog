@@ -5,11 +5,19 @@ slug: "chrome-extension-open-local-video"
 tags: ["Chrome拡張機能", "Manifest V3", "file URL", "JavaScript", "動画"]
 description: "拡張機能の画面に表示したWindowsのフルパスを、ボタン一つで再生する方法です。日本語や#を含むパスをfile URLへ変換する処理、ファイルURLへのアクセス許可の確認、Chromeが再生できない形式への備えを説明します。"
 date: "2026-11-10"
+updated: "2026-12-23"
 ---
 
 <Term>Chrome拡張機能</Term>の画面に`C:\動画\紹介 #1.mp4`のようなフルパスを表示していて、ボタン一つでその動画を再生したいときの実装です。
 
-通常のWebページから`file:///`のリンクを開こうとしても、Chromeにブロックされます。パスをそのままURLにすると、`#`や`%`、日本語の部分も壊れます。
+通常のWebページから`file:///`のリンクを開こうとしても、Chromeにブロックされます。パスをそのままURLにすると、`#`や`%`、日本語の部分も壊れます。たとえば `#` はURLでは「ページ内の位置」の印なので、`紹介 #1.mp4` は `紹介 ` という名前のファイルを探しにいってしまいます。
+
+**この記事の前提**
+
+- 対象：Manifest V3 の Chrome 拡張機能に、Windows のフルパスで示したローカルの動画を開くボタンを付けたい人
+- 必要なもの：Chrome（デスクトップ版）と、開発者モードで読み込んだ自作の拡張機能
+- 動かす場所：拡張機能のポップアップなど、拡張機能自身の画面の JavaScript（`chrome.tabs` が使える場所）
+- 確認した時期：2026年11月（Windows 11 の Chrome）
 
 ## 実装の流れ
 
@@ -59,6 +67,66 @@ async function openMedia(path) {
 }
 ~~~
 
+## 完全な使用例
+
+ポップアップに「開く」ボタンを1つ置く最小の拡張機能です。次の4つのファイルを1つのフォルダに置き、`chrome://extensions` で開発者モードをオンにして「パッケージ化されていない拡張機能を読み込む」から読み込みます。
+
+~~~json
+{
+  "manifest_version": 3,
+  "name": "ローカル動画を開く",
+  "version": "1.0",
+  "action": { "default_popup": "popup.html" },
+  "host_permissions": ["file:///*"]
+}
+~~~
+
+`popup.html`：
+
+~~~html
+<!DOCTYPE html>
+<meta charset="utf-8">
+<p id="path">C:\動画\紹介 #1.mp4</p>
+<button id="open">開く</button>
+<p id="guide" hidden>拡張機能の詳細画面で「ファイルの URL へのアクセスを許可する」をオンにしてください。</p>
+<script type="module" src="popup.js"></script>
+~~~
+
+`popup.js`（`pathToFileUrl` は上のコードを `file-url.js` として保存します。`export` を使うので、HTML 側は `type="module"` で読みます）：
+
+~~~js
+import { pathToFileUrl } from "./file-url.js";
+
+function showGuide() {
+  document.getElementById("guide").hidden = false;
+}
+
+async function openMedia(path) {
+  if (!(await chrome.extension.isAllowedFileSchemeAccess())) {
+    showGuide();
+    chrome.tabs.create({ url: `chrome://extensions/?id=${chrome.runtime.id}` });
+    return;
+  }
+  const url = pathToFileUrl(path);
+  if (!url) return;
+  await chrome.tabs.create({ url, active: true });
+}
+
+document.getElementById("open").addEventListener("click", () => {
+  openMedia(document.getElementById("path").textContent);
+});
+~~~
+
+`popup.html` の中のパスは、手元にある動画のパスに書き換えます。拡張機能のアイコンを押して「開く」を押し、新しいタブで動画が再生されれば成功です。許可がオフのときは、案内が出て拡張機能の詳細画面が開きます。
+
+パスの変換は、Node.js で次のように確かめられます（`#` は `%23`、`%` は `%25`、空白は `%20` になります）。
+
+~~~text
+C:\動画\紹介 #1.mp4             -> file:///C:/%E5%8B%95%E7%94%BB/%E7%B4%B9%E4%BB%8B%20%231.mp4
+\\fileserver\share\100% 完成.mp4 -> file://fileserver/share/100%25%20%E5%AE%8C%E6%88%90.mp4
+動画.mp4                          -> null（ドライブ名から始まらないパスは扱わない）
+~~~
+
 ## 注意点
 
 この方法で開けるのは、Chromeがタブとして表示するからです。拡張機能がファイルの中身を読めるようになるわけではありません。中身を読む場合は、File System Access APIでフォルダの許可を得る必要があります。
@@ -67,7 +135,14 @@ async function openMedia(path) {
 
 ## 動作確認のコツ
 
-`--load-extension`で読み込んだ拡張機能は、ファイルアクセスが最初からオンになっています。許可がない場合の動きを試すときは、`isAllowedFileSchemeAccess`の結果をスタブに差し替える方法が確実です。今回は、拡張機能として実際に読み込み、日本語、空白、`#`を含むパスで開けることを確認しました。
+自動テストで `--load-extension` を付けて読み込んだ拡張機能は、この環境ではファイルアクセスが最初からオンになっていました。そのため、許可がない場合の動きは、`isAllowedFileSchemeAccess` の結果を差し替えた偽物（スタブ）で試すのが確実です。なお、`--load-extension` は Chrome 137 から通常版の Chrome では使えなくなりました。自動テストでは Chrome for Testing や Chromium を使います。
+
+実際に開けるかは、拡張機能として読み込み、日本語、空白、`#`を含むパスの動画で確かめます。
+
+## 使いどころ
+
+- **向く場面**：自分や社内で使う拡張機能で、一覧に表示したローカルのファイルを、ブラウザで手早く確かめたいとき（MP4・WebM の動画、画像、PDF など、Chrome がそのまま表示できる形式）
+- **向かない場面**：Chrome が再生できない形式を主に扱う場合や、ファイルの中身を拡張機能で読みたい場合です。前者はパスのコピーで別のプレーヤーに任せ、後者は File System Access API を使います。不特定多数に配る拡張機能では、利用者に「ファイルの URL へのアクセス」をオンにしてもらう手間が増える点にも気をつけます
 
 ## 関連記事
 

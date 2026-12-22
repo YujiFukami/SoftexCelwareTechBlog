@@ -5,6 +5,7 @@ slug: "gas-prefecture-type-matrix-master"
 tags: ["GAS", "Googleスプレッドシート", "マスタ管理", "動的列", "送料", "業務アプリ"]
 description: "都道府県ごと、商品タイプごとに値が変わる送料やクール区分を、固定列番号ではなく見出し名で読むGASの実装パターンをまとめます。列を増やしてもコード変更しないための2次元マスタ設計です。"
 date: "2026-07-14"
+updated: "2026-12-23"
 image: "/articles/gas/gas-prefecture-type-matrix-master/matrix-structure.jpg"
 ---
 
@@ -15,6 +16,15 @@ image: "/articles/gas/gas-prefecture-type-matrix-master/matrix-structure.jpg"
 このような設定は、「都道府県 × タイプ」の2次元マスタとして持つと扱いやすくなります。ただし、GAS側で `getRange(4, 3)` のように列番号を固定すると、タイプ列を追加した瞬間にコード修正が必要になります。
 
 この記事では、<Term>Google Apps Script</Term>で2次元マスタを読み、列追加に強い形で値を引く実装パターンをまとめます。
+
+この記事でいう「2次元マスタ」は、行に都道府県、列にタイプ（送料1・送料2、区分1・区分2 など）を並べ、その交わるセルに値を入れた設定用の表のことです。「タイプ」は、商品ごとに「どの列の値を使うか」を表す名前です。
+
+**この記事の前提**
+
+- 対象：Googleスプレッドシートに設定の表を置き、GAS で受注や発送の処理を作っている人
+- 必要なもの：Googleスプレッドシートと、そのスプレッドシートに付いた Apps Script（「拡張機能 → Apps Script」で開く）
+- 動かす場所：記事のコードは、すべて同じ Apps Script のプロジェクト（コード.gs など）に貼ります。動作の確認は、最後の `testMatrix` をエディタで実行します
+- 確認した時期：2026年12月。コードの動きは、シートの読み取りを差し替えた試験で確かめました
 
 <figure>
   <a href="/articles/gas/gas-prefecture-type-matrix-master/matrix-structure.jpg" target="_blank" rel="noreferrer">
@@ -47,8 +57,12 @@ image: "/articles/gas/gas-prefecture-type-matrix-master/matrix-structure.jpg"
 
 ```javascript
 function readTableAt_(sheet, startRow, startCol) {
+  if (!sheet || startRow < 1 || startCol < 1) {
+    return { headers: [], rows: [] };
+  }
   var lastCol = sheet.getLastColumn();
-  if (!sheet || startRow < 1 || startCol < 1 || startCol > lastCol) {
+  var maxRows = sheet.getMaxRows();
+  if (startCol > lastCol || startRow >= maxRows) {
     return { headers: [], rows: [] };
   }
 
@@ -63,7 +77,6 @@ function readTableAt_(sheet, startRow, startCol) {
   }
   if (!headers.length) return { headers: [], rows: [] };
 
-  var maxRows = sheet.getMaxRows();
   var block = sheet.getRange(startRow + 1, startCol, maxRows - startRow, headers.length).getValues();
 
   var rows = [];
@@ -87,7 +100,11 @@ function normalizeHeader_(v) {
 }
 ```
 
-見出しは、空白列が出たら終端とします。これにより、右側へ列を追加しても自動で読めます。
+見出しは、空白列が出たら終端とします。これにより、右側へ列を追加しても自動で読めます。データの行も同じで、いちばん左の列（都道府県など）が空の行が出たら、そこで終わりとします。
+
+`normalizeHeader_` は、見出しの全角かっこを半角にし、空白を取り除いて、表記の小さな揺れ（`送料 1` と `送料1` など）を同じ名前として扱うための関数です。
+
+起点のセル（`startRow`, `startCol`）には、表の左上の見出しセル（たとえば「都道府県」と書いたセル）を渡します。
 
 ## 起点は名前付き範囲で指定する
 
@@ -147,21 +164,33 @@ function readMatrix_(sheetName, namedRange, keyHeader) {
 }
 ```
 
-戻り値は、都道府県をキーにしたオブジェクトです。`map['北海道']['送料1']` のように、交点の値を取り出せます。
+名前付き範囲を使うときは、表の左上の見出しセル1つに名前を付けます（「データ → 名前付き範囲」）。
+
+戻り値は、都道府県をキーにしたオブジェクトです。`map['北海道']['送料1']` のように、交点の値を取り出せます。たとえば、下の「動かして確かめる」の表なら、次の形になります。
+
+```javascript
+{
+  types: ['区分1', '区分2', '区分3'],
+  map: {
+    '北海道': { '区分1': 2, '区分2': 1, '区分3': 1 },
+    '東京都': { '区分1': 2, '区分2': 1, '区分3': 0 }
+  }
+}
+```
 
 ## 商品側のタイプ名で値を引く
 
 商品マスタ側には、商品ごとにどのタイプを使うかを文字列で持たせます。プルダウンにしておくと、見出し名とのずれを防ぎやすくなります。
 
-```javascript
-var cool = readMatrix_('クール区分設定', 'クール区分設定_都道府県', '都道府県');
-var byPref = cool.map[prefecture];
-var value = (byPref && p.coolType) ? byPref[p.coolType] : '';
-```
-
-商品側の読み取り例です。
+商品側の読み取りと、交点の値を引く関数です。`readNamedTable_` は、名前付き範囲の位置から上の `readTableAt_` で表を読むだけの小さな関数です。
 
 ```javascript
+function readNamedTable_(namedRange) {
+  var rng = SpreadsheetApp.getActiveSpreadsheet().getRangeByName(namedRange);
+  if (!rng) return { headers: [], rows: [] };
+  return readTableAt_(rng.getSheet(), rng.getRow(), rng.getColumn());
+}
+
 function readProducts_() {
   return readNamedTable_('設定_商品一覧').rows.map(function (r) {
     return {
@@ -171,7 +200,58 @@ function readProducts_() {
     };
   });
 }
+
+// 都道府県とタイプ名から交点の値を引く。見つからなければ空文字
+function lookupMatrix_(matrix, prefecture, type) {
+  var byPref = matrix.map[String(prefecture || '').trim()];
+  if (!byPref || !type || !(type in byPref)) return '';
+  return byPref[type];
+}
 ```
+
+`lookupMatrix_` は、都道府県名が表に無いときや、商品側のタイプ名が見出しに無いときに空文字を返します。値が `0` のセルは `0` のまま返すので、「0（通常）」と「見つからない」を区別できます。
+
+### 動かして確かめる
+
+次のような2つのシートを用意します（値は架空の例）。
+
+「設定」シート（B3 のセル「商品名」に、名前付き範囲 `設定_商品一覧` を付ける）
+
+| | B | C | D |
+|---|---|---|---|
+| 3 | 商品名 | クール区分設定 | 送料タイプ |
+| 4 | もも | 区分1 | 送料1 |
+| 5 | みかん | 区分2 | 送料2 |
+
+「クール区分設定」シート（名前付き範囲は付けず、見出し「都道府県」を探して読む）
+
+| | B | C | D | E |
+|---|---|---|---|---|
+| 4 | 都道府県 | 区分1 | 区分2 | 区分3 |
+| 5 | 北海道 | 2 | 1 | 1 |
+| 6 | 東京都 | 2 | 1 | 0 |
+
+ここまでの関数と同じプロジェクトに次の関数を貼り、エディタで `testMatrix` を選んで実行します。
+
+```javascript
+function testMatrix() {
+  var cool = readMatrix_('クール区分設定', 'クール区分設定_都道府県', '都道府県');
+  var products = readProducts_();
+  products.forEach(function (p) {
+    Logger.log(p.name + ' → 北海道: ' + lookupMatrix_(cool, '北海道', p.coolType) +
+               ' / 東京都: ' + lookupMatrix_(cool, '東京都', p.coolType));
+  });
+}
+```
+
+実行ログに次のように出れば成功です。
+
+```text
+もも → 北海道: 2 / 東京都: 2
+みかん → 北海道: 1 / 東京都: 1
+```
+
+このあと「クール区分設定」シートの F4 に `区分4` の列を足しても、コードは直さずに `types` に `区分4` が加わります。
 
 ## 運用上の注意点
 
@@ -186,13 +266,20 @@ function readProducts_() {
 
 空白列を終端として読む設計なので、途中に空列があると、その右側は読まれません。これは欠点ではなく、複数の表を1シートに横並びするための区切りとしても使えます。
 
-## 今回の事例
+## 使用例：送料とクール区分
 
-農産物受注販売システムで、送料とクール区分の2つを同じ仕組みで実装しました。
+受注と発送を扱う業務システムで、送料とクール区分（常温・冷蔵・冷凍のどれで送るか）の2つを同じ仕組みで作った例です。
 
-送料は「都道府県 × 送料タイプ」、クール区分は「都道府県 × 区分」の2次元マスタです。依頼者が後から `送料3`、`送料4`、`区分3` のように列を追加しても、コードを直さずに反映できる構成にしました。
+送料は「都道府県 × 送料タイプ」、クール区分は「都道府県 × 区分」の2次元マスタです。使う人が後から `送料3`、`送料4`、`区分3` のように列を追加しても、コードを直さずに反映できます。
 
 GAS側は列番号を知らず、見出し名と都道府県名だけで値を引きます。業務側がシートの列を増やすだけで設定を拡張できるため、保守しやすくなります。
+
+## 使う場面／使わない場面
+
+- **使う場面**：2つの条件（都道府県とタイプなど）の組み合わせで値が決まり、その表を業務の担当者がシートで直したいとき
+- **使う場面**：タイプの列が後から増えそうなとき
+- **使わない場面**：値が1つの条件だけで決まるとき（都道府県ごとの送料が1種類だけ、など）。普通の縦長の表で足ります
+- **使わない場面**：条件が3つ以上ある（都道府県 × サイズ × 温度帯 など）とき。2次元の表に詰め込むと見出しが増えすぎるので、条件を列に持つ縦長の表（1行＝1つの組み合わせ）にする方が扱いやすくなります
 
 ## 関連記事
 

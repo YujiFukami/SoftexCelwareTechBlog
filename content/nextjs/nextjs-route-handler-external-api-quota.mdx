@@ -5,11 +5,24 @@ slug: "nextjs-route-handler-external-api-quota"
 tags: ["Next.js", "Route Handler", "Supabase", "RPC", "レート制限", "Vercel", "API中継"]
 description: "重い計算サーバーや無料枠のある外部APIを、Next.jsのRoute Handlerからログインした人だけに、1人あたりと全体の回数を制限して呼ぶ作り方です。回数はSupabaseの表とRPCで数えるので、サーバーが何台に分かれても効きます。"
 date: "2026-12-15"
+updated: "2026-12-23"
 ---
 
-重い計算をする外部のサーバー（Python の解析サーバーや、有料・無料枠のある外部 API）を、Web アプリから使いたい場面がありました。ブラウザから直接呼ぶと鍵が見えてしまい、誰でも何回でも呼べてしまいます。
+重い計算をする外部のサーバー（Python の解析サーバーや、有料・無料枠のある外部 API）を、Web アプリから使いたいことがあります。ブラウザから直接呼ぶと鍵が見えてしまい、誰でも何回でも呼べてしまいます。
 
-この記事では、<Term>Next.js</Term>の<Term>Route Handler</Term>で上流を中継し、ログインした人だけに、1人あたりと全体の回数を制限して使わせる方法を説明します。回数は<Term>Supabase</Term>の表と<Term>RPC</Term>で数えます。
+この記事では、<Term>Next.js</Term>の<Term>Route Handler</Term>で上流（中継する先の計算サーバーや外部 API）を中継し、ログインした人だけに、1人あたりと全体の回数を制限して使わせる方法を説明します。回数は<Term>Supabase</Term>の表と<Term>RPC</Term>（データベースの中に置いた関数を、アプリから呼び出す仕組み）で数えます。
+
+**この記事の前提**
+
+- 対象：Next.js と Supabase のアプリから、鍵の要る外部の計算サーバーや API を呼びたい人
+- 必要なもの：Next.js（App Router）、Supabase のプロジェクト（ログインは Supabase Auth）、`@supabase/ssr`
+- 動かす場所：SQL は Supabase の SQL Editor で1回流します。TypeScript は Next.js の `app/api/analyze/route.ts` に置き、<Term>Vercel</Term>などで動かします
+- 確認した時期：2026年12月（Next.js 16）。回数の関数は <Term>PGlite</Term> で、route は呼び出し部分を差し替えた試験で確かめました
+
+<figure>
+  <img src="/articles/nextjs/nextjs-route-handler-external-api-quota/relay-flow.png" alt="ブラウザからRoute HandlerへPOSTし、Route Handlerの中で本文の大きさ、JSONの形、ログイン、回数、上流の呼び出しの順に確かめる流れ。回数はSupabaseのRPCで数え、上流は鍵つきで呼ぶ" />
+  <figcaption>安い確かめから順に行い、回数は上流に送る直前に Supabase で数えます。上流の鍵はサーバーの中だけに置きます。</figcaption>
+</figure>
 
 ## 使う場面
 
@@ -20,7 +33,7 @@ date: "2026-12-15"
 
 ## 回数は DB の表と RPC で数える
 
-メモリで数えると、サーバーの台数が増えたときに台ごとに別々の数になります。そこで回数は DB で数えます。
+メモリで数えると、サーバーの台数が増えたときに台ごとに別々の数になります。Vercel のような仕組みでは、呼ばれるたびに別の台で動くこともあります。そこで回数は DB で数えます。
 
 ### 表は利用者に読ませも書かせもしない
 
@@ -30,11 +43,16 @@ create table public.analysis_usage (
   kind       text not null,
   created_at timestamptz not null default now()
 );
+create index analysis_usage_user_kind_time
+  on public.analysis_usage (user_id, kind, created_at);
+create index analysis_usage_kind_time
+  on public.analysis_usage (kind, created_at);
+
 alter table public.analysis_usage enable row level security;
 revoke all on public.analysis_usage from anon, authenticated;
 ~~~
 
-<Term>RLS</Term>を有効にし、権限も取り上げるので、利用者はこの表を読めも書けもしません。
+<Term>RLS</Term>を有効にし、権限も取り上げるので、利用者はこの表を読めも書けもしません。`anon` はログインしていない人、`authenticated` はログインした人が使う、Supabase の役割（ロール）です。2つの索引は、下の関数で「その人の直近の回数」と「全体の直近の回数」を数えるときに使います。
 
 ### RPC で「数えて、通すか決める」を1回でする
 
@@ -46,10 +64,10 @@ security definer
 set search_path = ''
 as $$
 declare
-  c_per_min  constant int := 3;
-  c_per_hour constant int := 30;
-  c_per_day  constant int := 100;
-  c_all_day  constant int := 1000;
+  c_per_min  constant int := 3;     -- 1人あたり 1分に3回
+  c_per_hour constant int := 30;    -- 1人あたり 1時間に30回
+  c_per_day  constant int := 100;   -- 1人あたり 1日に100回
+  c_all_day  constant int := 1000;  -- 全員の合計で 1日に1000回
   v_uid uuid := auth.uid();
   v_min int; v_hour int; v_day int; v_all int;
 begin
@@ -75,11 +93,19 @@ begin
     from public.analysis_usage
    where kind = p_kind and created_at > now() - interval '1 day';
 
+  -- 超えていたら数えずに断る（retryAfterS は待つ秒数の目安）
   if v_min >= c_per_min then
     return jsonb_build_object('allowed', false, 'reason', 'per_minute', 'retryAfterS', 60);
   end if;
-  -- 1時間・1日・全体も同じように見る
-  ...
+  if v_hour >= c_per_hour then
+    return jsonb_build_object('allowed', false, 'reason', 'per_hour', 'retryAfterS', 3600);
+  end if;
+  if v_day >= c_per_day then
+    return jsonb_build_object('allowed', false, 'reason', 'per_day', 'retryAfterS', 86400);
+  end if;
+  if v_all >= c_all_day then
+    return jsonb_build_object('allowed', false, 'reason', 'all_day', 'retryAfterS', 3600);
+  end if;
 
   insert into public.analysis_usage (user_id, kind) values (v_uid, p_kind);
   return jsonb_build_object('allowed', true, 'remainingToday', c_per_day - v_day - 1);
@@ -92,12 +118,17 @@ grant execute on function public.consume_analysis_quota(text) to authenticated;
 
 ポイントは次のとおりです。
 
-- 利用者は `auth.uid()` で決めます。引数では受け取りません。
+- 利用者は `auth.uid()`（Supabase が、ログイン中の人のIDを返す関数）で決めます。引数では受け取りません。
+- <Term>security definer</Term> は、関数を作った人の権限で中身を動かす指定です。利用者は表に触れませんが、この関数を通したときだけ数えられます。`set search_path = ''` は、利用者が作った同じ名前の表や関数にすり替えられないようにするためで、中では `public.` のように場所を必ず書きます。
 - 制限の値は関数の中に定数で持ちます。引数にすると、利用者が自分で制限を緩められます。
 - `pg_advisory_xact_lock` で、同じ人が同時に何回も押しても順番に数えます。
 - 1分・1時間・1日の数は、`count(*) filter (where ...)` で1回の問い合わせで数えます。
-- 超えていたら数えずに `allowed: false` と、待つ秒数を返します。通るときだけ insert します。
+- 超えていたら数えずに `allowed: false` と、待つ秒数の目安を返します。通るときだけ insert します。
 - 利用者がこの RPC を直接呼んでも、自分の回数が減るだけで害はありません。
+
+`retryAfterS` は「最大でこのくらい待てば確実に通る」という目安です。1時間の上限なら実際はもっと早く通ることもあります。正確に出したい場合は、窓の中でいちばん古い記録の時刻から計算します。
+
+全体の上限（`c_all_day`）は、別の人どうしの同時の呼び出しまでは順番にしていないため、混み合うと数件はみ出すことがあります。きっちり守りたい場合は、`p_kind` ごとのロックを同じ形でもう1つ取ります。
 
 ## Route Handler の順番
 
@@ -113,14 +144,66 @@ grant execute on function public.consume_analysis_quota(text) to authenticated;
 
 入力の間違いで断った物は、回数に数えません。回数は上流に送る直前に数えます。
 
+次のコードは、そのまま `app/api/analyze/route.ts` に置けます。`@/lib/supabase/server` の `createClient` は、Supabase の Next.js 向け手順で作るサーバー用のクライアントです（ここでは省略）。入力の形（`points` という点の並び）は説明用の例なので、上流に合わせて書き換えてください。
+
 ~~~ts
+import { createClient } from "@/lib/supabase/server";
+
 export const maxDuration = 90;
 
 const UPSTREAM_TIMEOUT_MS = 60_000;
+const MAX_BODY_BYTES = 200_000; // 本文の上限（200KB）
+const MAX_POINTS = 5_000;       // 明らかに重い入力として断る点の数
+
+type AnalyzeInput = { points: [number, number][] };
+
+const fail = (status: number, detail: string) =>
+  Response.json({ detail }, { status });
 
 export async function POST(req: Request) {
-  // 1〜3 は省略
-  const { data: quota } = await supabase.rpc("consume_analysis_quota", { p_kind: "analyze" });
+  // 1. 本文の大きさ（申告と実際の両方）
+  if (Number(req.headers.get("content-length") ?? 0) > MAX_BODY_BYTES) {
+    return fail(413, "送る内容が大きすぎます。");
+  }
+  const text = await req.text();
+  if (new TextEncoder().encode(text).length > MAX_BODY_BYTES) {
+    return fail(413, "送る内容が大きすぎます。");
+  }
+
+  // 2. JSON の形と、明らかに重い入力
+  let input: AnalyzeInput;
+  try {
+    input = JSON.parse(text);
+  } catch {
+    return fail(422, "送る内容の形が正しくありません。");
+  }
+  if (!Array.isArray(input?.points) || input.points.length === 0) {
+    return fail(422, "点が1つもありません。");
+  }
+  if (input.points.length > MAX_POINTS) {
+    return fail(422, `点の数は ${MAX_POINTS} 個までにしてください。`);
+  }
+
+  // 3. ログイン
+  const supabase = await createClient();
+  const { data: { user } } = await supabase.auth.getUser();
+  if (!user) {
+    return fail(401, "ログインしてから使ってください。");
+  }
+
+  // 設定が足りないときは、回数を減らす前に止める
+  const url = process.env.ANALYSIS_API_URL;
+  const key = process.env.ANALYSIS_API_KEY;
+  if (!url || (!key && process.env.NODE_ENV === "production")) {
+    return fail(503, "サーバーの設定が足りません。");
+  }
+
+  // 4. 回数（ここで初めて数える）
+  const { data: quota, error } = await supabase.rpc("consume_analysis_quota", { p_kind: "analyze" });
+  if (error) {
+    console.error("quota rpc error", error.message);
+    return fail(503, "いまは使えません。しばらくしてから試してください。");
+  }
   if (!quota?.allowed) {
     return Response.json(
       { detail: "回数の上限に達しました。しばらく待ってから試してください。", ...quota },
@@ -128,52 +211,86 @@ export async function POST(req: Request) {
     );
   }
 
-  const key = process.env.ANALYSIS_API_KEY;
-  if (!key && process.env.NODE_ENV === "production") {
-    return Response.json({ detail: "サーバーの設定が足りません。" }, { status: 503 });
+  // 5. 上流を呼ぶ
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...(key ? { Authorization: `Bearer ${key}` } : {}),
+      },
+      body: JSON.stringify(input),
+      signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS + 10_000),
+    });
+  } catch (e) {
+    console.error("upstream fetch error", e);
+    return fail(504, "解析サーバーから返事がありませんでした。");
   }
-
-  const res = await fetch(process.env.ANALYSIS_API_URL!, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", Authorization: `Bearer ${key}` },
-    body: JSON.stringify(input),
-    signal: AbortSignal.timeout(UPSTREAM_TIMEOUT_MS + 10_000),
-  });
 
   if (res.status === 401 || res.status === 403) {
     console.error("upstream auth error", res.status);
-    return Response.json({ detail: "解析サーバーとの接続に失敗しました。" }, { status: 502 });
+    return fail(502, "解析サーバーとの接続に失敗しました。");
   }
   return new Response(res.body, { status: res.status, headers: { "Content-Type": "application/json" } });
 }
 ~~~
 
-- 鍵は `NEXT_PUBLIC_` を付けない<Term>環境変数</Term>に置き、`Authorization: Bearer` で送ります。
-- 本番で鍵が無ければ 503 で止めます。設定漏れのまま、鍵なしの上流が誰でも使える状態になるのを防ぎます。
+- 鍵は `NEXT_PUBLIC_` を付けない<Term>環境変数</Term>に置き、`Authorization: Bearer` で送ります。`NEXT_PUBLIC_` が付いた環境変数はブラウザに渡るコードにも埋め込まれるので、鍵には使いません。
+- 本番で鍵が無ければ 503 で止めます。設定漏れのまま、鍵なしの上流が誰でも使える状態になるのを防ぎます。この確かめは回数を数える前に置き、設定の間違いで利用者の回数が減らないようにします。
+- 回数の RPC そのものが失敗したとき（DB に届かないなど）は、429 ではなく 503 にします。`quota` が空のまま「上限に達しました」と返すと、利用者は待っても直らない理由を誤解します。
 - 上流の 401・403 は「使う人ではなく設定の間違い」なので、中身を出さず 502 にして、サーバーのログに残します。
+- 上流が時間内に返事をしないときは `fetch` が例外を出すので、受け止めて 504 にします。上流は自分で60秒で打ち切って返す想定で、こちらはそれより10秒長く待ちます。
 - ほかの番号（200・422・503・504）は、番号と本文をそのまま返し、画面で出し分けます。
 - 失敗はどれも `detail` に日本語の文を入れた形にそろえます。
-- `export const maxDuration = 90` で、関数の打ち切りを延ばします。Next.js 16 の `cacheComponents` を有効にしていても、route の `maxDuration` は使えます。
+- `export const maxDuration = 90` で、関数の打ち切りを延ばします。Next.js 16 の `cacheComponents` を有効にしていても、route の `maxDuration` は使えます。延ばせる上限は Vercel のプランや設定によって違うので、使っているプランの上限を確かめてください。
+
+成功すると、画面には上流の結果（JSON）がそのまま返ります。回数を超えたときは、たとえば次のように返ります。
+
+~~~json
+{
+  "detail": "回数の上限に達しました。しばらく待ってから試してください。",
+  "allowed": false,
+  "reason": "per_minute",
+  "retryAfterS": 60
+}
+~~~
 
 ## 確かめ方
 
 ### 回数の RPC は PGlite で
 
-<Term>PGlite</Term>で、superuser として過去の時刻の行を `generate_series` で足し、「時間を進める」代わりにします。
+<Term>PGlite</Term>（ブラウザや Node.js の中で動く PostgreSQL）で、superuser として過去の時刻の行を `generate_series` で足し、「時間を進める」代わりにします。PGlite には Supabase の `auth.uid()` が無いので、試すときは設定値を返すだけの `auth.uid()` を自分で作っておきます。
+
+~~~sql
+-- 2〜31分前に30件あることにする（1時間の上限 30 に届く）
+insert into public.analysis_usage (user_id, kind, created_at)
+select '11111111-1111-1111-1111-111111111111', 'analyze', now() - (g || ' minutes')::interval
+  from generate_series(2, 31) g;
+~~~
+
+この状態でその人として呼ぶと、`{"allowed": false, "reason": "per_hour", ...}` が返れば成功です。同じように次を確かめます。
 
 - 1分・1時間・1日・全体の上限が効くか
 - 断った分を数えないか
-- anon が RPC を呼べないか
-- 利用者が表を読めないか
+- anon が RPC を呼べないか（`permission denied for function` になる）
+- 利用者が表を読めないか（`permission denied for table` になる）
 
 ### route は鍵なしで起動して断る道を見る
 
-Supabase の鍵なしで `next start` し、断る道（503・413・422・405）を確かめます。上流には、route が組み立てる本文を直接送り、鍵なし・違う鍵・正しい鍵で返り方を確かめます。
+Supabase の鍵なしで `next start` し、断る道（503・413・422・405）を確かめます。405 は、POST 以外（GET など）で呼んだときに Next.js が返す番号です。上流には、route が組み立てる本文を直接送り、鍵なし・違う鍵・正しい鍵で返り方を確かめます。
 
 ## つまずきどころ
 
-- 上流の Python サーバー（FastAPI と uvicorn）で `ModuleNotFoundError` が出ることがあります。src レイアウトで、editable で入れていない venv では `--app-dir src` が要ります。
+- 上流の Python サーバー（FastAPI と uvicorn）で `ModuleNotFoundError` が出ることがあります。src レイアウト（ソースを `src/` の下に置く形）で、editable（`pip install -e`）で入れていない venv では `--app-dir src` が要ります。
 - Windows の Python で `open(p, 'w')` すると改行が CRLF になります。テスト用のファイルを書くときは `newline=''` を付けます。
+- `req.text()` は本文を最後まで読みます。Content-Length の無い大きな本文が来ても読み切ってから断ることになるので、本文の大きさは、ホスト側の上限（Vercel の関数なら本文の上限があります）と合わせて考えます。
+
+## 使う場面／使わない場面
+
+- **使う場面**：鍵を隠したい上流があり、使う人がログインしていて、1人あたりの回数で無料枠や費用を守りたいとき
+- **使わない場面**：ログインの無い公開のページから呼ぶとき。`auth.uid()` で人を区別できないので、IP やボット対策（Cloudflare Turnstile など）を組み合わせる別の作りにします（下の関連記事を参照）
+- **使わない場面**：1秒に何百回も呼ばれるような API。呼ぶたびに DB に1行書くので、DB が先に詰まります。その規模なら、Redis などの数える専用の仕組みや、ホストの機能（WAF のレート制限など）を検討します
 
 ## 関連記事
 

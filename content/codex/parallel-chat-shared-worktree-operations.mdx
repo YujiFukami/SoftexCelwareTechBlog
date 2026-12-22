@@ -5,59 +5,151 @@ slug: "parallel-chat-shared-worktree-operations"
 tags: ["Claude Code", "Codex", "並行開発", "Git", "PowerShell", "開発運用"]
 description: "同じ作業フォルダで複数のAI開発チャットを動かすときに、通知音の識別と共有ファイルの部分コミットを実現する運用パターンをまとめます。"
 date: "2026-10-28"
+updated: "2026-12-23"
 ---
 
 複数のAI開発チャットを同じフォルダで並行して動かすと、どのチャットが確認待ちなのか分からなくなり、<Term>Git</Term>で共有ファイルを誤ってまとめてコミットする事故も起こります。
 
-この問題は、通知の識別とGitのステージングを別々に対策します。通知はセッションIDを音声へ対応付け、共有ファイルはHEADと自分の変更だけからインデックスを作ります。
+この問題は、通知の識別とGitのステージング（コミットに入れる変更を選ぶこと）を別々に対策します。通知はチャットごとの識別番号（セッションID）を読み上げ文へ対応付け、共有ファイルは「前回のコミットの内容に自分の変更だけを足したもの」をステージします。
+
+**この記事の前提**
+
+- 対象：<Term>Claude Code</Term>などのAI開発チャットを、同じ作業フォルダで2つ以上同時に動かしている人
+- 必要なもの：Windows と Windows <Term>PowerShell</Term> 5.1（音声通知）、Git と Python 3（部分コミット）
+- 動かす場所：音声通知は Claude Code のフックから呼ぶ PowerShell スクリプト、部分コミットはリポジトリの中で動かす Python スクリプト
+- 確認した時期：2026年12月（Claude Code のフックと権限の書き方は、版で変わることがあります）
 
 ## session_idを音声通知へ対応付ける
 
-フックのstdin JSONに含まれる`session_id`をキーにして、チャット名と読み上げ文の対応表をJSONで持ちます。PowerShell側はASCIIだけにし、日本語はUTF-8のJSONへ置くと、Windows PowerShell 5.1の文字コード問題を避けやすくなります。
+Claude Code のフック（応答が終わったときなどに、決まったコマンドを自動で動かす仕組み）は、標準入力にJSONを渡してきます。その中の`session_id`をキーにして、チャットごとの読み上げ文をJSONの対応表に持たせます。
+
+PowerShellのスクリプトはASCII（半角英数字）だけで書き、日本語はUTF-8のJSONへ置きます。Windows PowerShell 5.1は、BOMの無いスクリプトの日本語を文字化けさせることがあるためです。
+
+対応表 `chat-voice-names.json`（スクリプトと同じフォルダに置きます。IDは架空の値です）：
+
+~~~json
+{
+  "sessions": {
+    "11111111-2222-3333-4444-555555555555": {
+      "stop": "記事チャットが完了しました",
+      "notification": "記事チャットが確認を待っています"
+    }
+  }
+}
+~~~
+
+スクリプト `speak-chat.ps1`：
 
 ```powershell
+# speak-chat.ps1 (ASCII only. Japanese text lives in the UTF-8 JSON)
+param([string]$Event = 'Stop', [switch]$DryRun)
+
+$mapPath = Join-Path $PSScriptRoot 'chat-voice-names.json'
 $raw = [Console]::In.ReadToEnd()
 $sid = ($raw | ConvertFrom-Json).session_id
 $map = Get-Content $mapPath -Raw -Encoding UTF8 | ConvertFrom-Json
 $entry = $map.sessions.$sid
-if ($entry) {
-  Add-Type -AssemblyName System.Speech
-  $s = New-Object System.Speech.Synthesis.SpeechSynthesizer
-  $s.Speak($entry.stop)
-}
+if (-not $entry) { exit 0 }   # not in the map: keep the normal sound only
+
+$text = if ($Event -eq 'Notification') { $entry.notification } else { $entry.stop }
+if ($DryRun) { $text; exit 0 }
+
+Add-Type -AssemblyName System.Speech
+$s = New-Object System.Speech.Synthesis.SpeechSynthesizer
+$s.Speak($text)
 ```
 
-対応表に無いセッションは既存の通知音だけにします。StopとNotificationで文言を分け、フックは`async: true`にして開発処理を止めないようにします。英字のセッション名をそのまま読ませると不自然なので、読み上げ用のカタカナ名を別に持たせます。
+Claude Code の設定（`.claude/settings.json`）では、Stop（応答が終わったとき）と Notification（許可や入力を待っているとき）のフックから呼びます。`async: true` にすると、読み上げの間も開発の処理を止めません。パスは自分の置き場所に変えてください。
+
+~~~json
+{
+  "hooks": {
+    "Stop": [
+      { "hooks": [ { "type": "command", "async": true,
+        "command": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:/tools/hooks/speak-chat.ps1 -Event Stop" } ] }
+    ],
+    "Notification": [
+      { "hooks": [ { "type": "command", "async": true,
+        "command": "powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:/tools/hooks/speak-chat.ps1 -Event Notification" } ] }
+    ]
+  }
+}
+~~~
+
+動作は、フックを待たずに手元で確かめられます。次のように JSON を流し込み、`-DryRun` を付けると、読み上げずに文だけが表示されます。
+
+~~~powershell
+'{"session_id":"11111111-2222-3333-4444-555555555555"}' | powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\speak-chat.ps1 -DryRun
+~~~
+
+「記事チャットが完了しました」と出れば成功です。対応表に無いセッションでは何もせず、ふだんの通知音だけが鳴ります。英字のチャット名をそのまま読ませると不自然なので、読み上げ文はカタカナや日本語で書きます。
 
 ## 共有ファイルはgit addで丸ごと追加しない
 
-worktreeを分けずに並行開発すると、`FEATURES.md`のような共有ファイルへ別チャットの未コミット変更が混ざります。`git add FEATURES.md`を実行すると、関係ない行まで自分のコミットに入ります。
+作業フォルダを分けずに並行開発すると、`FEATURES.md`のような共有ファイルへ別チャットの未コミットの変更が混ざります。このまま`git add FEATURES.md`を実行すると、関係ない行まで自分のコミットに入ります。
 
-対話操作ができない環境では、HEADの内容へ自分の変更だけを適用したblobを作り、`update-index --cacheinfo`でインデックスへ置きます。
+`git add -p`のような対話の操作ができないAIエージェントでは、次の手順でステージします。
+
+1. 前回のコミット（HEAD）の`FEATURES.md`を取り出す
+2. そこに自分の変更（1行の置き換え）だけを当てる
+3. 出来上がった内容をGitの保存領域に書き、ステージ（インデックス）に直接置く
+
+<figure>
+  <img src="/articles/codex/parallel-chat-shared-worktree-operations/partial-stage-flow.png" alt="HEADの内容に自分の変更だけを当ててインデックスへ置き、作業フォルダのファイルには触らない流れを示した図" />
+  <figcaption>ステージには「HEAD＋自分の1行」だけが入り、別チャットの変更は作業フォルダに未ステージのまま残ります。</figcaption>
+</figure>
+
+スクリプト `stage_own_line.py`（リポジトリの一番上のフォルダで動かします）：
 
 ```python
-head = subprocess.run(
-    ['git', 'show', 'HEAD:FEATURES.md'],
-    capture_output=True, check=True
-).stdout.decode('utf-8')
+# stage_own_line.py
+# 使い方: python stage_own_line.py FEATURES.md "古い行" "新しい行"
+import subprocess
+import sys
+
+path, old_line, new_line = sys.argv[1], sys.argv[2], sys.argv[3]
+
+def git(*args, data=None):
+    return subprocess.run(['git', *args], input=data,
+                          capture_output=True, check=True).stdout
+
+head = git('show', 'HEAD:' + path).decode('utf-8')
+with open(path, encoding='utf-8', newline='') as f:
+    work = f.read()
+
+# 置き換える行が HEAD と作業コピーにちょうど1つずつあり、
+# 作業コピーには自分の新しい行が入っていることを確かめる
+if head.count(old_line) != 1 or work.count(new_line) != 1:
+    sys.exit('置き換える行が1つに決まらないので止めます')
+
 updated = head.replace(old_line, new_line)
-blob = subprocess.run(
-    ['git', 'hash-object', '-w', '--stdin', '--path', 'FEATURES.md'],
-    input=updated.encode('utf-8'), capture_output=True, check=True
-).stdout.decode().strip()
-subprocess.run([
-    'git', 'update-index', '--cacheinfo',
-    '100644,' + blob + ',FEATURES.md'
-], check=True)
+blob = git('hash-object', '-w', '--stdin', '--path', path,
+           data=updated.encode('utf-8')).decode().strip()
+git('update-index', '--cacheinfo', '100644,' + blob + ',' + path)
+print('ステージしました:', path)
 ```
 
-この方法は作業コピーを書き戻さないため、他チャットの変更は未ステージのまま残ります。コミット前に`git diff --cached FEATURES.md`で自分の行だけが入っていること、`git diff FEATURES.md`で他チャットの変更が残っていることを確認します。
+たとえば、HEADが「機能A: 未着手／機能B: 未着手」で、作業コピーでは自分が機能Aを「完了」に、別チャットが機能Bを「作業中」に変えているとします。
+
+~~~bash
+python stage_own_line.py FEATURES.md "- 機能A: 未着手" "- 機能A: 完了"
+git diff --cached FEATURES.md   # ステージ：機能Aの行だけが変わっている
+git diff FEATURES.md            # 未ステージ：機能Bの行が残っている
+~~~
+
+`git diff --cached`に機能Aの行だけ、`git diff`に機能Bの行だけが出れば成功です（2026年12月に、使い捨てのリポジトリで確かめました）。この方法は作業コピーを書き換えないため、他のチャットの変更は消えません。
+
+注意点：
+
+- 置き換えはファイル全体の文字列置換です。同じ行が2か所以上あるときは止まるようにしています。
+- `100644`は「普通のファイル」を表すモードです。実行権限の付いたファイルには使いません。
+- 1行の置き換えより大きな変更には向きません。そのときは、次の節の運用で担当を分けるか、作業フォルダを分けます。
 
 ## 運用ルールを先に決める
 
 通知名、共有ファイル、担当チャット、変更依頼の場所をリポジトリへ記録します。新しいチャットを始めるたびにルールを説明するのではなく、共通のREADMEや引き継ぎファイルを先に読ませます。
 
-新規ファイルや自分だけが触るファイルは通常の`git add`で問題ありません。この部分コミット手順は、共有ファイルへ限定して使います。置換対象がHEADと作業コピーにちょうど1つあることを確認してから実行し、曖昧な場合は止めます。
+新規ファイルや自分だけが触るファイルは、通常の`git add`で問題ありません。部分コミットの手順は、共有ファイルに限って使います。
 
 ## 文章のルールをpermissions.denyでも補う
 
@@ -94,7 +186,13 @@ Claude Codeでは、`.claude/settings.json`の`permissions.deny`で操作を制�
 
 試すときは使い捨てリポジトリと読み取り操作・dry-runを使い、止めたい操作が拒否されることに加え、`git status`やファイル指定の`git add`が使えることも確認します。保護対象のファイル読み取りは対応するReadルールも設定します。OSレベルの隔離が必要ならサンドボックスを併用します。
 
-ルールで止まった操作を通すためにエージェント自身が設定を緩めないことも、運用ルールへ明記します。作業ツリーを分けられる場合はGit worktreeによる分離を優先し、共有フォルダ運用では担当ファイルとコミット前の差分確認を続けます。
+ルールで止まった操作を通すためにエージェント自身が設定を緩めないことも、運用ルールへ明記します。
+
+## 使う場面と使わない場面
+
+- 使う場面：同じ作業フォルダで2〜3のチャットを動かし、進み具合の表のような共有ファイルを全員が少しずつ書き換えるとき
+- 使わない場面：チャットごとに別のフォルダを用意できるときは、Git worktree（1つのリポジトリから作業フォルダを複数作る機能）で分ける方が安全で簡単です
+- 向かない変更：共有ファイルの広い範囲を書き換える変更。部分コミットより、担当を1つのチャットに決める方が確実です
 
 ## まとめ
 

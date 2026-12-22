@@ -5,6 +5,7 @@ slug: "edit-form-reference-info"
 tags: ["Next.js", "Supabase", "React", "フォーム", "らくログタスク"]
 description: "過去データの修正フォームで、判断材料になる参考情報を入力欄の近くに表示する実装パターンを解説します。"
 date: "2026-05-27"
+updated: "2026-12-23"
 ---
 
 ## はじめに
@@ -14,6 +15,18 @@ date: "2026-05-27"
 入力欄だけを置くと、ユーザーは記憶や別画面に頼って修正することになります。退勤時刻を直すなら、最後の作業開始時刻や作業名が近くにあるだけで、入力ミスをかなり減らせます。
 
 この記事では、<Term>Next.js</Term> と <Term>Supabase</Term> の画面で、修正フォームの近くに参考情報を表示するパターンを紹介します。
+
+**この記事の前提**
+
+- 対象：Next.js と Supabase で、過去の記録を一覧から直す画面（打刻の修正、在庫数の修正など）を作っている人
+- 必要なもの：Next.js（App Router）、`@supabase/supabase-js`、TypeScript。見た目のクラスは Tailwind CSS の書き方です
+- 動かす場所：データの取得はサーバー側（Server Component など）、表示は一覧の各行の中です
+- 確認した時期：2026年12月。表の名前や列（`work_history` など）は説明用の例です
+
+<figure>
+  <img src="/articles/nextjs/edit-form-reference-info/reference-info-before-after.png" alt="退勤を打ち忘れた日の一覧で、左は入力欄だけ、右は同じ行に最後の作業の開始時刻と作業名を出した画面の比較" />
+  <figcaption>右のように同じ行へ「最後の作業」を出すと、退勤時刻の見当がその場でつきます（値は架空の例）。</figcaption>
+</figure>
 
 ## こんな場面で使えます
 
@@ -38,25 +51,24 @@ date: "2026-05-27"
 
 ## 実装例
 
+ここでは、次の2つの表がある勤怠の画面を例にします。
+
+| 表 | 中身 |
+|---|---|
+| `work_days` | 1日1行。日付（`work_date`）と出勤・退勤の時刻（`clock_in_at`・`clock_out_at`）を持つ。`work_day_id` が主キー |
+| `work_history` | その日の作業の明細。`work_day_id` で `work_days` とつながり、`sort_order` が作業の順番 |
+
 ### 関連する参考情報をまとめて取得する
 
-一覧に複数の修正対象がある場合、1件ずつ <Term>Supabase</Term> へ問い合わせるとN+1クエリになりやすくなります。対象のIDをまとめて渡し、関連する明細を一括取得します。
+一覧に複数の修正対象がある場合、1件ずつ <Term>Supabase</Term> へ問い合わせると、行の数だけ問い合わせが増えます（一覧の1回＋行ごとのN回になるので「N+1クエリ」と呼ばれます）。対象のIDをまとめて渡し、関連する明細を一括取得します。
+
+次のファイルは、取得・まとめ・時刻の表示をひとまとめにしたものです。このまま `lib/last-history.ts` として置けます。
 
 ```ts
-const { data: histories } = await supabase
-  .from("work_history")
-  .select("history_id, work_day_id, task_name, started_at, sort_order")
-  .in("work_day_id", workDayIds)
-```
+// lib/last-history.ts
+import type { SupabaseClient } from "@supabase/supabase-js"
 
-画面表示に必要な列だけを `select` しておくと、余計なデータを持たずに済みます。
-
-### 最後の明細を日別にまとめる
-
-退勤時刻の修正であれば、最後に開始した作業が参考になります。取得した明細から、作業日ごとの最後の明細を作ります。
-
-```ts
-type LastHistorySummary = {
+export type LastHistorySummary = {
   history_id: string
   work_day_id: string
   task_name: string
@@ -64,37 +76,130 @@ type LastHistorySummary = {
   sort_order: number
 }
 
-const lastByWorkDayId: Record<string, LastHistorySummary> = {}
+// 一覧に出ている作業日のIDをまとめて渡し、明細を1回で取る
+export async function fetchLastHistories(
+  supabase: SupabaseClient,
+  workDayIds: string[],
+): Promise<Record<string, LastHistorySummary>> {
+  if (workDayIds.length === 0) return {}
 
-for (const history of histories || []) {
-  const current = lastByWorkDayId[history.work_day_id]
+  const { data: histories, error } = await supabase
+    .from("work_history")
+    .select("history_id, work_day_id, task_name, started_at, sort_order")
+    .in("work_day_id", workDayIds)
 
-  if (!current || history.sort_order > current.sort_order) {
-    lastByWorkDayId[history.work_day_id] = history
+  if (error) throw error
+  return pickLastByWorkDay(histories ?? [])
+}
+
+// 作業日ごとに、sort_order がいちばん大きい明細だけを残す
+export function pickLastByWorkDay(histories: LastHistorySummary[]) {
+  const lastByWorkDayId: Record<string, LastHistorySummary> = {}
+
+  for (const history of histories) {
+    const current = lastByWorkDayId[history.work_day_id]
+
+    if (!current || history.sort_order > current.sort_order) {
+      lastByWorkDayId[history.work_day_id] = history
+    }
   }
+  return lastByWorkDayId
+}
+
+// "2026-12-01T07:40:00Z" → "16:40"（日本時間）
+export function toHHMM(iso: string) {
+  return new Date(iso).toLocaleTimeString("ja-JP", {
+    hour: "2-digit",
+    minute: "2-digit",
+    timeZone: "Asia/Tokyo",
+  })
 }
 ```
 
-このようにマップ化しておくと、JSX側では `work_day_id` からすぐに参考情報を取り出せます。
+画面表示に必要な列だけを `select` しておくと、余計なデータを持たずに済みます。
+
+### 最後の明細を日別にまとめる
+
+退勤時刻の修正であれば、最後に開始した作業が参考になります。上の `pickLastByWorkDay` は、取得した明細から作業日ごとの最後の明細を作ります。
+
+たとえば、次の3件（架空の値）を渡すと、`d1` には2件目、`d2` には3件目が残ります。
+
+| work_day_id | sort_order | task_name | started_at |
+|---|---|---|---|
+| d1 | 1 | 見積書の作成 | 2026-12-01T00:05:00Z |
+| d1 | 2 | 請求データの確認 | 2026-12-01T07:40:00Z |
+| d2 | 1 | 打ち合わせ | 2026-12-02T01:00:00Z |
+
+`toHHMM` を通すと、`d1` は「16:40」、`d2` は「10:00」と表示されます（Node.js 24 で確かめた結果です）。
+
+このようにマップ化（作業日のIDをキーにしたオブジェクトに）しておくと、JSX側では `work_day_id` からすぐに参考情報を取り出せます。
+
+ここでは「最後」を `sort_order` で決めています。並べ替えの順番と開始時刻の順番がずれることがある作りなら、`started_at` を比べる形に変えてください。
 
 ### 入力欄の近くに表示する
 
 参考情報は、入力欄から離れた場所ではなく、同じ行または同じカードの中に置きます。
 
 ```tsx
-<td>
-  {lastHistory ? (
-    <div className="text-sm text-gray-600">
-      <div>最後の開始: {toHHMM(lastHistory.started_at)}</div>
-      <div>{lastHistory.task_name}</div>
-    </div>
-  ) : (
-    <span className="text-gray-400">-</span>
-  )}
-</td>
+// app/attendance/ReferenceCell.tsx
+import { toHHMM, type LastHistorySummary } from "@/lib/last-history"
+
+export function ReferenceCell({ lastHistory }: { lastHistory?: LastHistorySummary }) {
+  return (
+    <td>
+      {lastHistory ? (
+        <div className="text-sm text-gray-600">
+          <div>最後の開始: {toHHMM(lastHistory.started_at)}</div>
+          <div>{lastHistory.task_name}</div>
+        </div>
+      ) : (
+        <span className="text-gray-400">-</span>
+      )}
+    </td>
+  )
+}
 ```
 
 参考情報がない場合は空欄にせず、`-` などで「情報なし」と分かるようにします。空欄だと、読み込み漏れなのか、もともと情報がないのか判断しづらくなります。
+
+一覧の画面からは、次のように使います。これは**抜粋**です。Supabase のクライアントを作る `createClient`（Supabase の Next.js 向け手順で作るサーバー用のもの）と、退勤時刻を保存するフォームの部分は省いています。
+
+```tsx
+// app/attendance/page.tsx（抜粋）
+import { createClient } from "@/lib/supabase/server"
+import { fetchLastHistories } from "@/lib/last-history"
+import { ReferenceCell } from "./ReferenceCell"
+
+export default async function Page() {
+  const supabase = await createClient()
+  const { data: days } = await supabase
+    .from("work_days")
+    .select("work_day_id, work_date")
+    .is("clock_out_at", null) // 退勤を打ち忘れた日
+
+  const rows = days ?? []
+  const lastByWorkDayId = await fetchLastHistories(
+    supabase,
+    rows.map((d) => d.work_day_id),
+  )
+
+  return (
+    <table>
+      <tbody>
+        {rows.map((d) => (
+          <tr key={d.work_day_id}>
+            <td>{d.work_date}</td>
+            <ReferenceCell lastHistory={lastByWorkDayId[d.work_day_id]} />
+            <td>{/* 退勤時刻の入力欄（省略） */}</td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  )
+}
+```
+
+問い合わせは「一覧で1回」と「明細で1回」の2回だけです。行が増えても回数は変わりません。
 
 ## 参考情報の選び方
 
@@ -117,6 +222,7 @@ for (const history of histories || []) {
 - 参考情報を増やしすぎて、フォームの主役を奪わない
 - 一覧画面ではN+1クエリを避ける
 - 参考情報がない場合の表示も決めておく
+- 取得する明細の件数に気をつける。Supabase の API は、1回で返す行数に上限があります（初期設定は1000行）。上限を超えると後ろの行が黙って切られ、「最後の明細」が違うものになります。対象の日数が多い画面では、一覧をページに分けるか、データベース側で「日ごとの最後の1件」だけを返すビューや関数を用意します
 
 参考情報は、あくまで判断材料です。保存処理では、ユーザーが入力した値と、参考表示用の値を明確に分けて扱います。
 
@@ -125,6 +231,12 @@ for (const history of histories || []) {
 らくログタスクでは、退勤忘れ一覧で最後の作業開始時刻と作業名を表示しました。
 
 ユーザーは「この作業を始めたあと、何時ごろ退勤したか」を思い出しやすくなり、退勤時刻の修正を別画面に移動せず行えるようになっています。
+
+## 使う場面／使わない場面
+
+- **使う場面**：人が過去の記録を思い出しながら直す画面。正しい値がシステムの中だけでは決まらず、手がかりがあれば人が判断できるとき
+- **使わない場面**：正しい値が計算で1つに決まるとき（合計や単価×数量など）。参考に見せるより、自動で計算して確認だけしてもらう方が早く確実です
+- **使わない場面**：参考にしたい情報が古い・不確かなとき。間違った手がかりは、かえって間違った入力を招きます
 
 ## 関連リンク
 
