@@ -5,17 +5,56 @@ slug: "chrome-extension-offscreen-clipboard"
 tags: ["Chrome拡張機能", "Clipboard API", "offscreen", "Service Worker", "Manifest V3"]
 description: "タブ移動や待機後でもChrome拡張から確実にコピーできるよう、オフスクリーン文書とService Workerへクリップボード処理を集約する方法を解説します。"
 date: "2026-09-24"
+updated: "2026-12-23"
 ---
 
-拡張機能のサイドパネルや設定画面から`navigator.clipboard.writeText()`を呼ぶと、クリック直後でフォーカスがあるときだけ成功し、別タブを開いて待った後には失敗することがあります。
+拡張機能のサイドパネルや設定画面から`navigator.clipboard.writeText()`を呼ぶと、クリック直後でフォーカスがあるときだけ成功し、別タブを開いて待った後には失敗することがあります。`navigator.clipboard`は、その画面にフォーカスがあることを条件にしているためです。
 
-この制約を画面ごとに回避するのではなく、クリップボード処理をオフスクリーン文書へ集約します。画面に表示されない拡張ページでtextareaへ値を入れ、`document.execCommand('copy')`を実行する構成です。
+この記事では、コピーの処理を画面ごとに書くのをやめ、オフスクリーン文書（画面に表示されない拡張機能専用のページ）へ1か所にまとめる方法を紹介します。オフスクリーン文書の中で textarea に値を入れ、`document.execCommand('copy')`を実行する作りです。
 
-## オフスクリーン文書でコピーする
+**この記事の前提**
 
-manifestへ`offscreen`と`clipboardWrite`を追加し、専用HTMLとスクリプトを用意します。
+- 対象：Manifest V3 の Chrome 拡張で、ボタンから文字列をコピーさせたい人
+- 必要なもの：Chrome 116 以降（`chrome.runtime.getContexts()`を使うため）と、`offscreen`・`clipboardWrite`の2つの権限
+- 動かす場所：Service Worker（`background.js`）、オフスクリーン文書、コピーボタンのある画面（ポップアップやサイドパネル）の3か所に分けて書きます
+- 確認した時期：2026年12月。下の一式をヘッドレスの Chrome に読み込み、コピーの成否が`{ ok: true }`で返ることを確かめました
 
-```js
+## 全体の流れ
+
+コピーの依頼は、次の順に渡ります。
+
+1. 画面（ポップアップやサイドパネル）が、Service Worker へ「この文字列をコピーして」とメッセージを送る
+2. Service Worker が、オフスクリーン文書がなければ作る
+3. Service Worker が、オフスクリーン文書へ文字列を渡す
+4. オフスクリーン文書が textarea 経由でコピーし、成否を返す
+
+`document.execCommand('copy')`は古い API で、非推奨とされています。ただ、オフスクリーン文書はフォーカスを持たないため`navigator.clipboard`が使えず、Chrome の公式サンプルでも、オフスクリーン文書では`execCommand('copy')`を使っています（2026年12月時点）。
+
+## 拡張機能の一式
+
+次の6つのファイルを1つのフォルダに置き、`chrome://extensions`の「パッケージ化されていない拡張機能を読み込む」で読み込みます。
+
+~~~json
+{
+  "manifest_version": 3,
+  "name": "コピーの例",
+  "version": "1.0.0",
+  "background": { "service_worker": "background.js" },
+  "action": { "default_popup": "popup.html" },
+  "permissions": ["offscreen", "clipboardWrite"]
+}
+~~~
+
+上が`manifest.json`です。次はオフスクリーン文書の`src/offscreen/offscreen.html`と`src/offscreen/offscreen.js`です。
+
+~~~html
+<!doctype html>
+<textarea id="clipboard"></textarea>
+<script src="offscreen.js"></script>
+~~~
+
+~~~js
+// src/offscreen/offscreen.js
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   if (message?.type !== 'offscreen.copyText') return false;
   const area = document.getElementById('clipboard');
@@ -26,41 +65,98 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   sendResponse({ ok });
   return false;
 });
-```
+~~~
 
-Service Workerからオフスクリーン文書を作成し、そこへメッセージを送ります。オフスクリーン文書は拡張全体で1つしか作れないため、作成処理を機能ごとに持たせないことが重要です。
+Service Worker の`background.js`では、オフスクリーン文書を作り、そこへメッセージを送ります。オフスクリーン文書は拡張機能全体で同時に1つしか作れないため、作る処理を機能ごとに持たせず、ここに1つだけ置くことが大切です。
 
-## 作成競合をPromiseで防ぐ
-
-複数のボタンや機能が同時にコピーを要求すると、作成処理が競合します。作成中のPromiseを共有し、同じ文書を待つようにします。
-
-```js
+~~~js
+// background.js
+const OFFSCREEN_PATH = 'src/offscreen/offscreen.html';
 let creating = null;
+
 async function ensureOffscreenDocument() {
   const contexts = await chrome.runtime.getContexts({
     contextTypes: ['OFFSCREEN_DOCUMENT'],
-    documentUrls: [chrome.runtime.getURL('src/offscreen/offscreen.html')]
+    documentUrls: [chrome.runtime.getURL(OFFSCREEN_PATH)]
   });
   if (contexts.length) return;
   if (!creating) {
     creating = chrome.offscreen.createDocument({
-      url: 'src/offscreen/offscreen.html',
+      url: OFFSCREEN_PATH,
       reasons: ['CLIPBOARD'],
       justification: 'コピー処理を実行するため'
     }).finally(() => { creating = null; });
   }
   await creating;
 }
-```
 
-画面側の共通関数は`true`/`false`を返し、例外を利用者へそのまま見せないようにします。失敗時には、もう一度コピーする導線や通常のClipboard APIへのフォールバックを残します。
+async function copyText(text) {
+  await ensureOffscreenDocument();
+  return chrome.runtime.sendMessage({ type: 'offscreen.copyText', payload: { text } });
+}
+
+// 画面（ポップアップやサイドパネル）からの依頼を受けて、オフスクリーン文書へ渡す
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  if (message?.type !== 'clipboard.copy') return false;
+  copyText(message.text)
+    .then(result => sendResponse({ ok: result?.ok === true }))
+    .catch(() => sendResponse({ ok: false }));
+  return true; // 非同期で返事をする
+});
+~~~
+
+最後に、コピーボタンのある画面の`popup.html`と`popup.js`です。サイドパネルや設定画面でも、同じ関数を使えます。
+
+~~~html
+<!doctype html>
+<button id="copy">コピー</button>
+<p id="status"></p>
+<script src="popup.js"></script>
+~~~
+
+~~~js
+// popup.js 画面側の共通関数。例外は外へ出さず、true / false だけ返す
+async function copyViaExtension(text) {
+  try {
+    const res = await chrome.runtime.sendMessage({ type: 'clipboard.copy', text });
+    return res?.ok === true;
+  } catch {
+    return false;
+  }
+}
+
+document.getElementById('copy').addEventListener('click', async () => {
+  const ok = await copyViaExtension('INV-2026-0001');
+  document.getElementById('status').textContent = ok ? 'コピーしました' : 'コピーできませんでした';
+});
+~~~
+
+拡張機能のアイコンをクリックしてポップアップの「コピー」を押し、「コピーしました」と出て、メモ帳などに`INV-2026-0001`（架空の番号）を貼り付けられれば成功です。失敗したときは「コピーできませんでした」と出るので、もう一度押してもらう、文字列を画面に表示して手でコピーしてもらう、といった逃げ道を用意しておきます。
+
+## 作成競合をPromiseで防ぐ
+
+`ensureOffscreenDocument()`の`creating`は、作成中の Promise を覚えておく変数です。2つのボタンがほぼ同時にコピーを頼むと、どちらも「まだない」と判断して2回作ろうとし、2回目が「オフスクリーン文書は1つしか作れない」という例外で失敗します。作成中の Promise をみんなで待つようにすると、作るのは1回だけになります。
+
+Service Worker のコンソールで`await Promise.all([copyText('A-1'), copyText('A-2')])`を実行すると、両方が`{ ok: true }`になり、`chrome.runtime.getContexts({ contextTypes: ['OFFSCREEN_DOCUMENT'] })`の件数は1件のままでした（2026年12月、ヘッドレスの Chrome で確認）。
 
 ## テストの注意点
 
-ヘッドレスChromeは常にフォーカスがあるように動くことがあり、元の失敗を再現できません。「クリックせず数秒待ってからコピーする」テストを入れ、新方式が時間経過後にも成功することを確認します。
+ヘッドレスの Chrome は、常にフォーカスがあるかのように動くことがあり、元の失敗（別タブで待った後に失敗する）を再現できません。手で確かめるときは「ボタンを押す前に別のタブへ移り、数秒待ってから戻らずにコピーさせる」ような手順を入れ、時間がたっても成功することを確認します。
 
-読み返し比較では、Windowsの改行が`\n`から`\r\n`へ変わることがあります。内容の意味が同じでも文字列比較だけでは失敗に見えるため、比較前に改行を正規化します。
+また、2026年12月にヘッドレスの Chrome で試したときは、コピーが`{ ok: true }`を返しても、Windows のクリップボードには何も入っていませんでした。コピーされた中身そのものは、ふだんの Chrome で貼り付けて確かめます。
+
+コピーした文字列を読み返して比べるテストでは、Windows で改行が`\n`から`\r\n`へ変わることがあります。意味が同じでも文字列の比較では失敗に見えるため、比べる前に改行をそろえます。
+
+## 使う場面／使わない場面
+
+- **使う場面**：サイドパネルやポップアップなど、複数の画面からコピーさせたいとき。時間をおいた処理の後や、ほかのタブで作業した後にコピーするとき
+- **使わない場面**：ボタンを押したその場で、同じ画面からコピーするだけなら、`navigator.clipboard.writeText()`で足ります。オフスクリーン文書を作る分、権限と仕組みが増えるので、困っていないなら無理に移さなくてかまいません
 
 ## まとめ
 
-クリップボードは各画面の都合で直接呼ぶのではなく、Service Workerと1つのオフスクリーン文書へ集約すると扱いやすくなります。作成競合、フォーカス切れ、ヘッドレス特有のテスト差を先に設計へ含めることがポイントです。
+クリップボードは各画面の都合で直接呼ぶのではなく、Service Worker と1つのオフスクリーン文書へ集約すると扱いやすくなります。作成の競合、フォーカス切れ、ヘッドレス特有のテストの差を、先に作りに含めておくことがポイントです。
+
+## 参考資料
+
+- [chrome.offscreen（Chrome for Developers）](https://developer.chrome.com/docs/extensions/reference/api/offscreen)
+- [Chrome公式サンプル：offscreen-clipboard-write](https://github.com/GoogleChrome/chrome-extensions-samples/tree/main/functional-samples/cookbook.offscreen-clipboard-write)

@@ -5,11 +5,19 @@ slug: "yaml-html-png-article-figures"
 tags: ["Python", "YAML", "HTML", "図解", "ヘッドレスブラウザー"]
 description: "記事ごとに図をデザインし直さず、YAMLの内容と固定CSSを分けて画像化する方法です。HTMLエスケープ、切り抜き後の座標変換、画像読み込み待ち、本文との情報共有を解説します。"
 date: "2026-11-02"
+updated: "2026-12-23"
 ---
 
 記事の流れ図を毎回一から作ると、配置や文字サイズの調整に時間がかかります。図の内容を<Term>YAML</Term>へ、見た目を固定HTML・CSSへ分けると、工程名や説明だけを差し替えて繰り返し使えます。
 
-用途を「手順の流れ図」と「スクリーンショットへの注釈」に絞ると、入力項目も検証しやすくなります。
+用途を「手順の流れ図」と「スクリーンショットへの注釈」に絞ると、入力項目も検証しやすくなります。この記事では、YAMLを読む → HTMLを組み立てる → ヘッドレスブラウザー（画面を出さずに動くブラウザー）でPNGに撮る、という流れを、そのまま動くPythonスクリプトで紹介します。
+
+**この記事の前提**
+
+- 対象：ブログや社内資料の流れ図・注釈画像を、毎回手で描かずに同じ見た目で量産したい人
+- 必要なもの：Windows、Python 3（3.12で確認）、PyYAML（`pip install pyyaml`）、Google Chrome または Microsoft Edge
+- 動かす場所：コマンドプロンプトやPowerShellから、Pythonスクリプトとして実行します
+- 確認した時期：2026年12月（Chrome のヘッドレス起動オプションは版で変わることがあります）
 
 ## YAMLに内容だけを記述する
 
@@ -25,7 +33,9 @@ steps:
     who: person
 ~~~
 
-Pythonではyaml.safe_loadを使い、type、who、文字列の長さ、項目数を検査します。人の作業と自動処理は、色だけでなくラベルでも区別します。ファイル名や素材パスは許可した作業フォルダ内に制限します。
+`type` は図の種類、`steps` は左から並べる工程、`who` は「人の操作（person）」か「自動処理（auto）」かを表します。見た目（色・余白・文字サイズ）はYAMLに書かず、固定のCSS側で決めます。
+
+Pythonでは `yaml.safe_load` を使って読みます（`yaml.load` と違い、YAMLからPythonのオブジェクトを作る機能を使わないので、受け取ったファイルを読んでも安全です）。読んだあとで、`type`、`who`、文字列の長さ、項目数を検査します。長すぎる文字が入ると図の枠からはみ出すためです。人の作業と自動処理は、色だけでなくラベルでも区別します（色の見分けにくい人にも伝わるように）。画像などの素材を読み込む場合は、ファイル名や素材パスを許可した作業フォルダ内に制限します。
 
 ## 本文をエスケープして固定テンプレートへ入れる
 
@@ -46,11 +56,11 @@ def render_steps(spec):
     return '<ol class="flow">' + "".join(items) + '</ol>'
 ~~~
 
-この断片を、共通CSSとタイトルを持つHTMLへ入れます。利用者の文字列をCSSやHTML属性として直接展開せず、項目の種類は許可したクラスへ対応付けます。
+この断片を、共通CSSとタイトルを持つHTMLへ入れます。`escape()` は `<` や `&` を `&lt;` `&amp;` に置き換える関数で、YAMLに `<script>` のような文字が入っていても、タグではなく文字として表示されます。利用者の文字列をCSSやHTML属性として直接展開せず、項目の種類（`who`）は許可した2つのクラスだけに対応付けます。
 
 ## 注釈は元画像の座標から変換する
 
-画像を切り抜いてから縮小すると、元の座標をそのまま注釈へ使えません。切り抜きの左上と表示倍率を使って変換します。
+スクリーンショットに赤枠や番号を重ねる場合、枠の位置は元の画像の座標で調べることが多いです。ところが画像を切り抜いてから縮小すると、元の座標をそのまま注釈へ使えません。切り抜きの左上と表示倍率を使って変換します。
 
 ~~~python
 import math
@@ -69,15 +79,138 @@ def map_box(box, crop, display_width):
     return ((x - left) * scale, (y - top) * scale, width * scale, height * scale)
 ~~~
 
+`box` と `crop` はどちらも `(左, 上, 幅, 高さ)` で、元画像のピクセル座標です。たとえば元画像の `(500, 300)` から幅200・高さ80の枠を、`(400, 200)` から1000×600を切り抜いて幅800で表示する図に重ねる場合は、次のようになります。
+
+~~~python
+print(map_box((500, 300, 200, 80), (400, 200, 1000, 600), 800))
+# (80.0, 80.0, 160.0, 64.0)
+~~~
+
+切り抜きで左上が `(100, 100)` ずれ、表示倍率が 800 ÷ 1000 = 0.8 倍になるので、位置も大きさも0.8倍になります。枠が切り抜きの外にはみ出す場合は、間違った位置に描かないよう例外にしています。
+
 番号は枠に対応する位置へ置き、画面の文字を隠さない余白を用意します。自動で推定した座標は、出力画像を拡大して確認します。
 
 ## ブラウザー撮影と画像確認を分ける
 
-ChromeまたはEdgeをヘッドレスで起動し、専用の一時フォルダへHTMLと素材を置いてPNGを保存します。ファイルURLはPath.as_uri()などで組み立て、日本語や空白を文字列置換だけで処理しません。
+ChromeまたはEdgeをヘッドレスで起動し、専用の一時フォルダへHTMLと素材を置いてPNGを保存します。ファイルURLは `Path.as_uri()` などで組み立て、日本語や空白を文字列置換だけで処理しません（`C:\作業 フォルダ\a.html` のようなパスを `file:///` に手で直すと、空白や日本語のエンコードを間違えやすいためです）。
 
-固定時間の待機だけでは、画像やフォントの読込完了を保証できません。自動化ではdocument.fonts.ready、画像のdecode、レイアウトの安定を待ってから撮影します。大きく撮って余白を切る場合も、白い背景の重要部分まで消していないかを確認します。
+固定時間の待機だけでは、画像やフォントの読込完了を保証できません。Chrome の `--screenshot` オプションは手軽ですが、「読み込みが終わるまで待つ」細かい指定はできません。次の例では `--virtual-time-budget`（ページ内の時間を指定ミリ秒ぶん進めてから撮る指定）で少し待たせていますが、Webフォントや大きな画像を使う場合は、Playwright などでブラウザーを操作し、`document.fonts.ready`、画像の `decode()`、レイアウトの安定を待ってから撮影する方が確実です。大きく撮って余白を切る場合も、白い背景の重要部分まで消していないかを確認します。
 
 画像内の文章は、記事本文や代替テキストでも伝えます。画像にしただけで、読者が手順を理解したり検索で見つけたりできるわけではありません。
+
+## まとめて動かす例
+
+ここまでの部品をつないだ、そのまま動くスクリプトです。`make_flow.py` という名前で保存し、最初に示したYAMLを `flow.yaml` として同じフォルダに置きます。`BROWSER` には、自分のPCのChromeまたはEdgeの場所を入れます。
+
+~~~python
+import subprocess
+import sys
+import tempfile
+from html import escape
+from pathlib import Path
+
+import yaml  # pip install pyyaml
+
+# Chrome の場所（Edge なら msedge.exe のパスに変える）
+BROWSER = r"C:\Program Files\Google\Chrome\Application\chrome.exe"
+
+CSS = """
+body { margin: 0; font-family: "Yu Gothic UI", "Meiryo", sans-serif; background: #fff; }
+.wrap { padding: 32px 40px; }
+h1 { font-size: 30px; margin: 0 0 24px; color: #1f2937; }
+.flow { display: flex; gap: 28px; list-style: none; padding: 0; margin: 0; }
+.step { flex: 1; border-radius: 12px; padding: 16px 18px; position: relative; }
+.step + .step::before { content: "→"; position: absolute; left: -24px; top: 40%; font-size: 22px; color: #6b7280; }
+.step span { display: inline-block; font-size: 15px; font-weight: bold; padding: 2px 10px; border-radius: 999px; color: #fff; }
+.step p { font-size: 21px; margin: 12px 0 0; color: #111827; line-height: 1.5; }
+.person { background: #fff4e5; border: 2px solid #f59e0b; } .person span { background: #b45309; }
+.auto { background: #e8f1ff; border: 2px solid #3b82f6; } .auto span { background: #1d4ed8; }
+"""
+
+
+def load_spec(path):
+    spec = yaml.safe_load(Path(path).read_text(encoding="utf-8"))
+    if not isinstance(spec, dict) or spec.get("type") != "flow":
+        raise ValueError("type: flow が必要です")
+    steps = spec.get("steps")
+    if not isinstance(steps, list) or not 1 <= len(steps) <= 6:
+        raise ValueError("steps は1〜6個にしてください")
+    title = spec.get("title", "")
+    if not isinstance(title, str) or len(title) > 40:
+        raise ValueError("title は40文字以内の文字列にしてください")
+    for step in steps:
+        if not isinstance(step, dict) or not isinstance(step.get("text"), str) or len(step["text"]) > 40:
+            raise ValueError("各 step の text は40文字以内の文字列にしてください")
+        if step.get("who") not in ("person", "auto"):
+            raise ValueError("who は person か auto にしてください")
+    return spec
+
+
+def render_steps(spec):
+    kinds = {"person": "人の操作", "auto": "自動処理"}
+    items = []
+    for step in spec["steps"]:
+        kind = step["who"]
+        if kind not in kinds or not isinstance(step["text"], str):
+            raise ValueError("Invalid step")
+        items.append(
+            f'<li class="step {kind}"><span>{kinds[kind]}</span>'
+            f'<p>{escape(step["text"])}</p></li>'
+        )
+    return '<ol class="flow">' + "".join(items) + '</ol>'
+
+
+def render_page(spec):
+    return (
+        '<!DOCTYPE html><html lang="ja"><head><meta charset="utf-8">'
+        f"<style>{CSS}</style></head><body><div class=\"wrap\">"
+        f"<h1>{escape(spec.get('title', ''))}</h1>{render_steps(spec)}</div></body></html>"
+    )
+
+
+def screenshot(html, out_png, width=1200, height=260):
+    out_png = Path(out_png).resolve()
+    with tempfile.TemporaryDirectory() as work:
+        page = Path(work) / "figure.html"
+        page.write_text(html, encoding="utf-8")
+        subprocess.run(
+            [
+                BROWSER, "--headless=new", "--disable-gpu", "--hide-scrollbars",
+                f"--user-data-dir={Path(work) / 'profile'}",
+                f"--window-size={width},{height}",
+                "--virtual-time-budget=3000",
+                f"--screenshot={out_png}",
+                page.as_uri(),
+            ],
+            check=True,
+            timeout=60,
+        )
+    print("保存しました:", out_png)
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 3:
+        sys.exit("使い方: python make_flow.py flow.yaml flow.png")
+    screenshot(render_page(load_spec(sys.argv[1])), sys.argv[2])
+~~~
+
+実行は次のとおりです。
+
+~~~text
+pip install pyyaml
+python make_flow.py flow.yaml flow.png
+~~~
+
+`保存しました: C:\work\figures\flow.png` のように表示され、次の画像ができれば成功です（2026年12月、Windows 11 と Chrome で確認）。
+
+<figure><img src="/articles/python-windows/yaml-html-png-article-figures/flow-sample.png" alt="受付から確認までの3工程が、人の操作はオレンジ、自動処理は青の枠で横に並んだ流れ図" /><figcaption>flow.yaml から作った流れ図。工程の文字を変えて実行し直すだけで、同じ見た目の図ができます。</figcaption></figure>
+
+`who` に `person` と `auto` 以外を書いたり、文字を長くしすぎたりすると、画像を作る前に `ValueError` で止まります。図が下で切れる場合は `screenshot()` の `height` を大きくします。
+
+## 使う場面／使わない場面
+
+- **使う場面**：同じ形の流れ図を何枚も作る、記事ごとに見た目をそろえたい、図の文字だけを後から直したい、というとき
+- **使わない場面**：1枚きりの凝った図や、矢印が分岐・合流する複雑な図。この方法は「型を決めて量産する」ためのものなので、型に収まらない図は作図ソフトで描く方が早く、分岐の多い図なら Mermaid のような図の記述言語も候補になります
 
 ## 関連記事
 

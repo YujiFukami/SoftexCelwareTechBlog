@@ -5,6 +5,7 @@ slug: "openpyxl-xlsm-hyperlink-xml"
 tags: ["Python", "openpyxl", "Excel", "XML", "ハイパーリンク"]
 description: "openpyxlのread_onlyではハイパーリンクが取れず、通常モードでは図形のXMLでValueErrorになるxlsmから、URLだけを取り出す方法です。xlsmをZIPとして開き、シートのXMLとrelsを照合します。"
 date: "2026-11-10"
+updated: "2026-12-23"
 ---
 
 セルの表示が「●」などの記号だけで、実体のURLはハイパーリンクにだけ入っている<Term>Excel</Term>の表を、<Term>Python</Term>で読み取りたい場面があります。
@@ -14,53 +15,118 @@ date: "2026-11-10"
 - `read_only=True`で開くと、ハイパーリンクを取得できない
 - 通常モードで開くと、図形の情報が原因で`ValueError: Max value is 52`（`pitchFamily`）となり、ブック全体を読めない
 
+この記事では、ブックをZIPとして開いてXMLから直接リンクを取り出し、`read_only=True`で読んだ値とセル番地で突き合わせる方法を説明します。
+
+**この記事の前提**
+
+- 対象：Pythonで、ハイパーリンク付きのExcelの表（xlsm・xlsx）からURLを集めたい人
+- 必要なもの：Python 3.9以降、openpyxl（`pip install openpyxl`）。XMLとZIPの読み取りはPythonの標準ライブラリだけで行います
+- 動かす場所：手元のPCのPythonスクリプト。Excelを起動する必要はありません
+- 確認した時期：2026年12月（Python 3.12、openpyxl 3.1.5）。上のエラーが出るかどうかは、ブックの中の図形やopenpyxlの版によって変わります
+
 ## xlsmをZIPとして直接読む
 
-xlsmの実体は<Term>ZIPファイル</Term>です。値は`read_only=True`で読み、ハイパーリンクだけシートのXMLと関連付けファイル（rels）から取得して、セルの番地で突き合わせます。
+xlsmの実体は<Term>ZIPファイル</Term>で、中にシートごとのXMLが入っています。ハイパーリンクは2か所に分かれて記録されています。
+
+- シートのXML（`xl/worksheets/sheet1.xml`など）：どのセルに、どの関係ID（`r:id`）のリンクがあるか
+- 関連付けファイル（rels、`xl/worksheets/_rels/sheet1.xml.rels`など）：関係IDごとの実際のURL
+
+そこで、値は`read_only=True`で読み、ハイパーリンクだけをこの2つのファイルから取り出して、セルの番地で突き合わせます。
+
+次のコードは、そのまま動く全体です。`read_links.py`として保存し、`path`と`sheet_name`を自分のブックに合わせて、`python read_links.py`で実行します。
 
 ~~~python
+import posixpath
 import xml.etree.ElementTree as ET
 import zipfile
+
+from openpyxl import load_workbook
 
 M = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
 R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
 NS = {"m": M}
 
-with zipfile.ZipFile("book.xlsm") as z:
-    workbook = ET.fromstring(z.read("xl/workbook.xml"))
-    rid = next(
-        s.get(f"{{{R}}}id")
-        for s in workbook.find("m:sheets", NS)
-        if s.get("name") == "シート名"
-    )
 
-    book_rels = ET.fromstring(z.read("xl/_rels/workbook.xml.rels"))
-    target = next(r.get("Target") for r in book_rels if r.get("Id") == rid)
-    name = target.split("/")[-1]
+def read_hyperlinks(path, sheet_name):
+    """シートのハイパーリンクを {"B2": "https://...", ...} の形で返す"""
+    with zipfile.ZipFile(path) as z:
+        # 1. シート名 → 関係ID（r:id）
+        workbook = ET.fromstring(z.read("xl/workbook.xml"))
+        rid = next(
+            s.get(f"{{{R}}}id")
+            for s in workbook.find("m:sheets", NS)
+            if s.get("name") == sheet_name
+        )
 
-    sheet = ET.fromstring(z.read(f"xl/worksheets/{name}"))
-    sheet_rels = ET.fromstring(z.read(f"xl/worksheets/_rels/{name}.rels"))
+        # 2. 関係ID → シートのXMLの場所
+        book_rels = ET.fromstring(z.read("xl/_rels/workbook.xml.rels"))
+        target = next(r.get("Target") for r in book_rels if r.get("Id") == rid)
+        if target.startswith("/"):
+            sheet_path = target.lstrip("/")          # "/xl/worksheets/sheet1.xml" の形
+        else:
+            sheet_path = posixpath.join("xl", target)  # "worksheets/sheet1.xml" の形
+        folder, name = posixpath.split(sheet_path)
+        rels_path = f"{folder}/_rels/{name}.rels"
 
-rels = {r.get("Id"): r.get("Target") for r in sheet_rels}
-links = {
-    h.get("ref"): rels.get(h.get(f"{{{R}}}id"))
-    for h in sheet.findall("m:hyperlinks/m:hyperlink", NS)
-}
+        sheet = ET.fromstring(z.read(sheet_path))
+        # リンクが1つもないシートには、relsファイルがないことがある
+        sheet_rels = ET.fromstring(z.read(rels_path)) if rels_path in z.namelist() else []
 
-print(links.get("D9"))  # セルD9のURL
+    # 3. シートの hyperlink 要素と、relsのURLを結び付ける
+    urls = {r.get("Id"): r.get("Target") for r in sheet_rels}
+    links = {}
+    for h in sheet.findall("m:hyperlinks/m:hyperlink", NS):
+        link_id = h.get(f"{{{R}}}id")
+        if link_id:
+            links[h.get("ref")] = urls.get(link_id)
+        elif h.get("location"):
+            links[h.get("ref")] = "#" + h.get("location")  # ブック内へのリンク
+    return links
+
+
+if __name__ == "__main__":
+    path = "book_copy.xlsm"   # 元のブックをコピーしたもの（.xlsxでも同じ）
+    sheet_name = "一覧"
+    links = read_hyperlinks(path, sheet_name)
+
+    # 値は read_only=True で読み、セル番地でリンクと突き合わせる
+    wb = load_workbook(path, read_only=True)
+    rows = wb[sheet_name].iter_rows(min_row=2, max_col=2, values_only=True)
+    for row_no, (name, mark) in enumerate(rows, start=2):
+        print(name, mark, links.get(f"B{row_no}"))
+    wb.close()
 ~~~
 
-処理の流れは、ブック内のシート名から関係IDを求め、関係IDからシートのファイル名を求め、シートの`hyperlink`要素と関連付けファイルを結び付ける、というものです。
+B列に「●」などの記号とリンクがある表なら、次のように、名前・記号・URLが1行ずつ出れば成功です（値は架空）。リンクのないセルは`None`、ブック内の別の場所へのリンクは`#シート名!セル`の形で出ます。
+
+~~~text
+サンプルA ● https://example.com/a
+サンプルB ● https://example.com/b
+サンプルC - None
+サンプルD → #一覧!A1
+~~~
+
+処理の流れは、コメントの1から3のとおりです。ブック内のシート名から関係IDを求め、関係IDからシートのファイルの場所を求め、シートの`hyperlink`要素と関連付けファイルを結び付けます。
+
+関係IDの先の場所は、Excelで保存したブックでは`worksheets/sheet1.xml`のような相対の形、ほかのツールで作ったブックでは`/xl/worksheets/sheet1.xml`のような`/`から始まる形のことがあります。コードでは両方を扱っています。
 
 ## 注意点
 
 `=HYPERLINK()`の数式で作られたリンクは、ここでは取得できません。セルの数式（`<f>`要素）に入っているので、別に読み取ります。
 
-`hyperlinks`要素が1つもないシートは、シートのrelsファイルが存在しないことがあります。その場合は`z.read`で`KeyError`になるため、対象シートが決まっていない処理では、存在を確認してから読みます。
+`hyperlinks`要素が1つもないシートは、シートのrelsファイルが存在しないことがあります。そのまま`z.read`すると`KeyError`になるため、コードでは`z.namelist()`で存在を確かめてから読んでいます。
 
-`read_only=True`の行は、シートの先頭行から順に数えます。値とリンクの行がずれていないかは、見出しの行で確かめます。
+ブック内の別のシートやセルへのリンクは、relsにURLがなく、`hyperlink`要素の`location`属性に入っています。コードでは`#`を付けて区別しています。
+
+`read_only=True`で読むときは、行の番号を`enumerate(..., start=2)`のように自分で数えています（読み取り専用モードでは、空のセルから番地を取れないことがあるため）。値とリンクの行がずれていないかは、見出しの行や、リンクのある行をいくつかExcelで開いて確かめます。
 
 ブックを開いている最中でも読めるように、ファイルをコピーしてから読むのが安全です。元のブックには書き込みません。読み取りの方式の違いは、[openpyxlの公式ドキュメント](https://openpyxl.readthedocs.io/en/stable/optimized.html)で確認できます。
+
+## 使う場面と使わない場面
+
+- 使う場面：openpyxlの通常モードではエラーで開けない、または重くて開けないブックから、ハイパーリンクのURLだけを取り出したいとき
+- 向かない場面：`=HYPERLINK()`の数式によるリンクや、図形・画像に付いたリンク。図形のリンクは`xl/drawings/`の中にあり、別の読み方が必要です
+- 通常モードで問題なく開けるブックなら、`ws["B2"].hyperlink.target`で読む方が簡単です
 
 ## 関連記事
 

@@ -5,17 +5,31 @@ slug: "chrome-extension-cdp-realistic-testing"
 tags: ["Chrome拡張機能", "Chrome DevTools Protocol", "CDP", "headless Chrome", "E2Eテスト", "サイドパネル"]
 description: "chrome.* APIを最小スタブで補い、実物の拡張ページをCDPで待機・クリック・撮影する検証方法と、サイドパネルのタブ別設定を確認する要点をまとめます。"
 date: "2026-09-24"
+updated: "2026-12-23"
 ---
 
 <Term>Chrome拡張機能</Term>の設定画面や分析画面は、普通のHTMLとして開くだけでは検証できません。`chrome.*` API、<Term>IndexedDB</Term>、非同期初期化、ユーザー操作が必要なAPIがあるためです。
 
-一方で、毎回本物のChromeへ手動インストールして確認するだけでは、並行開発や回帰確認に時間がかかります。最小限のAPIスタブ、ローカルHTTPサーバー、Chrome DevTools Protocol（CDP）を組み合わせると、実物の画面コードを使った自動確認ができます。
+一方で、毎回本物のChromeへ手動インストールして確認するだけでは、並行開発や回帰確認に時間がかかります。最小限のAPIスタブ（本物の代わりに置く、最低限だけ動く偽物）、ローカルHTTPサーバー、Chrome DevTools Protocol（CDP：Chrome を外のプログラムから操作するための仕組み）を組み合わせると、実物の画面コードを使った自動確認ができます。
+
+**この記事の前提**
+
+- 対象：自分たちが作っている Chrome 拡張の画面を、自動で開いて確かめたい人
+- 必要なもの：Chrome、Node.js 22 以降（組み込みの`fetch`と`WebSocket`を使います）、Python（ローカルのHTTPサーバーとして使います）
+- 動かす場所：拡張機能のフォルダに`test/`を作り、そこに確認用のHTMLと Node.js のスクリプトを置きます。Chrome は普段使いとは別の、使い捨てのプロファイルで起動します
+- 確認した時期：2026年12月。下の完全な例は、Windows 版の Chrome と Node.js 24 で動きを確かめました
+
+この記事の方法は、自分の拡張機能と、自分で用意した確認用のページを試すためのものです。他人のサイトを自動で操作したり、サイトの利用規約や自動操作の検出を回避したりする用途には使わないでください。
 
 ## 実物のHTMLとJavaScriptを読み込む
 
-確認用のHTMLには、その画面が使う範囲だけ`window.chrome`のスタブを置きます。画面本体をコピーせず、実物のHTMLをfetchし、実物のJavaScriptをdynamic importします。
+確認用のHTMLには、その画面が使う範囲だけ`window.chrome`のスタブを置きます。画面本体をコピーせず、実物のHTMLをfetchし、実物のJavaScriptをdynamic import（`import()`で後から読み込むこと）します。
 
 ```html
+<!-- test/harness.html -->
+<!doctype html>
+<meta charset="utf-8">
+<body>
 <script>
 const memory = {};
 window.chrome = {
@@ -35,29 +49,99 @@ const html = await (await fetch('/src/features/example/page.html')).text();
 document.body.append(new DOMParser().parseFromString(html, 'text/html').querySelector('main'));
 await import('/src/features/example/page.js');
 </script>
+</body>
 ```
 
-`file://`ではなく、`python -m http.server`などでHTTP配信します。ES ModuleやIndexedDBの挙動を実際の画面に近づけるためです。
+`src/features/example/page.html`と`page.js`は、確かめたい画面の実物のファイルに置き換えてください。このスタブの`get`は、キーを1つ渡す呼び方と`null`だけに対応しています。配列やオブジェクトで渡す画面なら、その分だけ足します。
+
+`file://`ではなく、拡張機能のフォルダで`python -m http.server 8000`を実行してHTTPで配信します。`file://`では ES Module の読み込みや`fetch`が制限され、実際の画面と違う動きになるためです。
 
 ## 要素が出るまで待ってから撮影する
 
-`chrome --headless --screenshot`は、IndexedDBや非同期処理の完了を待たずに白い画面を撮ることがあります。CDPの`Runtime.evaluate`で対象要素が出るまで待ち、必要なクリックを送ってから`Page.captureScreenshot`を実行します。
+`chrome --headless --screenshot`は、IndexedDBや非同期処理の完了を待たずに白い画面を撮ることがあります。CDPの`Runtime.evaluate`（ページの中で式を実行して結果を返す命令）で対象要素が出るまで待ち、必要なクリックを送ってから`Page.captureScreenshot`を実行します。
+
+次のスクリプトは、Chrome を起動して確認用のHTMLを開き、`.dashboard`が出るまで待ち、ボタンを押して系列（`[data-series]`）が3本になったか数え、例外が出ていないことを確かめてから撮影します。
 
 ```js
-for (let i = 0; i < 60; i++) {
-  const ready = await evaluate("!!document.querySelector('.dashboard')");
-  if (ready) break;
-  await sleep(250);
+// test/cdp-check.mjs  使い方: node test/cdp-check.mjs（Node.js 22 以降）
+import { spawn } from 'node:child_process';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+
+const CHROME = 'C:/Program Files/Google/Chrome/Application/chrome.exe';
+const PORT = 9333;                                  // テスト専用のポート
+const url = 'http://localhost:8000/test/harness.html';
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+
+// 普段使いとは別の、使い捨てのプロファイルで起動する
+const profile = mkdtempSync(path.join(tmpdir(), 'cdp-test-'));
+const chrome = spawn(CHROME, ['--headless=new', `--remote-debugging-port=${PORT}`,
+  `--user-data-dir=${profile}`, 'about:blank'], { stdio: 'ignore' });
+
+try {
+  // 1) 接続先（ページ）を探して WebSocket でつなぐ
+  let page;
+  for (let i = 0; i < 40 && !page; i++) {
+    try {
+      const list = await (await fetch(`http://127.0.0.1:${PORT}/json/list`)).json();
+      page = list.find(t => t.type === 'page');
+    } catch {}
+    if (!page) await sleep(250);
+  }
+  const ws = new WebSocket(page.webSocketDebuggerUrl);
+  await new Promise(r => ws.addEventListener('open', r));
+  let id = 0;
+  const pending = new Map();
+  const errors = [];
+  ws.addEventListener('message', e => {
+    const m = JSON.parse(e.data);
+    if (pending.has(m.id)) { pending.get(m.id)(m); pending.delete(m.id); }
+    if (m.method === 'Runtime.exceptionThrown') errors.push(m.params.exceptionDetails);
+  });
+  const send = (method, params = {}) => new Promise(r => {
+    const i = ++id; pending.set(i, r); ws.send(JSON.stringify({ id: i, method, params }));
+  });
+  const evaluate = async expression =>
+    (await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true })).result?.result?.value;
+
+  // 2) 例外を集め、キャッシュを切ってから開く
+  await send('Runtime.enable');
+  await send('Network.enable');
+  await send('Network.setCacheDisabled', { cacheDisabled: true });
+  await send('Page.navigate', { url });
+
+  // 3) 要素が出るまで待つ（最大15秒）
+  let ready = false;
+  for (let i = 0; i < 60 && !ready; i++) {
+    ready = await evaluate("!!document.querySelector('.dashboard')");
+    if (!ready) await sleep(250);
+  }
+  if (!ready) throw new Error('.dashboard が表示されませんでした');
+
+  // 4) クリックして、画面の状態を数える
+  await evaluate("document.querySelector('[data-action=next]').click()");
+  const count = await evaluate("document.querySelectorAll('[data-series]').length");
+  if (count !== 3) throw new Error(`系列数が不一致です: ${count}`);
+  if (errors.length) throw new Error(`例外: ${errors[0].exception?.description ?? errors[0].text}`);
+
+  // 5) 撮影して保存する
+  const shot = await send('Page.captureScreenshot', { format: 'png' });
+  writeFileSync('screenshot.png', Buffer.from(shot.result.data, 'base64'));
+  console.log('成功: 系列3本、例外なし、screenshot.png を保存しました');
+  ws.close();
+} finally {
+  chrome.kill();   // このスクリプトが起動した Chrome だけを止める
 }
-await evaluate("document.querySelector('[data-action=next]').click()");
-await send('Page.captureScreenshot', { format: 'png' });
 ```
+
+HTTPサーバーを動かしたまま、別のターミナルで拡張機能のフォルダから`node test/cdp-check.mjs`を実行します。`成功: 系列3本、例外なし、screenshot.png を保存しました`と出て、`screenshot.png`に画面が写っていれば成功です。`.dashboard`や`[data-series]`、期待する本数の`3`は、確かめたい画面に合わせて変えます。Chrome のパスは、インストール先に合わせて直してください。
 
 スクリーンショットだけでなく、画面内のテキスト、ボタンの表示、クリック後の状態も`Runtime.evaluate`で確認します。
 
 ## 古いモジュールを読んでいないか確認する
 
-修正後に`does not provide an export named ...`のような不整合が出る場合、Chromeが古いJavaScriptをキャッシュから読み込んでいる可能性があります。CDPで対象ページを開く前にNetworkドメインを有効にし、キャッシュを無効にします。
+修正後に`does not provide an export named ...`のような不整合が出る場合、Chromeが古いJavaScriptをキャッシュから読み込んでいる可能性があります。上のスクリプトの手順2のように、CDPで対象ページを開く前にNetworkドメインを有効にし、キャッシュを無効にします。
 
 ~~~js
 await send("Network.enable");
@@ -69,18 +153,13 @@ await send("Page.navigate", { url });
 
 ## クリック後は画面状態と例外を検査する
 
-スクリーンショットを保存するだけでなく、クリック前後のDOM状態を数えて期待値と照合します。たとえばタイルを3つ選んだ後に系列が3本あるか、色が選択タイルと一致するか、再表示後も設定が残るかを確認できます。CDPの`Runtime.exceptionThrown`イベントも集め、画面が出たように見えても初期化例外が発生していないことを検査します。
-
-~~~js
-const count = await evaluate("document.querySelectorAll('[data-series]').length");
-if (count !== 3) throw new Error(`系列数が不一致です: ${count}`);
-~~~
+スクリーンショットを保存するだけでなく、クリック前後のDOM状態を数えて期待値と照合します。たとえばタイルを3つ選んだ後に系列が3本あるか、色が選択タイルと一致するか、再表示後も設定が残るかを確認できます。CDPの`Runtime.exceptionThrown`イベントも集め、画面が出たように見えても初期化例外が発生していないことを検査します。上のスクリプトでは、手順4がこの検査です。
 
 状態保存を検証する場合、`chrome.storage`スタブをメモリだけに置くとページ再読込後に初期化されます。再読込をまたぐ挙動も試すなら、テスト用スタブの保存先を`localStorage`などにし、実際の永続化境界を明確にします。
 
 ## サイドパネルはpathを省略しない
 
-`chrome.sidePanel.setOptions({ tabId, enabled: true })`のようにタブ単位で有効化すると、manifestの`default_path`を引き継がないことがあります。対象タブには必ず`path`を渡します。
+`chrome.sidePanel.setOptions({ tabId, enabled: true })`のようにタブ単位で有効化すると、manifestの`default_path`を引き継がないことがあります（公式の説明には、省いたときの動きは書かれていません。2026年12月時点）。対象タブには必ず`path`を渡します。
 
 ```js
 await chrome.sidePanel.setOptions({
@@ -90,17 +169,22 @@ await chrome.sidePanel.setOptions({
 });
 ```
 
-`getOptions({ tabId })`で`path`が入っていることを確認します。`sidePanel.open()`はユーザー操作中だけ許可されるため、CDP検証では一時ボタンへ本物のクリックイベントを送る必要があります。
+`getOptions({ tabId })`で`path`が入っていることを確認します。`sidePanel.open()`はユーザー操作に応じたときだけ呼べるため、CDP検証では一時的なボタンを置き、`Input.dispatchMouseEvent`で本物と同じクリックを送る必要があります。`element.click()`のようなスクリプトからのクリックは、ユーザー操作として扱われません。
 
 ## ログインが必要なページを模擬する
 
-実際のアカウントへログインできない画面は、CDPの`Fetch.fulfillRequest`で同じURLへ模擬HTMLを返します。URLが本物と同じなので、content scriptの`matches`や`document_start`の注入を確認できます。
+拡張機能が対象にしているページのうち、テスト用のアカウントを用意できない画面は、CDPの`Fetch.fulfillRequest`で、そのURLへの応答として自分で用意した模擬HTMLを返します。実際のサイトには接続せず、使い捨てのプロファイルの中だけで完結させます。URLが本物と同じなので、content scriptの`matches`（どのURLで動かすかの指定）や`document_start`（ページの読み込み開始直後に動かす指定）の注入を確認できます。
 
-検証用HTMLへ金額などの対象要素を置き、パース中の`getComputedStyle`を記録すれば、初回描画前にCSSが適用されたかを自動判定できます。
+検証用HTMLへ金額などの対象要素（値は架空のもの）を置き、パース中の`getComputedStyle`を記録すれば、初回描画前にCSSが適用されたかを自動判定できます。
 
 ## テスト用Chromeだけを安全に終了する
 
-CDP用Chromeを終了するときは、指定ポートの待受PIDを調べ、そのプロセスのコマンドラインにテスト専用の`--remote-debugging-port`と`--user-data-dir`があることを確かめてから止めます。`taskkill /IM chrome.exe`のようにプロセス名だけで終了すると、普段使いのChromeまで閉じるおそれがあります。ポートを使っているPIDと起動引数を照合し、対象が一致しないときは終了しない手順にします。
+上のスクリプトは、自分で起動した Chrome を`chrome.kill()`で止めます。別の手順で起動した CDP 用の Chrome を止めるときは、指定ポートの待受PIDを調べ、そのプロセスのコマンドラインにテスト専用の`--remote-debugging-port`と`--user-data-dir`があることを確かめてから止めます。`taskkill /IM chrome.exe`のようにプロセス名だけで終了すると、普段使いのChromeまで閉じるおそれがあります。ポートを使っているPIDと起動引数を照合し、対象が一致しないときは終了しない手順にします。
+
+## 使う場面／使わない場面
+
+- **使う場面**：拡張機能の設定画面や分析画面の回帰確認を、変更のたびに自動で回したいとき。「画面が真っ白」「クリック後に表示が変わらない」を早く見つけたいとき
+- **使わない場面**：Service Worker とページの間のメッセージ、権限の確認、ストアからの更新など、拡張機能として読み込まないと分からない動きは、このスタブでは確かめられません。その部分は、拡張機能を実際に読み込んで手で確かめるか、Puppeteer や Playwright の拡張機能を読み込む機能を使います
 
 ## まとめ
 

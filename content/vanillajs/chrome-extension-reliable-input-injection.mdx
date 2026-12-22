@@ -5,13 +5,25 @@ slug: "chrome-extension-reliable-input-injection"
 tags: ["Chrome拡張機能", "JavaScript", "入力欄", "Vue", "React", "content script"]
 description: "ポップアップのフォーカス問題、VueやReactの入力イベント、同じclassの別textareaを考慮して、Chrome拡張からページの入力欄へ文字を確実に挿入する方法を解説します。"
 date: "2026-10-28"
+updated: "2026-12-23"
 ---
 
 <Term>Chrome拡張機能</Term>のポップアップから、開いているページのtextareaへ定型文を挿入したいことがあります。しかしポップアップを開くとページ側のフォーカスが外れ、`execCommand("insertText")`が成功を返しても値が変わらない場合があります。
 
-さらに、VueやReactが管理する入力欄では、DOMの`value`を書き換えるだけではフレームワーク側の状態が更新されません。同じclassのメモ欄が存在すると、別の欄へ誤挿入する危険もあります。
+さらに、VueやReactが管理する入力欄では、DOMの`value`を書き換えるだけではフレームワーク側の状態が更新されません。同じclassのメモ欄が存在すると、別の欄へ誤挿入する危険もあります。この記事では、これらを避けて「狙った欄に、1回だけ、フレームワークにも伝わる形で」挿入する方法と、そのまま読み込める小さな拡張機能の例を紹介します。
+
+**この記事の前提**
+
+- 対象：問い合わせ返信の定型文など、自分で用意した文章を、自分が使っているページの入力欄へ挿入する拡張機能を作る人
+- 必要なもの：デスクトップ版の Google Chrome、Manifest V3 の拡張機能（`scripting` と `activeTab` の権限）
+- 動かす場所：ポップアップの JavaScript から `chrome.scripting.executeScript` で、開いているページの中に関数を送って実行します
+- 確認した時期：2026年10〜12月。入力欄の作りは各サイトの更新で変わります
+
+入力を補助する拡張機能は、自分が利用を許されているページで、自分の文章を入れるために使います。サイトの利用規約で自動操作が禁止されている場合や、他人のアカウント・画面を操作する用途には使いません。
 
 ## 期待値と実値を比較する
+
+`execCommand('insertText')` は、利用者がキーボードで打ったときに近い形で文字を入れる古いAPIです。うまく働けば Undo（Ctrl+Z）の履歴にも残りますが、フォーカスがない欄では何も起きないことがあります。そこで、結果を「成功を返したか」ではなく「値が期待どおりになったか」で判定します。
 
 まず元の値、選択範囲、挿入後に期待する値を作ります。`execCommand`を試した後に実値を比較し、一致すればそのまま使います。
 
@@ -36,7 +48,9 @@ function insertIntoInput(input, text) {
 }
 ```
 
-値が変わったのに期待値と一致しない場合は、二重挿入を避けるため処理を止め、確認を促します。値が変わっただけで成功とは扱いません。
+値が変わったのに期待値と一致しない場合は、二重挿入を避けるため処理を止め、確認を促します。値が変わっただけで成功とは扱いません。値が変わっていなければ、次の節の方法で値を直接設定します。
+
+この関数は `textarea` と、`type="text"` などの文字入力欄が対象です。`type="email"` や `type="number"` の欄では `selectionStart` が使えず、`setSelectionRange()` が例外になります。`contenteditable` の要素（`value` を持たない編集領域）も別の扱いが必要です（後述）。
 
 ## フレームワークのsetterとイベントを使う
 
@@ -51,7 +65,7 @@ function setNativeValue(element, value) {
 }
 ```
 
-ネイティブsetterで値を設定し、`input`と`change`を発火します。送信ボタンを押したときにフレームワークが挿入文字を認識しているか、実際の画面で確認します。
+ReactやVueは、入力欄の `input` イベントを受け取って自分の状態（state）を更新します。また React は入力欄の `value` プロパティに独自の仕掛けをしているため、`element.value = ...` と書いても変化に気づかないことがあります。そこで、ブラウザー本来の `value` の setter（`HTMLTextAreaElement.prototype` にあるもの。ネイティブsetterと呼びます）で値を設定し、`input`と`change`を発火します。送信ボタンを押したときにフレームワークが挿入文字を認識しているか、実際の画面で確認します。
 
 ## 表示中の入力欄を優先する
 
@@ -69,7 +83,130 @@ function findVisibleFirst(selectors) {
 }
 ```
 
+`getClientRects().length > 0` は、`display: none` などで見えていない要素を除くための判定です。候補のセレクタは「固有のID → 場所を絞った指定 → 広い指定」の順に並べ、メモ欄などは `:not(.memo)` のように除外します。
+
 成功後にポップアップ側で`window.close()`を呼ぶと、ページへフォーカスを戻し、そのまま続きを入力できます。
+
+## 拡張機能としてまとめた例
+
+ここまでの関数を、そのまま読み込める拡張機能にまとめた例です。ポップアップのボタンを押すと、開いているページの入力欄へ定型文を挿入します。適当なフォルダに次の3つのファイルを置きます。
+
+`manifest.json`
+
+~~~json
+{
+  "manifest_version": 3,
+  "name": "定型文の挿入（サンプル）",
+  "version": "1.0",
+  "action": { "default_popup": "popup.html" },
+  "permissions": ["activeTab", "scripting"]
+}
+~~~
+
+`popup.html`
+
+~~~html
+<!DOCTYPE html>
+<html lang="ja">
+<head><meta charset="utf-8"></head>
+<body style="width: 220px">
+  <button id="insert">定型文を挿入</button>
+  <p id="status"></p>
+  <script src="popup.js"></script>
+</body>
+</html>
+~~~
+
+`popup.js`
+
+~~~js
+const TEMPLATE = 'お問い合わせありがとうございます。\n内容を確認のうえ、ご連絡いたします。';
+
+// ページ側で実行する関数。executeScript に渡すと外側の変数は使えないため、
+// 必要な関数はすべてこの中に書く（自己完結させる）
+function insertPrompt(text) {
+  function setNativeValue(element, value) {
+    const proto = element.tagName === 'TEXTAREA'
+      ? HTMLTextAreaElement.prototype
+      : HTMLInputElement.prototype;
+    Object.getOwnPropertyDescriptor(proto, 'value').set.call(element, value);
+    element.dispatchEvent(new Event('input', { bubbles: true }));
+    element.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+
+  function insertIntoInput(input, text) {
+    const before = input.value;
+    const start = input.selectionStart ?? before.length;
+    const end = input.selectionEnd ?? start;
+    const expected = before.slice(0, start) + text + before.slice(end);
+
+    input.focus();
+    input.setSelectionRange(start, end);
+    let executed = false;
+    try { executed = document.execCommand('insertText', false, text); } catch (_) {}
+
+    if (executed && input.value === expected) return 'execCommand';
+    if (input.value !== before) throw new Error('入力内容を確認してください。再挿入は行いません');
+
+    setNativeValue(input, expected);
+    input.setSelectionRange(start + text.length, start + text.length);
+    return 'nativeValue';
+  }
+
+  function findVisibleFirst(selectors) {
+    for (const selector of selectors) {
+      for (const element of document.querySelectorAll(selector)) {
+        if (element.getClientRects().length > 0 &&
+            !element.closest('[aria-hidden="true"]')) return element;
+      }
+    }
+    return null;
+  }
+
+  // 候補は上から順に試す。メモ欄などは :not() で除外する
+  const input = findVisibleFirst([
+    'textarea#message',
+    'form textarea:not(.memo)',
+    'input[type="text"]:not(.memo)',
+  ]);
+  if (!input) return { ok: false, message: '入力欄が見つかりません' };
+  try {
+    return { ok: true, message: insertIntoInput(input, text) };
+  } catch (error) {
+    return { ok: false, message: error.message };
+  }
+}
+
+document.getElementById('insert').addEventListener('click', async () => {
+  const status = document.getElementById('status');
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  try {
+    const [{ result }] = await chrome.scripting.executeScript({
+      target: { tabId: tab.id },
+      func: insertPrompt,
+      args: [TEMPLATE],
+    });
+    if (result.ok) {
+      window.close(); // ポップアップを閉じて、ページへフォーカスを戻す
+    } else {
+      status.textContent = result.message;
+    }
+  } catch (error) {
+    status.textContent = 'このページには挿入できません（' + error.message + '）';
+  }
+});
+~~~
+
+`executeScript` の `func` に渡した関数は、文字列にしてページ側へ送られて実行されます。そのため、`insertPrompt` の外にある関数や変数（`TEMPLATE` など）は参照できません。挿入する文章は `args` で渡し、使う関数はすべて `insertPrompt` の中に書きます。
+
+読み込み方と確かめ方です。
+
+1. Chrome で `chrome://extensions` を開き、右上の「デベロッパー モード」をオンにします
+2. 「パッケージ化されていない拡張機能を読み込む」で、3つのファイルを置いたフォルダを選びます
+3. `textarea` のある自分のページ（テスト用のHTMLなど）を開き、拡張機能のアイコンからポップアップを開いて「定型文を挿入」を押します
+4. カーソル位置に定型文が入り、ポップアップが閉じれば成功です。`chrome://` で始まるページなど、拡張機能が触れないページでは、ポップアップに理由が表示されます
+
+挿入に使う関数は、2026年12月に headless Chrome のテストページで、`execCommand` が働く場合と、働かない場合（値を直接設定する側に切り替わる）の両方を確認しました。
 
 ## 入力欄の近くにパネルを置く発展形
 
@@ -79,7 +216,9 @@ function findVisibleFirst(selectors) {
 
 ## ChatGPTの入力欄は固定IDだけで決めない
 
-2026年10月27日の制作時には、`#prompt-textarea`が存在せず、form内の`contenteditable="true"`と`role="textbox"`を持つ要素が入力欄でした。これはその画面での観測であり、全利用者に共通する公開仕様ではありません。固定ID、form内の編集要素、textbox、textareaを順に調べ、表示中の候補が曖昧なら利用者へ確認を促します。
+自分で書いた下書きを ChatGPT の入力欄へ入れる、という使い方の例です。2026年10月27日に確認した時点では、`#prompt-textarea`が存在せず、form内の`contenteditable="true"`と`role="textbox"`を持つ要素が入力欄でした。これはその画面での観測であり、全利用者に共通する公開仕様ではありません。固定ID、form内の編集要素、textbox、textareaを順に調べ、表示中の候補が曖昧なら利用者へ確認を促します。
+
+`contenteditable` の要素は `value` を持たないため、上の `insertIntoInput` はそのままでは使えません。要素にフォーカスを当ててから `execCommand('insertText')` を試し、`value` の代わりに `textContent`（要素内の文字）が期待どおりに増えたかで判定します。うまくいかないときは無理に別の方法を重ねず、クリップボードへコピーして利用者に貼り付けてもらう方が安全です。
 
 入力済みの下書きがあるときは自動で上書きしません。`execCommand`は非推奨のAPIなので、使用する画面で実値と改行を確認し、成功しなければ手動貼り付けへ戻せるようにします。合成イベントが信頼された入力として扱われるとは限りません。
 
@@ -90,6 +229,11 @@ const diagnosticCode = `(${insertPrompt.toString()})(${JSON.stringify(sampleText
 ~~~
 
 外側のimportや変数に依存する関数は、この形では動きません。文字列化したコードの構文検査を行い、読み取り専用の候補一覧も用意すると、入力変更と構造調査を区別できます。Consoleへコードを貼る場合は、内容を読んで理解できるものだけを使い、アカウント情報や本文全体を診断ログへ出さないようにします。送信操作は利用者に任せます。
+
+## 使う場面／使わない場面
+
+- **使う場面**：自分が使う業務画面や問い合わせ返信画面へ、定型文や下書きを挿入して手入力を減らすとき
+- **使わない場面**：送信まで自動で繰り返す、大量に投稿する、サイトが禁止している自動操作をする、といった用途。入力欄を見つけられないページでは、無理に挿入せず「クリップボードへコピーして手で貼る」に切り替えます
 
 ## まとめ
 

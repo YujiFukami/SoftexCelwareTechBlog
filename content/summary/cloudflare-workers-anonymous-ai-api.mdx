@@ -5,11 +5,19 @@ slug: "cloudflare-workers-anonymous-ai-api"
 tags: ["Cloudflare Workers", "Turnstile", "Durable Objects", "Workers KV", "セキュリティ", "AI API"]
 description: "ログインなしで使える公開AI APIを、Bot、費用の暴走、APIキー漏えいから守る設計です。Turnstile検証後の短命セッション、Durable Objectsでの回数制限、KVの使いどころ、緊急停止の考え方を整理します。"
 date: "2026-11-10"
+updated: "2026-12-23"
 ---
 
 ログインなしで使えるAI相談の窓口を公開すると、Botによる大量アクセスや、API利用料の暴走、APIキーの漏えいが問題になります。
 
-<Term>Cloudflare Workers</Term>で公開するときの、守りの設計を整理します。1つの対策に頼らず、段階的に止められるようにするのが基本の考え方です。
+この記事では、<Term>Cloudflare Workers</Term>で公開するときの守りの設計を整理します。基本の考え方は、1つの対策に頼らず、何段階かで止められるようにすることです。
+
+**この記事の前提**
+
+- 対象：ログインのない公開ページから、AIのAPI（有料のもの）を呼ぶ仕組みを作る人
+- 必要なもの：CloudflareのアカウントとWorkers、Turnstile（CloudflareのBot対策の確認画面）のサイトキー、AI提供元のAPIキー
+- 動かす場所：Cloudflare Workers。設定は`wrangler.jsonc`（Workerの設定ファイル）、デプロイは`wrangler`コマンドで行います
+- 確認した時期：2026年11月から12月。Cloudflareの設定項目は追加・変更が多いので、使う前に公式ドキュメントを確かめてください
 
 ## 全体の構成
 
@@ -20,17 +28,88 @@ date: "2026-11-10"
 | 費用 | 月、日、接続元、セッションごとに回数を制限する |
 | 想定外の事態 | 環境変数で緊急停止し、AI提供元の利用上限を最後の歯止めにする |
 
-画面とAPIは1つのWorkerで配信できます。`assets.run_worker_first`に`/api/*`を指定すると、APIへのリクエストを先にWorkerで処理できます。公開しない管理用のパスは、本番では404を返すようにします。
+<figure>
+  <img src="/articles/summary/cloudflare-workers-anonymous-ai-api/protection-flow.png" alt="利用者のブラウザがTurnstileの確認後にWorkerから短命セッションを受け取り、相談の送信時にWorkerが緊急停止、セッション、回数の上限を確かめてからAPIキーでAIを呼ぶ構成を示した図" />
+  <figcaption>構成の一例です。ブラウザはAPIキーを持たず、Workerが停止スイッチ・セッション・回数を順に確かめ、全部通ったときだけAIを呼びます。</figcaption>
+</figure>
+
+画面とAPIは1つのWorkerで配信できます。画面のHTMLやJavaScriptは静的アセット（Workerが手を加えずにそのまま返すファイル）として置き、APIだけをWorkerのコードで処理します。`wrangler.jsonc`の`assets.run_worker_first`に`/api/*`を指定すると、`/api/`で始まるリクエストは先にWorkerのコードへ渡ります。
+
+~~~jsonc
+{
+  "name": "anon-ai-consult",
+  "main": "./src/index.js",
+  "compatibility_date": "2026-11-01",
+  "assets": {
+    "directory": "./public/",
+    "binding": "ASSETS",
+    "run_worker_first": ["/api/*"]
+  }
+}
+~~~
+
+公開しない管理用のパス（動作確認用のページなど）は、本番では404を返すようにします。
 
 ## Turnstileの後に短命セッションを発行する
 
-<Term>Cloudflare Turnstile</Term>の検証が通ったら、<Term>HMAC</Term>署名を付けた短命のセッションを発行します。以後のAPIはこのセッションを必須にします。
+<Term>Cloudflare Turnstile</Term>の検証が通ったら、<Term>HMAC</Term>署名を付けた短命のセッション（有効期限の短い通行証）を発行します。以後のAPIはこのセッションを必須にします。
 
-毎回のリクエストでTurnstileを検証する必要がなくなり、セッションごとの回数制限にも使えます。
+毎回のリクエストでTurnstileを検証する必要がなくなり、セッションごとの回数制限にも使えます。署名の鍵はWorkerの秘密情報にあるので、ブラウザ側で期限を書き換えても検証で弾かれます。
+
+次のコードは、発行と検証の部分だけの例です。Workerでも、Node.js 20以降でも動きます（Web標準の`crypto.subtle`だけを使います）。`session.mjs`として保存し、`node session.mjs`で実行すると、`true`と`null`が3つ出れば成功です。
+
+~~~js
+const enc = new TextEncoder();
+
+async function hmacKey(secret) {
+  return crypto.subtle.importKey(
+    "raw", enc.encode(secret), { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]
+  );
+}
+
+const b64url = (buf) =>
+  btoa(String.fromCharCode(...new Uint8Array(buf)))
+    .replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+
+const fromB64url = (s) =>
+  Uint8Array.from(atob(s.replace(/-/g, "+").replace(/_/g, "/")), (c) => c.charCodeAt(0));
+
+// Turnstileの検証が通った後に呼ぶ。有効期限は15分
+async function issueSession(secret, ttlSeconds = 15 * 60) {
+  const payload = JSON.stringify({ sid: crypto.randomUUID(), exp: Date.now() + ttlSeconds * 1000 });
+  const body = b64url(enc.encode(payload));
+  const sig = await crypto.subtle.sign("HMAC", await hmacKey(secret), enc.encode(body));
+  return `${body}.${b64url(sig)}`;
+}
+
+// APIの入口で呼ぶ。正しければ中身を、だめならnullを返す
+async function verifySession(secret, token) {
+  try {
+    const [body, sig] = String(token || "").split(".");
+    if (!body || !sig) return null;
+    const ok = await crypto.subtle.verify("HMAC", await hmacKey(secret), fromB64url(sig), enc.encode(body));
+    if (!ok) return null;
+    const data = JSON.parse(new TextDecoder().decode(fromB64url(body)));
+    return data.exp > Date.now() ? data : null;
+  } catch {
+    return null; // 形の壊れた値
+  }
+}
+
+// 動作確認（Node.js 20以降で node session.mjs）
+const secret = "test-only-secret";
+const token = await issueSession(secret);
+console.log((await verifySession(secret, token)) !== null);       // true
+console.log(await verifySession(secret, token.slice(0, -2) + "xx")); // null（改ざん）
+console.log(await verifySession("other-secret", token));         // null（鍵が違う）
+console.log(await verifySession(secret, "@@.@@"));                // null（形が壊れている）
+~~~
+
+実際のWorkerでは、Turnstileの検証（`siteverify`への問い合わせ）が通った後に`issueSession(env.SESSION_SECRET)`を呼び、`/api/chat`などの入口で`verifySession`が`null`なら401を返します。`SESSION_SECRET`は次の節の方法で登録します。
 
 ## カウンターはDurable Objectsで数える
 
-回数の集計には<Term>Durable Objects</Term>を使います。1つのオブジェクトに処理が集まるので、同時アクセスがあっても正確に数えられます。
+回数の集計には<Term>Durable Objects</Term>を使います。Durable Objectsは、名前ごとに1つだけ存在するWorkerの部品で、同じ名前への処理は1か所に集まって順に動きます。そのため、同時アクセスがあっても正確に数えられます。たとえば「2026-12-23の日次カウンター」「あるセッションのカウンター」のように、数えたい単位ごとに名前を付けます。
 
 <Term>Workers KV</Term>は[結果整合性](https://developers.cloudflare.com/kv/concepts/how-kv-works/)なので、カウンターには向きません。読み取りの多い検索用データの置き場所に使います。
 
@@ -38,19 +117,25 @@ date: "2026-11-10"
 
 ## 秘密情報の登録
 
-秘密情報は`wrangler deploy --secrets-file`で一括登録できます。一時的に作ったファイルは、実行後に必ず消します。登録済みの値は、以後の通常のdeployで引き継がれます。
+APIキーやセッションの署名鍵のような秘密情報は、`wrangler deploy --secrets-file <ファイル>`で、デプロイと一緒に一括登録できます。ファイルはJSONか`.env`の形式です。一時的に作ったファイルは、実行後に必ず消します。ファイルに書かなかった秘密情報は、前の版の値が引き継がれます（2026年12月時点の[公式ドキュメント](https://developers.cloudflare.com/workers/configuration/secrets/)による）。
 
 ## 動作確認の注意点
 
-Turnstileは、自動化されたヘッドレスブラウザでは検証に失敗し、セッションを取得する処理が呼ばれないまま止まることがあります。設定ミスと見分けるため、まず人が操作するブラウザで試します。
+Turnstileは、自動化されたヘッドレスブラウザ（画面を出さずにプログラムで動かすブラウザ）では検証に失敗し、セッションを取得する処理が呼ばれないまま止まることがあります。設定ミスと見分けるため、まず人が操作するブラウザで試します。
 
 自動テストでは、Cloudflareが公開している[テスト用のキー](https://developers.cloudflare.com/turnstile/troubleshooting/testing/)をローカル環境だけで使います。本番の設定にテスト用のキーが残らないように確認します。
 
-ブラウザのコンソールに`Connecting to 'data:,' violates ... connect-src`と表示されることがありますが、これはTurnstileのiframe内部のもので、自サイトのCSPの問題ではありません。
+ブラウザのコンソールに`Connecting to 'data:,' violates ... connect-src`と表示されることがあります。筆者の環境（2026年11月）では、これはTurnstileのiframe内部から出ているもので、自サイトのCSP（読み込み先を制限する設定）を直しても消えず、動作にも影響しませんでした。
 
 ## コードの作り方
 
-AI処理の中核から`node:fs`や`node:crypto`への依存を外し、データを取得する部分だけを差し替えられるようにしておくと、ローカル環境とWorkerで同じコードを使えます。
+AI処理の中核（質問を受けて資料を探し、AIへ渡す文章を組み立てる部分）から、Node.js専用の`node:fs`（ファイル読み込み）や`node:crypto`への依存を外します。データを取得する部分だけを関数として外から渡すようにしておくと、ローカル環境ではファイルから、WorkerではKVから読む、という差し替えだけで同じコードを使えます。上のセッションのコードが`crypto.subtle`だけを使っているのも、このためです。
+
+## 使う場面と使わない場面
+
+- 使う場面：問い合わせ前の相談や、記事の検索など、誰でも気軽に使ってほしいAIの窓口を、少ない運用で公開したいとき
+- 向かない場面：利用者ごとの履歴や課金が必要なとき。この場合はログインを付け、利用者単位で制限する方が確実です
+- ここでの対策は、費用とBotの被害を「小さく抑える」ためのものです。悪用を完全には防げないので、AI提供元の利用上限は必ず設定しておきます
 
 ## 関連記事
 

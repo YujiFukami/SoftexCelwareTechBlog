@@ -5,33 +5,188 @@ slug: "chrome-extension-node-testing-strategies"
 tags: ["Chrome拡張機能", "Node.js", "自動テスト", "モック"]
 description: "ブラウザーを毎回起動せずにChrome API依存の処理や移植結果を検証するため、実モジュールと小さなAPIモック、全数比較を組み合わせる方法です。"
 date: "2026-09-25"
+updated: "2026-12-23"
 ---
 
-Chrome拡張はService Worker、Chrome API、DOM、権限が関わるため、すべてを単体テストだけで検証するのは困難です。一方、境界を分ければNode.jsで繰り返し確認できる範囲を増やせます。
+<Term>Chrome拡張機能</Term>は、Service Worker（拡張機能の裏で動くスクリプト）、Chrome API、<Term>DOM</Term>、権限が関わるため、すべてを単体テストだけで検証するのは困難です。それでも、境界を分ければ、ブラウザーを起動せずに <Term>Node.js</Term> で繰り返し確かめられる範囲を増やせます。
+
+この記事では、古い処理を書き直したとき（移植したとき）の結果を全数で比べる方法と、Chrome APIを小さなモック（本物の代わりに使う、テスト用の作り物）に置き換えてService Workerのコードを動かす方法を、そのまま動く例で紹介します。
+
+**この記事の前提**
+
+- 対象：Chrome拡張機能のロジックを、手でブラウザーを操作せずに確かめたい人
+- 必要なもの：Node.js 20以降（`node --test` を使います。2026年12月に Node.js 24 で確認）
+- 動かす場所：パソコンのターミナル。テスト用のファイルはすべて1つのフォルダーに置きます
+- 前提にする書き方：Service WorkerをESモジュール（`import`／`export` を使う形）で書いていること。manifest.json では `"background": { "service_worker": "background.js", "type": "module" }` のように指定します
 
 ## 純粋関数は全数比較する
 
-旧処理を参照実装として残し、移植後の関数と同じ入力を与えて結果を比較します。有限で小さい入力範囲なら、代表例だけでなく全組み合わせを試せます。参照側と新実装を同じ関数にしないことが重要です。同じ誤りを両方が持ってもテストで発見できなくなります。
+旧処理を参照実装（正解の見本）として残し、移植後の関数と同じ入力を与えて結果を比べます。入力の範囲が有限で小さいなら、代表例だけでなく全部の組み合わせを試せます。たとえば「0～1439分を `HH:MM` に直す関数」なら、1440通りすべてを比べても一瞬で終わります。
 
-~~~js
-for (const input of allInputs) {
-  assert.deepEqual(newImplementation(input), oldImplementation(input));
-}
-~~~
+参照側と新しい実装を同じ関数にしないことが重要です。同じ関数を両方から呼ぶと、誤りがあっても両方が同じ答えを返すので、テストで見つけられなくなります。
 
 ## 実モジュールに最小限のAPIモックを用意する
 
-実際のService WorkerモジュールをNodeから読み込み、コードが使うruntime、alarms、storageなどだけをモックします。モックには呼び出し回数、引数、戻り値、失敗を設定できるようにします。再試行、再起動後の復元、通知の重複防止など、一連の流れを検査します。
+実際のService WorkerのモジュールをNode.jsから読み込み、コードが使う `runtime`、`alarms`、`storage` などだけをモックにします。モックには呼び出し回数、引数、戻り値、失敗を記録・設定できるようにします。これで、再試行、再起動後の復元、通知の重複防止といった一連の流れを検査できます。
 
-実際には存在しないAPIや、戻り値の挙動を都合よく実装しないでください。IndexedDBやDOMを使う処理は、テスト境界を分けるか、別途ブラウザーで検証します。
+実際には存在しないAPIや、本物と違う戻り値を都合よく実装しないでください。モックの動きが本物とずれていると、テストは通るのに本番で失敗します。<Term>IndexedDB</Term>やDOMを使う処理は、テストの境界を分けるか、別にブラウザーで検証します。
+
+## そのまま動く例
+
+次の5つのファイルと `package.json` を同じフォルダーに保存します。`background.js` は架空のService Workerで、「指定した分数後のリマインダーを予約する。同じ予約は重ねない」という機能を持ちます。
+
+`format-old.js`（旧処理）
+
+~~~js
+// 旧処理（参照実装として残す）
+export function formatMinutesOld(total) {
+  var h = Math.floor(total / 60);
+  var m = total % 60;
+  return (h < 10 ? '0' + h : '' + h) + ':' + (m < 10 ? '0' + m : '' + m);
+}
+~~~
+
+`format-new.js`（移植後）
+
+~~~js
+// 移植後の処理
+export function formatMinutes(total) {
+  const h = Math.floor(total / 60);
+  const m = total % 60;
+  return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
+}
+~~~
+
+`background.js`（テストする本物のService Worker）
+
+~~~js
+// Service Worker の本体（架空の例）
+export async function scheduleReminder(minutes) {
+  const { reminderMinutes } = await chrome.storage.local.get('reminderMinutes');
+  if (reminderMinutes === minutes) return false; // 同じ予約を重ねない
+  await chrome.alarms.create('reminder', { delayInMinutes: minutes });
+  await chrome.storage.local.set({ reminderMinutes: minutes });
+  return true;
+}
+
+chrome.alarms.onAlarm.addListener(async alarm => {
+  if (alarm.name !== 'reminder') return;
+  await chrome.storage.local.remove('reminderMinutes');
+});
+~~~
+
+`chrome-mock.js`（使うAPIだけのモック）
+
+~~~js
+// コードが使う API だけを用意した、小さな chrome のモック
+export function createChromeMock() {
+  const store = {};
+  const calls = [];
+  const alarmListeners = [];
+  return {
+    calls,
+    alarmListeners,
+    storage: {
+      local: {
+        async get(key) {
+          calls.push(['storage.get', key]);
+          return key in store ? { [key]: store[key] } : {};
+        },
+        async set(items) {
+          calls.push(['storage.set', items]);
+          Object.assign(store, items);
+        },
+        async remove(key) {
+          calls.push(['storage.remove', key]);
+          delete store[key];
+        },
+      },
+    },
+    alarms: {
+      async create(name, info) {
+        calls.push(['alarms.create', name, info]);
+      },
+      onAlarm: {
+        addListener(listener) {
+          alarmListeners.push(listener);
+        },
+      },
+    },
+  };
+}
+~~~
+
+`extension.test.js`（テスト本体）
+
+~~~js
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { formatMinutesOld } from './format-old.js';
+import { formatMinutes } from './format-new.js';
+import { createChromeMock } from './chrome-mock.js';
+
+test('移植した formatMinutes は、0～1439分のすべてで旧処理と同じ結果', () => {
+  for (let total = 0; total < 24 * 60; total++) {
+    assert.equal(formatMinutes(total), formatMinutesOld(total), `${total}分`);
+  }
+});
+
+test('同じ予約は重ねず、アラームが鳴ったら記録を消す', async () => {
+  // モジュールを読み込む前に、グローバルの chrome を差し込む
+  globalThis.chrome = createChromeMock();
+  const { scheduleReminder } = await import('./background.js');
+
+  assert.equal(await scheduleReminder(30), true);
+  assert.equal(await scheduleReminder(30), false); // 2回目は予約しない
+  const created = chrome.calls.filter(c => c[0] === 'alarms.create');
+  assert.equal(created.length, 1);
+
+  // アラームが鳴った後は、同じ時間でも予約し直せる
+  await chrome.alarmListeners[0]({ name: 'reminder' });
+  assert.equal(await scheduleReminder(30), true);
+});
+~~~
+
+`package.json`
+
+~~~json
+{ "type": "module" }
+~~~
+
+ポイントは、`background.js` を `import` する前に `globalThis.chrome` へモックを入れることです。Service Workerのファイルは、読み込まれた瞬間に `chrome.alarms.onAlarm.addListener(...)` などを実行するので、先にモックが無いとそこで止まります。モック側の `addListener` は受け取ったリスナーを配列に残すので、テストからアラームが鳴った場面を再現できます。
+
+フォルダーで `node --test` を実行し、次のように2件とも `✔` が付けば成功です。
+
+~~~text
+✔ 移植した formatMinutes は、0～1439分のすべてで旧処理と同じ結果
+✔ 同じ予約は重ねず、アラームが鳴ったら記録を消す
+ℹ tests 2
+ℹ pass 2
+ℹ fail 0
+~~~
+
+試しに `background.js` の「同じ予約を重ねない」行を消すと、2つめのテストが失敗し、重複予約の不具合をブラウザーを開かずに見つけられることが分かります。
 
 ## ブラウザー確認が必要な境界を残す
 
-Nodeのテストは実際のDOM、ユーザー操作権限、ページ描画を証明しません。ロジック・メッセージ経路・永続化は自動テストで、クリックや権限確認は実ブラウザーで確認します。どの検証が何を保証したか分けて記録します。
+Node.jsのテストは、実際のDOM、利用者の操作が要る権限、ページの描画を証明しません。ロジック・メッセージの経路・保存と復元は自動テストで、クリックや権限の確認は実際のブラウザーで確かめます。どの検証が何を保証したのかを分けて記録しておくと、「テストは通ったのに動かない」ときに、どこを疑えばよいかがすぐ分かります。
+
+| 確かめたいこと | 向いている方法 |
+|---|---|
+| 計算・変換・移植した処理の結果 | Node.jsで全数比較 |
+| 予約・保存・再試行などの流れ | Node.jsで本物のモジュール＋小さなモック |
+| 画面の表示、クリック、権限の許可、IndexedDB | 実際のChromeで確認 |
+
+## 使う場面と使わない場面
+
+- 向いている：古い処理を書き直すときや、Service Workerの流れ（予約・保存・再試行）を何度も確かめたいとき
+- 向いている：入力の範囲が小さく、全部の組み合わせを比べられる関数
+- 向かない：画面の見た目や、ユーザーの操作が必要な権限の確認。モックで再現しても本物の保証になりません
+- 代わりの手：入力の範囲が大きすぎて全数比較できない場合は、境界の値と乱数で作った入力を組み合わせて比べます
 
 ## まとめ
 
-純粋関数の全数比較、小さなAPIモック、実モジュールを通すテストを組み合わせると、ブラウザーを起動せずに検出できる不具合が増えます。モックで確認できない境界は実機確認として残しましょう。
+純粋関数の全数比較、小さなAPIモック、本物のモジュールを通すテストを組み合わせると、ブラウザーを起動せずに見つけられる不具合が増えます。モックで確かめられない境界は、実際のブラウザーでの確認として残しましょう。
 
 ## 関連記事
 

@@ -5,15 +5,33 @@ slug: "chrome-extension-spa-modal-automation"
 tags: ["Chrome拡張機能", "SPA", "モーダル", "自動入力"]
 description: "SPAの登録画面を自動操作するとき、画面状態の確認、日付と時刻の検証、候補選択の待機、確認モーダル処理を組み合わせて誤登録を防ぐ方法を解説します。"
 date: "2026-09-25"
+updated: "2026-12-23"
 ---
 
-SPAの入力画面は、HTMLを一度読み込んだ後も画面状態が非同期に変わります。要素が存在するだけで操作を進めると、別画面のボタンを押したり、表示前の候補を選んだりするおそれがあります。
+<Term>SPA</Term>（ページを読み直さずに画面を切り替えるWebアプリ）の入力画面は、HTMLを一度読み込んだ後も、画面の状態が非同期に変わります。自社の業務システムへの定型の登録を<Term>Chrome拡張機能</Term>で自動化するとき、要素が「ある」だけで操作を進めると、別の画面のボタンを押したり、表示される前の候補を選んだりして、誤った内容を登録するおそれがあります。
+
+この記事では、要素を見つける・表示を待つ・操作する・結果を画面から読み直す、を1段ずつ確かめながら進める書き方を、手元で試せる練習用ページと一緒に紹介します。
+
+**この記事の前提**
+
+- 対象：自分や自社が使う業務システムで、毎回同じ入力をChrome拡張機能で自動化したい人
+- 使ってよい画面：自社のシステムや、利用規約で自動操作が認められている画面に限ります。規約で自動操作を禁じているサイトや、CAPTCHAなどで人の操作かを確かめているサイトには使いません
+- 必要な知識：JavaScriptの `async`／`await` と、`document.querySelector` によるDOMの操作
+- 動かす場所：拡張機能のコンテンツスクリプト（ページに差し込まれて動くスクリプト）。下の練習用ページでは、同じコードを普通の `<script>` として読み込みます
+- 確認した時期：2026年12月、デスクトップ版のChrome（ヘッドレスモード）
 
 ## 画面上の操作経路を使う
 
-日付や時刻を登録するとき、フレームワーク内部の状態を直接書き換えるより、日付セルなど画面上の要素を操作してモーダルを開く方が、画面とアプリ状態のずれを避けやすくなります。モーダルが開いた後に対象日を読み直し、意図した日付と一致することを確認してから入力します。
+日付や時刻を登録するとき、フレームワーク内部の状態を直接書き換えるより、日付のセルなど画面上の要素を操作してモーダルを開く方が、画面とアプリの状態のずれを避けやすくなります。フレームワークによっては、入力欄の `value` を書き換えただけでは内部の状態に伝わらないこともあるため、操作したら必ず画面の表示を読み直して確かめます。モーダルが開いた後に対象の日付を読み直し、意図した日付と一致することを確かめてから入力します。
 
-各段階は、要素を見つける、表示され操作可能か確認する、操作する、結果を画面から検証する、に分けます。固定時間のsleepだけに頼らず、候補リストに目的の値が現れるまで待ちます。選択後も入力欄や選択表示の値を確認します。
+各段階は、次の4つに分けます。
+
+1. 要素を見つける
+2. 表示されていて操作できるかを確かめる
+3. 操作する
+4. 結果を画面から読み直して検証する
+
+固定時間の `sleep` だけに頼らず、候補リストに目的の値が現れるまで待ちます。待つ処理は、条件が満たされるまで100ミリ秒ごとに確かめ、時間切れならエラーにする小さな関数にまとめておくと便利です。
 
 ~~~js
 async function waitFor(test, timeoutMs = 5000) {
@@ -27,15 +45,167 @@ async function waitFor(test, timeoutMs = 5000) {
 }
 ~~~
 
-## 失敗を局所化する
+## 練習用ページで試す
 
-複数件を連続登録する場合、1件ごとの開始・完了・失敗を記録します。既知の一時エラーはその項目だけ再試行し、同じ失敗が続いたら全体を停止します。誤った画面状態で後続処理を続けるより、停止して状況を返す方が安全です。
+次の2つのファイルを同じフォルダーに保存し、`practice.html` をChromeで開きます。`practice.html` は、モーダルの表示や候補の読み込みにわざと時間がかかる、架空の予定登録画面です。`automation.js` が自動操作の側で、拡張機能ではこの部分をコンテンツスクリプトに置きます。
 
-バックグラウンドタブではタイマーが遅延することがあります。進捗が止まったように見える処理は、対象タブを前面にして再確認できる設計にします。
+`practice.html`
+
+~~~html
+<!DOCTYPE html>
+<html lang="ja">
+<head><meta charset="utf-8"><title>練習用の予定登録画面</title>
+<style>
+  .cell { display: inline-block; padding: 8px; border: 1px solid #ccc; cursor: pointer; }
+  .modal { display: none; position: fixed; top: 20%; left: 30%; padding: 16px; background: #fff; border: 2px solid #333; }
+  .modal.open { display: block; }
+</style>
+</head>
+<body>
+<div id="calendar">
+  <span class="cell" data-date="2026-12-24">24</span>
+  <span class="cell" data-date="2026-12-25">25</span>
+</div>
+<div class="modal" id="entry" role="dialog">
+  <p>日付：<span class="modal-date"></span></p>
+  <label>時刻 <input class="time" type="time"></label>
+  <label>種類 <select class="kind"></select></label>
+  <button class="save">登録</button>
+</div>
+<div class="modal" id="confirm" role="dialog">
+  <p>この内容で登録しますか？</p><button class="ok">はい</button>
+</div>
+<ul id="saved"></ul>
+
+<script>
+// --- 練習用の「SPA」：表示や候補の読み込みにわざと時間がかかる
+const entry = document.getElementById('entry');
+const confirmBox = document.getElementById('confirm');
+document.getElementById('calendar').addEventListener('click', e => {
+  const date = e.target.dataset.date;
+  if (!date) return;
+  setTimeout(() => {
+    entry.querySelector('.modal-date').textContent = date;
+    entry.querySelector('.kind').innerHTML = '';
+    entry.classList.add('open');
+    setTimeout(() => {   // 候補はあとから届く
+      entry.querySelector('.kind').innerHTML =
+        '<option value="">選択</option><option value="meeting">打ち合わせ</option><option value="visit">訪問</option>';
+    }, 400);
+  }, 300);
+});
+entry.querySelector('.save').addEventListener('click', () => {
+  entry.classList.remove('open');
+  setTimeout(() => confirmBox.classList.add('open'), 200);
+});
+confirmBox.querySelector('.ok').addEventListener('click', () => {
+  confirmBox.classList.remove('open');
+  const li = document.createElement('li');
+  li.textContent = entry.querySelector('.modal-date').textContent + ' ' +
+    entry.querySelector('.time').value + ' ' + entry.querySelector('.kind').value;
+  document.getElementById('saved').append(li);
+});
+</script>
+
+<script src="automation.js"></script>
+</body>
+</html>
+~~~
+
+`automation.js`
+
+~~~js
+async function waitFor(test, timeoutMs = 5000) {
+  const end = Date.now() + timeoutMs;
+  while (Date.now() < end) {
+    const value = test();
+    if (value) return value;
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  throw new Error('画面の準備がタイムアウトしました');
+}
+
+// 表示されていて操作できる要素だけを返す
+function visible(selector) {
+  const el = document.querySelector(selector);
+  return el && el.getClientRects().length > 0 && !el.disabled ? el : null;
+}
+
+function setValue(input, value) {
+  input.value = value;
+  input.dispatchEvent(new Event('input', { bubbles: true }));
+  input.dispatchEvent(new Event('change', { bubbles: true }));
+}
+
+async function registerOne(item) {
+  // 1. 日付セルを押してモーダルを開く
+  const cell = await waitFor(() => visible(`.cell[data-date="${item.date}"]`));
+  cell.click();
+  const modal = await waitFor(() => visible('#entry'));
+
+  // 2. 開いたモーダルの日付を読み直す
+  const shown = modal.querySelector('.modal-date').textContent.trim();
+  if (shown !== item.date) throw new Error(`日付が違います：${shown}`);
+
+  // 3. 時刻を入れて、入ったことを確かめる
+  const time = modal.querySelector('.time');
+  setValue(time, item.time);
+  if (time.value !== item.time) throw new Error(`時刻が入りません：${item.time}`);
+
+  // 4. 候補が届くまで待ってから選ぶ
+  const select = modal.querySelector('.kind');
+  await waitFor(() => [...select.options].some(o => o.value === item.kind));
+  setValue(select, item.kind);
+  if (select.value !== item.kind) throw new Error(`種類を選べません：${item.kind}`);
+
+  // 5. 登録 → 確認モーダルの「はい」
+  modal.querySelector('.save').click();
+  const ok = await waitFor(() => visible('#confirm .ok'));
+  ok.click();
+  await waitFor(() => !visible('#confirm'));
+}
+
+async function registerAll(items) {
+  const log = [];
+  for (const item of items) {
+    try {
+      await registerOne(item);
+      log.push({ item, result: '完了' });
+    } catch (error) {
+      log.push({ item, result: '失敗', message: error.message });
+      break; // 想定外の画面では続けずに止める
+    }
+  }
+  console.table(log);
+  return log;
+}
+
+registerAll([
+  { date: '2026-12-24', time: '10:00', kind: 'meeting' },
+  { date: '2026-12-25', time: '14:30', kind: 'visit' },
+]);
+~~~
+
+開くと、2件の予定が順に登録され、ページ下の一覧に `2026-12-24 10:00 meeting` と `2026-12-25 14:30 visit` が並びます。F12で開発者ツールのコンソールを開き、2件とも「完了」と書かれた表が出ていれば成功です。`kind` を候補に無い値（たとえば `other`）に変えると、5秒待ったあとに「失敗」として記録され、残りの項目には進まずに止まります。
+
+`visible` の中で「表示されているか」を `getClientRects().length > 0` で判定しているのには理由があります。よく使われる `offsetParent !== null` という判定は、`position: fixed` の要素では表示中でも `null` になるため、固定表示のモーダルを「見えていない」と誤って判断します。この練習用ページでも、`offsetParent` で書くとモーダルを待ち続けて時間切れになりました。
+
+## 失敗を項目ごとに閉じ込める
+
+複数件を続けて登録する場合は、1件ごとに開始・完了・失敗を記録します。上の例では最初の失敗で止めていますが、実際の運用では、通信の一時的なエラーのように原因が分かっている失敗はその項目だけ再試行し、同じ失敗が続いたら全体を止める、といった扱いを加えます。想定と違う画面のまま後続の処理を続けるより、止まって状況を返す方が安全です。
+
+Chromeは、裏に回ったタブ（表示されていないタブ）のタイマーを間引くことがあり、`setTimeout` の待ちが指定より長くなります。進捗が止まったように見えるときは、対象のタブを前面にして確かめられるよう、どの項目まで済んだかを画面やログに残しておきます。
+
+## 使う場面と使わない場面
+
+- 向いている：自社の業務システムで、同じ形の登録を何十件も手で繰り返している場合
+- 向いている：画面の表示や候補の読み込みに時間がかかり、固定の待ち時間ではうまくいかない場合
+- 向かない：システムにCSVの取り込みや公開されたAPIがある場合。画面の自動操作より、そちらの方が速く確実です
+- 使わない：利用規約で自動操作を禁じているサイトや、人の操作かを確かめる仕組み（CAPTCHAなど）があるサイト
 
 ## まとめ
 
-SPA自動化では内部状態を推測せず、画面の遷移と表示値を確認しながら進めます。待機、検証、項目単位の失敗処理を分けることで、誤登録と原因不明の停止を減らせます。
+SPAの自動操作では内部の状態を推測せず、画面の遷移と表示値を確かめながら進めます。待つ・検証する・項目ごとに失敗を扱う、を分けることで、誤登録と原因の分からない停止を減らせます。
 
 ## 関連記事
 

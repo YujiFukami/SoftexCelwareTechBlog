@@ -5,25 +5,165 @@ slug: "chrome-extension-leveldb-readonly"
 tags: ["Chrome拡張機能", "LevelDB", "デバッグ", "データ保護"]
 description: "Chrome拡張の保存データをLevelDBログから調べる際、元データを変更せずにコピーを解析し、ブロック分割や断片化を考慮して必要な範囲だけ確認する方法です。"
 date: "2026-09-25"
+updated: "2026-12-23"
 ---
 
-Chrome拡張の不具合を調べるとき、通常の設定画面から見えない保存値を確認したい場合があります。プロファイルのLevelDBファイルを直接扱う前に、ブラウザーを閉じ、対象データのコピーを使う読み取り専用の手順を用意します。
+Chrome拡張の不具合を調べるとき、拡張機能の画面からは見えない保存値を確かめたい場合があります。`chrome.storage.local`や IndexedDB の中身は、プロファイルのフォルダに LevelDB（Chrome が使っているキーと値の保存形式）のファイルとして残っています。
+
+この記事では、そのファイルを**壊さず・余計な情報を出さず**に読むための手順と、`.log`ファイルを正しく読む小さな Node.js スクリプトを紹介します。ブラウザーを閉じ、コピーだけを読み、元のファイルが変わっていないことをハッシュ（ファイルの指紋のような値）で確かめる、という流れです。
+
+**この記事の前提**
+
+- 対象：自分で作っている、または調査を任された Chrome 拡張の保存データを、ファイルから確かめたい人
+- 必要なもの：Windows 版の Chrome、PowerShell、Node.js（20 以降）
+- 動かす場所：コピーは PowerShell、読み取りは Node.js で、どちらも作業用フォルダで動かします
+- 確認した時期：2026年12月。保存場所のフォルダ名は Chrome の版で変わることがあります
+
+## 先に通常の方法で読めないか確かめる
+
+拡張機能を読み込める状態なら、ファイルを直接読むより、拡張機能の Service Worker のコンソールで読む方が安全で確実です。`chrome://extensions`で対象の拡張機能の「Service Worker」のリンクを開き、次を実行します。
+
+~~~js
+await chrome.storage.local.get(null)
+~~~
+
+LevelDB のファイルを読むのは、拡張機能が起動しない、利用者の PC から受け取ったプロファイルしかない、といった場合の最後の手段です。
 
 ## 元データを保護する
 
-Chromeのプロファイルには他サイトの状態も含まれるため、必要な拡張IDの保存領域だけを特定し、ファイルを別の作業用フォルダーへコピーします。元のlogやldbを編集・削除せず、調査後のコピーも安全に破棄します。
+Chrome のプロファイルには、ほかのサイトのログイン状態や履歴も入っています。必要な拡張機能の保存場所だけを特定し、そのフォルダだけを作業用フォルダへコピーします。2026年12月の Windows 版 Chrome では、主な保存場所は次のとおりでした。
 
-LevelDBのログは固定サイズのブロックに分かれ、論理レコードが複数の物理レコードへ断片化することがあります。ブロック境界をまたぐデータを単純に一行のテキストとして読むだけでは、内容を取り違えます。ldbは圧縮やテーブル形式の解析が必要になる場合があり、ログファイルと同じ方法で扱えるとは限りません。
+| 保存しているもの | フォルダ（`%LOCALAPPDATA%\Google\Chrome\User Data\<プロファイル名>\`の下） |
+| --- | --- |
+| `chrome.storage.local` | `Local Extension Settings\<拡張ID>` |
+| `chrome.storage.sync` | `Sync Extension Settings\<拡張ID>` |
+| IndexedDB | `IndexedDB\chrome-extension_<拡張ID>_0.indexeddb.leveldb` |
+
+プロファイル名は、ふだん使っているものなら`Default`です。拡張IDは`chrome://extensions`の各拡張機能のカードに出ています。
+
+Chrome を開いたままだと、ファイルが書き込み途中だったり、ロックされていたりします。**Chrome をすべて閉じてから**、PowerShell で次を実行します。拡張IDは架空の値です。
+
+~~~powershell
+$ext  = 'abcdefghijklmnopabcdefghijklmnop'   # 調べたい拡張ID（架空）
+$src  = Join-Path $env:LOCALAPPDATA "Google\Chrome\User Data\Default\Local Extension Settings\$ext"
+$work = Join-Path $env:TEMP "leveldb-copy-$(Get-Date -Format yyyyMMdd_HHmmss)"
+
+# コピーする前に、元のファイルのハッシュを記録する
+$before = Get-ChildItem -LiteralPath $src -File | Get-FileHash -Algorithm SHA256
+
+Copy-Item -LiteralPath $src -Destination $work -Recurse
+Get-ChildItem -LiteralPath $work -File | Select-Object Name, Length
+
+# 調査が終わったら、元のファイルが変わっていないことを確かめる
+$after = Get-ChildItem -LiteralPath $src -File | Get-FileHash -Algorithm SHA256
+if (Compare-Object $before $after -Property Path, Hash) { '元のファイルが変わっています' } else { '元のファイルは変わっていません' }
+~~~
+
+`000003.log`のような`.log`ファイルと、`CURRENT`・`LOCK`・`MANIFEST-…`などが一覧に出れば、コピーは成功です。元の`.log`や`.ldb`は編集も削除もしません。調査が終わったら、コピーのフォルダも消します。
+
+## ログを読むときの落とし穴
+
+LevelDB の`.log`ファイルは、テキストファイルではありません。中身は次のような作りになっています。
+
+- ファイルは 32KB ごとの「ブロック」に区切られている
+- 書き込み1回分のデータ（論理レコード）が長いと、ブロックの境目で切られ、複数の断片（物理レコード）に分かれる
+- 断片の前には、それぞれ7バイトの見出し（チェックサム・長さ・種類）が入る
+
+<figure>
+  <img src="/articles/vanillajs/chrome-extension-leveldb-readonly/log-blocks.png" alt="LevelDBの.logファイルの図。ブロック1には見出し付きの書き込みAと、見出しFIRST付きの長い値Bの前半が入り、ブロック2の先頭に見出しLAST付きのBの後半が入る。見出しを外してFIRSTからLASTをつなぎ直すと、Bが1件の値に戻る" />
+  <figcaption>長い値は 32KB の境目で切られ、次のブロックの見出しのあとに続きが入ります。読むときは見出しを外して、断片をつなぎ直します。</figcaption>
+</figure>
+
+このため、メモ帳や単純な文字列検索で読むと、ブロックの境目をまたぐ値の途中に見出しのバイトが混ざり、内容を取り違えます。`.ldb`ファイルはさらに別の形式（圧縮されていることが多い表の形式）なので、`.log`と同じ方法では読めません。
+
+## .log を読むスクリプト
+
+次のスクリプトは、コピーした`.log`ファイルを読み、断片をつなぎ直してから、キーと値の一覧を出します。ファイルは読み取るだけで、書き込みはしません。
+
+~~~js
+// read-leveldb-log.mjs（コピーした .log ファイルを読むだけ。元のファイルには触らない）
+// 使い方: node read-leveldb-log.mjs <コピーした .log ファイル> [探す文字列]
+import { readFileSync } from 'node:fs';
+
+const BLOCK = 32 * 1024;            // ログは 32KB のブロックに区切られている
+const FULL = 1, FIRST = 2, MIDDLE = 3, LAST = 4;
+
+const [file, needle = ''] = process.argv.slice(2);
+const buf = readFileSync(file);     // 読み取りだけ
+console.log(`サイズ: ${buf.length} バイト`);
+
+// 1) 物理レコードをつなぎ、論理レコード（書き込み1回分）に戻す
+const records = [];
+let parts = [];
+for (let blockStart = 0; blockStart < buf.length; blockStart += BLOCK) {
+  let pos = blockStart;
+  const blockEnd = Math.min(blockStart + BLOCK, buf.length);
+  while (pos + 7 <= blockEnd) {                 // 見出しは7バイト
+    const length = buf.readUInt16LE(pos + 4);
+    const type = buf[pos + 6];
+    if (type === 0 && length === 0) break;      // ブロック末尾の埋め草
+    const data = buf.subarray(pos + 7, pos + 7 + length);
+    pos += 7 + length;
+    if (type === FULL) records.push(data);
+    else if (type === FIRST) parts = [data];
+    else if (type === MIDDLE) parts.push(data);
+    else if (type === LAST) { parts.push(data); records.push(Buffer.concat(parts)); parts = []; }
+  }
+}
+
+// 2) 論理レコード（WriteBatch）から、キーと値を取り出す
+function varint(b, p) {
+  let v = 0, shift = 0;
+  for (;;) { const c = b[p++]; v += (c & 0x7f) * 2 ** shift; if (c < 0x80) return [v, p]; shift += 7; }
+}
+const show = b => b.toString('latin1').replace(/[^\x20-\x7e]/g, '.');
+let hits = 0;
+for (const rec of records) {
+  let p = 12;                                    // 連番8バイト＋件数4バイト
+  const count = rec.readUInt32LE(8);
+  for (let i = 0; i < count && p < rec.length; i++) {
+    const tag = rec[p++];                         // 1=書き込み 0=削除
+    let n; [n, p] = varint(rec, p);
+    const key = rec.subarray(p, p + n); p += n;
+    let value = Buffer.alloc(0);
+    if (tag === 1) { [n, p] = varint(rec, p); value = rec.subarray(p, p + n); p += n; }
+    if (needle && !show(key).includes(needle)) continue;
+    hits++;
+    // 値は先頭80文字まで。中身を丸ごと画面やログに出さない
+    console.log(`${tag === 1 ? '書込' : '削除'}  ${show(key)}  (${value.length}バイト) ${show(value).slice(0, 80)}`);
+  }
+}
+console.log(`論理レコード: ${records.length} 件 / 表示したキー: ${hits} 件`);
+~~~
+
+作業用フォルダで`node read-leveldb-log.mjs <コピー先>\000003.log lastRun`のように実行します。2つ目の引数を付けると、そのキーだけを表示します。ヘッドレスの Chrome で架空の値を保存したプロファイルで試したときは、次のように出ました（2026年12月）。
+
+~~~text
+サイズ: 50197 バイト
+書込  _file://..lastRun  (20バイト) .2026-12-01T09:00:00
+論理レコード: 2 件 / 表示したキー: 1 件
+~~~
+
+この例のファイルには、32KB の境目をまたぐ5万バイトの値も入っていましたが、断片をつなぎ直しているので1件として正しく読めます。スクリプトは表示できない文字を`.`に置き換えています。この試験データはページの localStorage なので、キーや値の先頭に文字コードを表す印のバイトが付き、`.`として見えています。`chrome.storage.local`のフォルダでは、キーはそのまま、値はおおむね JSON の文字列として見えます。日本語の値は`.`の並びになるため、必要なら`value`を UTF-8 や UTF-16 として読み直します。
 
 ## 出力を最小化する
 
-検索対象を既知のキーやレコード形式に絞り、画面へ出す値は必要な範囲にします。認証情報、本文、利用者識別情報をログやIssueへ貼らないでください。文字列が見つからないことを、保存されていない証拠と誤認せず、圧縮・断片化・別ファイルへの移動を切り分けます。
+探すキーを既知のものに絞り、画面へ出す値は必要な範囲にします。上のスクリプトも、値は先頭80文字しか出しません。認証情報、本文、利用者を特定できる情報を、ログや Issue、チャットに貼らないようにします。
 
-解析器にはコピーを入力し、ファイルサイズやレコード数を先に確認します。元ファイルのハッシュを記録すると、調査中に誤変更がないことを確認できます。
+文字列が見つからないことを、「保存されていない」証拠だと思い込まないでください。次の場合も見つかりません。
+
+- 古い値がすでに`.ldb`ファイルへ移されている（`.log`には最近の書き込みしか残らない）
+- 値が削除済みで、`.log`には削除の記録だけが残っている
+- 値が圧縮されている、または UTF-16 などで保存されていて、そのままの文字列では一致しない
+
+## 使う場面／使わない場面
+
+- **使う場面**：拡張機能が起動しない、受け取ったプロファイルしかない、など、通常の API で保存値を読めないときの調査
+- **使わない場面**：拡張機能を読み込めるなら、Service Worker のコンソールで`chrome.storage.local.get(null)`を使う方が確実です。`.ldb`の中身まで必要なときは、このスクリプトではなく LevelDB を読めるライブラリを、コピーに対して使います
 
 ## まとめ
 
-LevelDB調査はアプリの通常APIを使わない低レベルの診断です。読み取り専用のコピー、対象範囲の限定、出力の秘匿を徹底し、データ形式の限界を結果と一緒に記録しましょう。
+LevelDB の調査は、拡張機能の通常の API を使わない低レベルの診断です。Chrome を閉じてコピーだけを読み、元のファイルのハッシュで変更がないことを確かめ、表示する値を絞りましょう。「見つからなかった」ときは、`.ldb`への移動・削除・圧縮の可能性も結果と一緒に書いておくと、判断を誤りにくくなります。
 
 ## 関連記事
 

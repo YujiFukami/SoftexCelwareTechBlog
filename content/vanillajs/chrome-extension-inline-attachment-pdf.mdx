@@ -5,19 +5,49 @@ slug: "chrome-extension-inline-attachment-pdf"
 tags: ["Chrome拡張機能", "PDF", "Blob", "iframe", "ダウンロード"]
 description: "添付ダウンロードになるPDFを、ユーザー操作で取得してChrome標準ビューアに表示する方法と、権限・メモリ・閉じる操作の注意点を解説します。"
 date: "2026-10-01"
+updated: "2026-12-23"
 ---
 
 WebサイトのPDFリンクがダウンロードとして扱われると、内容を確認するだけでもファイルが端末に保存されます。PDF.jsなどのライブラリを追加せず、リンク先を読み込んでページ内に表示したい場合は、PDFを<Term>Blob</Term>にし、その<Term>Blob URL</Term>を`iframe`で開く方法があります。
 
-この記事ではChrome拡張のコンテンツスクリプトから、利用者が選んだPDFだけを読み込み、Chrome標準のPDF表示に渡す流れを説明します。
+この記事ではChrome拡張のコンテンツスクリプト（拡張機能が対象サイトのページの中で動かすJavaScript）から、利用者が選んだPDFだけを読み込み、Chrome標準のPDF表示に渡す流れを説明します。最後に、そのまま読み込める小さな拡張機能の例も載せます。
+
+**この記事の前提**
+
+- 対象：社内ポータルや業務システムなど、自分がログインして使っているサイトで、添付PDFを保存せずにさっと中身を確認したい人
+- 必要なもの：デスクトップ版の Google Chrome（標準のPDFビューアが有効な状態）、Manifest V3 の拡張機能
+- 動かす場所：対象サイトのページに読み込まれるコンテンツスクリプト
+- 確認した時期：2026年12月
+
+この方法は、自分が閲覧を許されているファイルを、サイトが用意したリンクから取得して表示するだけのものです。サイトの利用規約で拡張機能による操作や自動取得が禁止されている場合は使いません。また、ダウンロード操作をしなくても、取得したデータはブラウザーのメモリやキャッシュに一時的に載ります。「端末に一切残らない」ことを保証する方法ではありません。
 
 ## ユーザーが選んだときだけ取得する
 
-コンテンツスクリプトが対象サイトと同じオリジンのURLを取得する場合、通常のWebページと同様に同一オリジン制約の対象です。別オリジンのURLを取得する場合は権限や通信方式の検討が別途必要になります。[Chromeのネットワークリクエストの説明](https://developer.chrome.com/docs/extensions/develop/concepts/network-requests)に沿って、取得先を不用意に任意URLにせず、拡張が対象とするサイトとリンクを検証してください。
+オリジンは「`https://` などの方式・ドメイン・ポート番号」の組み合わせで、同じサイトかどうかの単位です。コンテンツスクリプトが対象サイトと同じオリジンのURLを取得する場合、通常のWebページと同様に同一オリジン制約の対象です。別オリジンのURLを取得する場合は権限や通信方式の検討が別途必要になります。[Chromeのネットワークリクエストの説明](https://developer.chrome.com/docs/extensions/develop/concepts/network-requests)に沿って、取得先を不用意に任意URLにせず、拡張が対象とするサイトとリンクを検証してください。
 
-リンク一覧を表示しただけで全PDFを先読みせず、利用者がプレビュー操作をしたときに取得します。大きなPDFはメモリを使うため、サイズ上限も設けます。
+リンク一覧を表示しただけで全PDFを先読みせず、利用者がプレビュー操作をしたときに取得します。大きなPDFはメモリを使うため、サイズ上限も設けます。`Content-Length` ヘッダーはない応答もあり、そのまま信用できないので、実際に読み込んだバイト数で上限を確かめます。
 
 ~~~js
+const MAX_PDF_BYTES = 30 * 1024 * 1024; // 30MB を超えるPDFはプレビューしない
+
+// 実際に読み込んだ量で上限を確かめながら、応答を Blob にする
+async function readWithLimit(response, maxBytes) {
+  const reader = response.body.getReader();
+  const chunks = [];
+  let total = 0;
+  while (true) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    total += value.byteLength;
+    if (total > maxBytes) {
+      await reader.cancel();
+      throw new Error("PDFが大きすぎるため、プレビューしません");
+    }
+    chunks.push(value);
+  }
+  return new Blob(chunks);
+}
+
 async function fetchPdfBlob(href, signal) {
   const url = new URL(href, location.href);
   if (url.origin !== location.origin) {
@@ -32,10 +62,10 @@ async function fetchPdfBlob(href, signal) {
     throw new Error(`PDFの取得に失敗しました (${response.status})`);
   }
 
-  const blob = await response.blob();
-  const type = (response.headers.get("content-type") || "").toLowerCase();
-  const signature = await blob.slice(0, 5).text();
-  if (!type.includes("application/pdf") && signature !== "%PDF-") {
+  // Content-Type は application/octet-stream のこともあるので、中身の先頭で判定する
+  const blob = await readWithLimit(response, MAX_PDF_BYTES);
+  const head = await blob.slice(0, 1024).text();
+  if (!head.includes("%PDF-")) {
     throw new Error("取得したファイルはPDFではありません");
   }
 
@@ -43,29 +73,41 @@ async function fetchPdfBlob(href, signal) {
 }
 ~~~
 
-サーバーが`application/octet-stream`で返す場合もあるため、Content-Typeだけで判定せず、先頭のPDFシグネチャも確認します。ログイン切れなどでHTMLが返った場合に、HTMLをPDFとして表示しようとする誤動作を避けられます。
+サーバーが`application/octet-stream`で返す場合もあるため、Content-Typeでは判定せず、ファイルの先頭にあるPDFシグネチャ（PDFファイルの最初に書かれている `%PDF-` という印）で確認します。PDFを読むソフトの多くは、この印の前に少し余分なデータがあっても読めるため、ここでは先頭1024バイトの中を探します。ログイン切れなどでHTMLが返った場合に、HTMLをPDFとして表示しようとする誤動作を避けられます。Content-Type が `application/pdf` のままエラー画面のHTMLを返すサーバーもあるため、Content-Type が PDF でも中身の確認は省きません。
 
 ## Blob URLをiframeで表示する
 
 ~~~js
-async function showPdfPreview(href, container) {
+// 取得を始めてすぐに close() を持つ操作オブジェクトを返す。
+// 読み込み中に閉じられたら、通信を止めて iframe も作らない
+function showPdfPreview(href, container) {
   const controller = new AbortController();
-  const blob = await fetchPdfBlob(href, controller.signal);
-  const objectUrl = URL.createObjectURL(blob);
-  const frame = document.createElement("iframe");
-  frame.title = "PDFプレビュー";
-  frame.src = objectUrl;
-  container.append(frame);
+  let objectUrl = null;
+  let frame = null;
+  let closed = false;
+
+  const ready = fetchPdfBlob(href, controller.signal).then((blob) => {
+    if (closed) return;
+    objectUrl = URL.createObjectURL(blob);
+    frame = document.createElement("iframe");
+    frame.title = "PDFプレビュー";
+    frame.src = objectUrl;
+    container.append(frame);
+  });
 
   return {
+    ready,
     close() {
+      closed = true;
       controller.abort();
-      frame.remove();
-      URL.revokeObjectURL(objectUrl);
+      frame?.remove();
+      if (objectUrl) URL.revokeObjectURL(objectUrl);
     },
   };
 }
 ~~~
+
+取得には時間がかかることがあるため、`showPdfPreview()` は取得の完了を待たずに `close()` を返します。読み込み中に閉じられた場合は、`AbortController` で通信を止め、iframe も作りません（`ready` は `AbortError` で失敗するので、呼び出し側では無視します）。
 
 `URL.createObjectURL()`で作ったURLは不要になった時点で`URL.revokeObjectURL()`を呼び、参照を解放します。ダイアログを閉じる処理にまとめ、閉じるボタン、背景クリック、必要ならEscキーのそれぞれから同じ後始末を呼べるようにします。Blob URLのライフサイクルは[W3C File API](https://www.w3.org/TR/FileAPI/#blob-url)にも記載されています。
 
@@ -75,13 +117,104 @@ async function showPdfPreview(href, container) {
 
 注意点として、PDFビューアの内部を一度クリックすると、Escキーがページ側の`keydown`ハンドラーに届かない場合があります。そのためEscだけに頼らず、画面上の閉じるボタンと背景クリックを用意し、プレビュー表示時に閉じ方が分かるようにします。
 
-取得サイズの上限を設ける場合、`Content-Length`だけを信用しないでください。ヘッダーがない応答や転送時の圧縮なども考慮し、実際に読み込むデータ量の制御方法を決めます。また、画面共有中に内容を隠す機能がある場合、PDFビューアの描画面までは同じ方法でマスクできないことがあります。隠す状態ではプレビューを開始しない、表示中なら閉じるなど、別の扱いが必要です。
+取得サイズの上限は、前に示した `readWithLimit()` のように、実際に読み込むデータ量で確かめます。`Content-Length`だけを信用しないでください（ヘッダーがない応答や、転送時の圧縮で値が実際の大きさと違う場合があります）。
+
+対象サイトの CSP（Content Security Policy。ページが読み込んでよいものをサイト側で制限する設定）で `frame-src` などに `blob:` が含まれていないと、iframe の表示がブロックされることがあります。その場合はプレビューをあきらめ、元のリンクからダウンロードしてもらいます。
+
+また、画面共有中に内容を隠す機能がある場合、PDFビューアの描画面までは同じ方法でマスクできないことがあります。隠す状態ではプレビューを開始しない、表示中なら閉じるなど、別の扱いが必要です。
+
+## 拡張機能としてまとめた例
+
+対象サイトの `.pdf` リンクの横に「プレビュー」ボタンを置き、押すとオーバーレイでPDFを表示する例です。フォルダに `manifest.json` と `content.js` を置きます。`matches` の `https://portal.example.com/*` は架空のURLなので、自分が使うサイトのURLに変えてください。
+
+`manifest.json`
+
+~~~json
+{
+  "manifest_version": 3,
+  "name": "添付PDFのプレビュー（サンプル）",
+  "version": "1.0",
+  "content_scripts": [
+    {
+      "matches": ["https://portal.example.com/*"],
+      "js": ["content.js"]
+    }
+  ]
+}
+~~~
+
+`content.js` は、上の `MAX_PDF_BYTES`・`readWithLimit()`・`fetchPdfBlob()`・`showPdfPreview()` を先頭に書き、その後ろに次のコードを続けます。
+
+~~~js
+// Shadow DOM のオーバーレイ。閉じるボタン・背景クリック・Esc で同じ後始末を呼ぶ
+function openOverlay(href) {
+  const host = document.createElement("div");
+  const root = host.attachShadow({ mode: "open" });
+  root.innerHTML = `
+    <style>
+      .bg { position: fixed; inset: 0; background: rgba(0,0,0,.5); z-index: 2147483647;
+            display: flex; align-items: center; justify-content: center; }
+      .box { background: #fff; width: 90vw; height: 90vh; display: flex; flex-direction: column; }
+      .bar { display: flex; justify-content: space-between; align-items: center; padding: 6px 10px; font: 14px sans-serif; }
+      .body { flex: 1; }
+      iframe { width: 100%; height: 100%; border: 0; }
+    </style>
+    <div class="bg">
+      <div class="box">
+        <div class="bar"><span class="msg">読み込み中…</span><button class="close">閉じる</button></div>
+        <div class="body"></div>
+      </div>
+    </div>`;
+  document.body.append(host);
+
+  const preview = showPdfPreview(href, root.querySelector(".body"));
+  const msg = root.querySelector(".msg");
+  preview.ready.then(
+    () => { msg.textContent = "閉じるボタンか、外側のクリックで閉じます"; },
+    (error) => { if (error.name !== "AbortError") msg.textContent = error.message; },
+  );
+
+  function close() {
+    preview.close();
+    host.remove();
+    document.removeEventListener("keydown", onKey);
+  }
+  function onKey(event) {
+    if (event.key === "Escape") close();
+  }
+  root.querySelector(".close").addEventListener("click", close);
+  root.querySelector(".bg").addEventListener("click", (event) => {
+    if (event.target === event.currentTarget) close();
+  });
+  document.addEventListener("keydown", onKey);
+  return close;
+}
+
+// 同じサイトの .pdf リンクの横に「プレビュー」ボタンを置く（元のリンクはそのまま）
+for (const link of document.querySelectorAll('a[href$=".pdf" i]')) {
+  if (new URL(link.href).origin !== location.origin) continue;
+  const button = document.createElement("button");
+  button.type = "button";
+  button.textContent = "プレビュー";
+  button.addEventListener("click", () => openOverlay(link.href));
+  link.after(" ", button);
+}
+~~~
+
+`chrome://extensions` で「デベロッパー モード」をオンにし、「パッケージ化されていない拡張機能を読み込む」でフォルダを選びます。対象サイトを開き直して、PDFリンクの横の「プレビュー」を押し、画面の上にPDFが表示されれば成功です。閉じるボタン、外側の暗い部分のクリック、Esc キーのどれでも閉じられます。
+
+2026年12月に、同じコードをテスト用のページ（ローカルのWebサーバー）で動かし、PDFがiframeに `blob:` URLで渡ること、HTMLを返すリンクではエラー表示になること、閉じたあとにオーバーレイが消えてURLが解放されることを、headless Chrome で確認しました。
 
 ## 実ブラウザーで確認する
 
 ヘッドレステストでは、小さなPDF応答を用意して、`iframe.src`が`blob:` URLか、BlobのMIMEタイプが`application/pdf`か、閉じた後にURLが解放されるかを確認できます。ただしPDFページの実際の描画やキー入力の移動は、ヘッドレスだけでは確認しにくいため、Chrome上で表示・拡大・印刷・閉じる操作を試します。
 
 Chrome拡張のコンテンツスクリプトとページの境界は[Content scriptsの公式ガイド](https://developer.chrome.com/docs/extensions/develop/concepts/content-scripts)を参照してください。SPA内でプレビュー用のボタンやモーダルを扱う場合は、[SPAの入力モーダルを安全に自動操作する](/articles/vanillajs/chrome-extension-spa-modal-automation)も関連します。
+
+## 使う場面／使わない場面
+
+- **使う場面**：自分がログインして使うサイトで、添付PDFを1件ずつ開いて中身を確認する作業が多いとき
+- **使わない場面**：PDFを大量にまとめて取得する、別のサイトのファイルを取りに行く、サイトの利用規約で拡張機能の操作が禁止されている、といった場合。CSPで埋め込みができないサイトや、数十MBを超える大きなPDFが多い場合も、通常のダウンロードで開く方が確実です
 
 ## まとめ
 

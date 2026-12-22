@@ -5,25 +5,75 @@ slug: "npx-cli-version-pinning"
 tags: ["npx", "npm", "HyperFrames", "サプライチェーン攻撃", "AI開発運用"]
 description: "版を書かないnpxは、実行のたびに最新版を取りに行きます。複数のAIチャットで作業するときの結果のズレと、公開直後の版を取り込む危険を、版の固定と一括置換、npmのmin-release-ageで抑える方法を説明します。"
 date: "2026-11-10"
+updated: "2026-12-23"
 ---
 
-手順書やAIエージェント用のスキルに`npx hyperframes init`のように版を書かずに記載すると、実行するたびに、その時点の最新版が使われます。
+手順書やAIエージェント用のスキル（AIに読ませる作業手順のファイル）に、`npx hyperframes init`のように版を書かずに記載すると、実行するたびに、その時点の最新版が使われることがあります。<Term>npx</Term>は、パッケージを入れずにその場で取得して動かすコマンドで、版を書かなければ最新版を取りに行くためです（手元にキャッシュがあればそれを使う場合もあります）。
 
-<Term>HyperFrames</Term>では、2026年11月2日から3日の2日間だけで0.9.0から0.9.9まで10回の版が公開されました。依存関係に入っていない<Term>npx</Term>実行では、次の問題が起こります。
+<Term>HyperFrames</Term>（HTMLから動画を作るツール）では、2026年11月2日から3日の2日間だけで0.9.0から0.9.9まで10回の版が公開されました（npmの公開記録、UTC）。プロジェクトの依存関係（`package.json`）に入れずにnpxで動かしていると、次の問題が起こります。
 
 - チャットごとに違う版で作業し、見た目や検証結果がずれる
 - 配布物が改ざんされた場合、公開直後の版をそのまま実行してしまう
 
-後者は<Term>サプライチェーン攻撃</Term>への備えです。手元のPCにSNSの認証トークンなどがある場合は、特に影響が大きくなります。
+後者は<Term>サプライチェーン攻撃</Term>（配布元のパッケージに悪意のあるコードを混ぜる攻撃）への備えです。この種の攻撃は、公開から数時間から数日で見つかって取り下げられることが多いため、公開直後の版を避けるだけでも危険を減らせます。手元のPCにSNSやクラウドの認証トークンなどがある場合は、特に影響が大きくなります。
+
+**この記事の前提**
+
+- 対象：npxで動かすCLIを、手順書やAIエージェントのスキルに書いて、複数のチャットで使っている人
+- 必要なもの：Node.jsとnpm。後半の`min-release-age`はnpm 11.10.0以降の機能です
+- 動かす場所：手元のPCのターミナル（PowerShellやbash）
+- 確認した時期：2026年11月から12月（npm 11.19、HyperFrames 0.9系）。例ではHyperFramesを使いますが、npxで動かすほかのCLIでも同じです
 
 ## 指示の中の版を固定する
 
-まず、手順書やスキルに書かれたコマンドに版を付けます。件数が多い場合は、機械的に置換します。この事例では、56ファイル・349か所を<Term>Node.js</Term>で置換しました。
+まず、手順書やスキルに書かれたコマンドに版を付けます。件数が多い場合は、機械的に置換します。筆者の例では、56ファイル・349か所を<Term>Node.js</Term>のスクリプトで置換しました。
+
+次のスクリプトは、指定したフォルダの下の`.md`ファイルをすべて読み、`npx hyperframes`と`npx -y hyperframes`を`hyperframes@0.9.9`に置き換えます。すでに`@0.9.8`のように版があるものと、`hyperframes-registry`のような別のパッケージ名は置き換えません。
 
 ~~~js
-const re = /npx (-y )?hyperframes(?![@\w-])/g; // すでに@版があるもの、別名は除く
+// 使い方: node pin-version.mjs <フォルダ>   （.md ファイルの中の npx hyperframes に版を付ける）
+import { readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 
-const pinned = text.replace(re, (_, y) => "npx " + (y || "") + "hyperframes@0.9.9");
+const VERSION = "0.9.9";
+const re = /npx (-y )?hyperframes(?![@\w-])/g; // すでに@版があるもの、別名（hyperframes-xxx）は除く
+
+function* mdFiles(dir) {
+  for (const e of readdirSync(dir, { withFileTypes: true })) {
+    const p = join(dir, e.name);
+    if (e.isDirectory()) yield* mdFiles(p);
+    else if (e.name.endsWith(".md")) yield p;
+  }
+}
+
+let files = 0, places = 0;
+for (const file of mdFiles(process.argv[2] ?? ".")) {
+  const text = readFileSync(file, "utf8");
+  const count = (text.match(re) ?? []).length;
+  if (count === 0) continue;
+  const pinned = text.replace(re, (_, y) => "npx " + (y || "") + `hyperframes@${VERSION}`);
+  writeFileSync(file, pinned);
+  files++; places += count;
+}
+console.log(`${files}ファイル・${places}か所を置き換えました`);
+~~~
+
+`pin-version.mjs`として保存し、`node pin-version.mjs 手順書のフォルダ`で実行します。ファイルを直接書き換えるので、先にGitでコミットするか、フォルダをコピーしておきます。たとえば次のような行が、
+
+~~~text
+npx hyperframes init
+npx -y hyperframes render
+npx hyperframes@0.9.8 check
+npx hyperframes-registry add
+~~~
+
+次のようになれば成功です。もう一度実行すると「0ファイル・0か所」と出ます。
+
+~~~text
+npx hyperframes@0.9.9 init
+npx -y hyperframes@0.9.9 render
+npx hyperframes@0.9.8 check
+npx hyperframes-registry add
 ~~~
 
 置換のあとは、指示の側にも「版を書かないnpx、`@latest`、自動アップグレードは使わない」と書いておきます。ツール自身のガイドに「upgradeで上げる」という手順があると、AIエージェントはそれに従ってしまうためです。
@@ -32,12 +82,12 @@ const pinned = text.replace(re, (_, y) => "npx " + (y || "") + "hyperframes@0.9.
 
 固定したままでは更新が止まるので、上げる条件を決めます。
 
-1. 公開から7日以上たった版を選ぶ
+1. 公開から7日以上たった版を選ぶ（7日は目安です。問題のある版が見つかって取り下げられるまでの時間を待つ、という考え方です）
 2. 1つの制作物だけで`check`と`render`を試す
 3. 問題がなければ全体の指定を更新する
 4. 版を上げる作業は、並行して動く複数のチャットのうち1つだけが担当する
 
-公開日時は次のコマンドで確認できます。
+各版の公開日時は次のコマンドで確認できます。`"0.9.9": "2026-11-03T16:53:37.233Z"`のように、版ごとの公開日時（UTC）が出ます。
 
 ~~~bash
 npm view hyperframes time --json
@@ -45,7 +95,7 @@ npm view hyperframes time --json
 
 ## npmのmin-release-ageを使う
 
-<Term>npm</Term> 11には、公開から指定日数がたっていない版を入れない`--min-release-age`があります（npm 11.19で確認）。
+<Term>npm</Term>には、公開から指定日数がたっていない版を入れない`--min-release-age`があります。npm 11.10.0で追加された機能で、単位は日です（この記事ではnpm 11.19で確認）。`--dry-run`を付けると、実際には入れずに、どの版が選ばれるかだけを確かめられます。
 
 ~~~bash
 npm install hyperframes --dry-run --min-release-age=7   # 7日以上前の最新版が選ばれる
@@ -54,7 +104,7 @@ npm install hyperframes --dry-run                       # 公開直後を含む�
 
 PC全体で有効にする場合は`npm config set min-release-age 7`、元に戻す場合は`npm config delete min-release-age`を使います。設定の詳細は[npmの公式ドキュメント](https://docs.npmjs.com/cli/v11/using-npm/config)で確認してください。
 
-注意点として、固定している版がまだ公開から7日未満の場合、この設定と両立せず、該当する版がないというエラーになります。今回は明示的な固定だけを先に適用しました。固定した版が十分に古くなってから設定を有効にすると、両方の効果を得られます。
+注意点として、固定している版がまだ公開から7日未満の場合、この設定と両立しません。筆者の環境では、該当する版がないというエラーになりました。その場合は、版の固定だけを先に行い、固定した版が十分に古くなってから設定を有効にすると、両方の効果を得られます。
 
 ## 固定後の確認
 
@@ -64,6 +114,12 @@ PC全体で有効にする場合は`npm config set min-release-age 7`、元に�
 npx hyperframes@0.9.9 --version
 npx hyperframes@0.9.9 check
 ~~~
+
+## 使う場面と使わない場面
+
+- 使う場面：手順書やAIのスキルに書いたnpxコマンドを、複数の人やチャットが別々の時間に実行するとき。版が頻繁に上がるツールほど効果があります
+- 向かない場面：1つのプロジェクトの中だけで使うツール。この場合は`npm install -D hyperframes@0.9.9`で依存関係に入れ、`package-lock.json`で版を固定する方が確実です
+- 固定した版は自動では上がりません。不具合の修正や安全上の修正を取り込むため、上の手順で定期的に版を上げる担当を決めておきます
 
 ## 関連記事
 
