@@ -5,58 +5,225 @@ slug: "python-stdlib-json-local-app"
 tags: ["Python", "http.server", "JSON", "JavaScript", "ローカルアプリ", "bat"]
 description: "個人用の管理ツールを、インストールもビルドも不要で作る構成です。Pythonのhttp.serverにAPIを2つ足し、データはAIも直接読めるJSONファイルに保存します。版番号による上書き事故の防止や、応答が返らなくなる落とし穴も説明します。"
 date: "2026-11-25"
+updated: "2026-12-23"
 ---
 
 手続きやタスクの台帳のような個人用の管理ツールを、インストールもビルドも不要で作りたいときの構成です。
 
-ブラウザの<Term>localStorage</Term>に保存すると、AIがデータを読めず、バックアップもしにくくなります。そこで、データはAIも直接読んで書き換えられるJSONファイルにしました。
+ブラウザの<Term>localStorage</Term>に保存すると、データはブラウザの中にしまわれるため、AIがファイルとして読めず、バックアップもしにくくなります。そこで、データはAIも直接読んで書き換えられるJSONファイルにします。画面はブラウザ、保存は自分のPCで動く小さなPythonのサーバーが受け持ちます。
+
+**この記事の前提**
+
+- 対象：自分用の台帳やToDoのような小さなツールを、ブラウザの画面で手早く作りたい人
+- 必要なもの：Windows と Python 3.7 以降（`ThreadingHTTPServer` が 3.7 で入りました）。`pip install` で足すものはありません
+- 動かす場所：自分のPCだけ（`127.0.0.1` で待ち受けるので、ほかのPCからはつながりません）
+- 確認した時期：2026年12月（Python 3.12）
 
 ## 構成
 
-- **サーバー**：<Term>Python</Term>の`http.server`の`SimpleHTTPRequestHandler`を継承し、`GET`と`PUT`の`/api/tasks`だけを足す。`pip install`は不要
-- **画面**：素のHTMLとES Modules。期限の判定などの計算は純粋関数に分け、Node.jsでテストする
+- **サーバー**：<Term>Python</Term>の`http.server`にある`SimpleHTTPRequestHandler`（フォルダの中のファイルをそのまま返す部品）を継承し、`GET`と`PUT`の`/api/tasks`だけを足す
+- **画面**：素のHTMLと<Term>ES Modules</Term>。期限の判定などの計算は、画面に触らない関数（純粋関数）に分け、Node.jsでテストする
+- **データ**：`data/tasks.json`。画面のファイルとは別のフォルダに置く
 - **起動**：`.bat`（ASCIIとCRLF）からPowerShellのスクリプト（UTF-8 BOM付き）を呼び、サーバーを最小化したウィンドウで起動し、ポートの応答を待ってからブラウザを開く
 
-## サーバーの要点
+フォルダは次の形にします。
+
+~~~text
+mytasks/
+  server.py          … 下のサーバー
+  public/
+    index.html       … 画面（ブラウザに配るのはこのフォルダだけ）
+  data/
+    tasks.json       … データ（最初の保存で作られる）
+    backup/          … 保存のたびに控えが残る
+~~~
+
+## サーバーのコード
+
+`server.py` として保存します。これだけで、画面の配信と、データの読み書きの両方ができます。
 
 ~~~python
+import json
+import os
+import shutil
+import threading
+from datetime import datetime
+from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
+from pathlib import Path
+
+BASE = Path(__file__).resolve().parent
+APP_DIR = BASE / "public"                  # 画面（HTML・JS）だけを置く
+DATA_FILE = BASE / "data" / "tasks.json"   # 配信するフォルダの外に置く
+BACKUP_DIR = BASE / "data" / "backup"
+KEEP_BACKUPS = 10
+LOCK = threading.Lock()                    # 同時に2つの保存が来ても順番に処理する
+
+
+def read_data():
+    if not DATA_FILE.exists():
+        return {"rev": 0, "tasks": []}
+    return json.loads(DATA_FILE.read_text(encoding="utf-8"))
+
+
+def write_data(data):
+    DATA_FILE.parent.mkdir(parents=True, exist_ok=True)
+    if DATA_FILE.exists():                 # 書く前に日時付きの控えを残す
+        BACKUP_DIR.mkdir(exist_ok=True)
+        stamp = datetime.now().strftime("%Y%m%d-%H%M%S-%f")
+        shutil.copy2(DATA_FILE, BACKUP_DIR / f"tasks-{stamp}.json")
+        for old in sorted(BACKUP_DIR.glob("tasks-*.json"))[:-KEEP_BACKUPS]:
+            old.unlink()
+    tmp = DATA_FILE.with_suffix(".tmp")    # 一時ファイルに書いてから置き換える
+    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+    os.replace(tmp, DATA_FILE)
+
+
 class Handler(SimpleHTTPRequestHandler):
     def __init__(self, *a, **kw):
         super().__init__(*a, directory=str(APP_DIR), **kw)  # 配信元を固定する
 
+    def end_headers(self):
+        self.send_header("Cache-Control", "no-store")       # 古いJSを残さない
+        super().end_headers()
+
+    def do_GET(self):
+        if self.path == "/api/tasks":
+            return self._json(200, read_data())
+        return super().do_GET()
+
     def do_PUT(self):
-        length = int(self.headers["Content-Length"])
-        incoming = json.loads(self.rfile.read(length))
-        current = read_data()
-        if incoming.get("rev") != current.get("rev"):         # 版番号で上書き事故を防ぐ
-            return self._json(409, {"error": "別の場所で更新されています"})
-        incoming["rev"] = current["rev"] + 1
-        write_data(incoming)  # 控えを残してから、一時ファイルに書いて os.replace
+        if self.path != "/api/tasks":
+            return self.send_error(404)
+        length = int(self.headers.get("Content-Length", 0))
+        try:
+            incoming = json.loads(self.rfile.read(length))
+        except ValueError:
+            return self._json(400, {"error": "JSONとして読めません"})
+        if not isinstance(incoming, dict):
+            return self._json(400, {"error": "オブジェクトを送ってください"})
+        with LOCK:
+            current = read_data()
+            if incoming.get("rev") != current.get("rev"):  # 版番号で上書き事故を防ぐ
+                return self._json(409, {"error": "別の場所で更新されています",
+                                        "rev": current.get("rev")})
+            incoming["rev"] = current.get("rev", 0) + 1
+            write_data(incoming)
         return self._json(200, incoming)
 
-ThreadingHTTPServer(("127.0.0.1", 8765), Handler).serve_forever()  # 自分のPCからだけ
+    def _json(self, status, obj):
+        body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
+        self.send_response(status)
+        self.send_header("Content-Type", "application/json; charset=utf-8")
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        self.wfile.write(body)
+
+    def log_message(self, fmt, *args):
+        if "/api/" in str(args[0]):        # args[0] は数値のこともあるので str() で包む
+            super().log_message(fmt, *args)
+
+
+if __name__ == "__main__":
+    print("http://127.0.0.1:8765/ で起動しました（Ctrl+C で止まります）")
+    ThreadingHTTPServer(("127.0.0.1", 8765), Handler).serve_forever()  # 自分のPCからだけ
+~~~
+
+`ThreadingHTTPServer` は、要求ごとに別のスレッドで動きます。保存の「読む → 版を比べる → 書く」の間に別の保存が割り込まないよう、`LOCK` で囲んでいます。
+
+## 画面のコード
+
+`public/index.html` として保存します。読み込んだデータを一覧にし、ボタンで1件足して保存するだけの最小の画面です。
+
+~~~html
+<!doctype html>
+<meta charset="utf-8">
+<title>タスク台帳</title>
+<ul id="list"></ul>
+<button id="add">「書類を出す」を足して保存</button>
+<p id="msg"></p>
+<script type="module">
+let data;
+async function load() {
+  data = await (await fetch("/api/tasks")).json();
+  document.querySelector("#list").innerHTML =
+    data.tasks.map(t => `<li>${t.title}</li>`).join("");
+  document.querySelector("#msg").textContent = `版 ${data.rev}`;
+}
+async function save() {
+  const res = await fetch("/api/tasks", {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(data),   // 読み込んだときの rev がそのまま入る
+  });
+  if (res.status === 409) {
+    document.querySelector("#msg").textContent =
+      "別の場所で更新されています。読み込み直してから、もう一度保存してください。";
+    return;
+  }
+  data = await res.json();
+  await load();
+}
+document.querySelector("#add").onclick = () => {
+  data.tasks.push({ title: "書類を出す" });
+  save();
+};
+load();
+</script>
+~~~
+
+この例では、一覧に出すタスク名をそのまま HTML に入れています。自分しか使わない前提の簡略化です。ほかの人が書いた文字を表示するなら、`textContent` で入れてください。
+
+## 動かし方と、うまく動いたときの見え方
+
+1. `mytasks` フォルダでコマンドプロンプトを開き、`python -X utf8 server.py` を実行します（`-X utf8` は、Windowsでも文字コードをUTF-8にそろえる指定です）
+2. ブラウザで `http://127.0.0.1:8765/` を開きます。「版 0」と出れば、つながっています
+3. ボタンを押すと一覧に1件増え、「版 1」になります。`data/tasks.json` ができていれば、保存も成功です
+
+`tasks.json` の中身は次のようになります。AIに読ませるときも、このファイルを指定するだけです。
+
+~~~json
+{
+  "rev": 1,
+  "tasks": [
+    {
+      "title": "書類を出す"
+    }
+  ]
+}
 ~~~
 
 ## 版番号を持たせる理由
 
-アプリを開いたままAIがJSONを直接直すと、画面側の保存で上書きされて、AIの変更が消えます。データに`rev`（版番号）を持たせ、`PUT`のときに版が違えば409を返します。画面は読み込み直しを促します。
+アプリを開いたままAIがJSONを直接直すと、画面側の保存で上書きされて、AIの変更が消えます。データに`rev`（版番号）を持たせ、`PUT`のときに版が違えば409（競合）を返します。画面は読み込み直しを促します。
+
+<figure>
+  <img src="/articles/python-windows/python-stdlib-json-local-app/rev-conflict.png" alt="画面がrev 3を読み込んだ後にAIがファイルを直してrev 4にし、画面がrev 3のまま保存すると409で断られ、読み込み直してから保存するとrev 5になる流れを示したシーケンス図" />
+  <figcaption>画面は読み込んだときの rev を付けて保存します。その間に AI が rev を上げていれば、サーバーは 409 を返して保存しません。</figcaption>
+</figure>
+
+この仕組みが働くのは、**ファイルを直す側も rev を1つ上げる**ときだけです。AIに直してもらうときは「直したら `rev` を1つ増やして」と一緒に頼みます。rev を変えずに直すと、サーバーは食い違いに気づけません。
 
 ## つまずきどころ
 
-- **ログ出力で接続が切れる**：`log_message`を上書きして`args[0]`で絞り込んでいたところ、`send_error(404)`のときは`args[0]`が数値で、`"/api/" in args[0]`がTypeErrorになりました。応答を返さずに接続が切れます。`str(args[0])`にします
+- **ログ出力で接続が切れる**：`log_message`を上書きして`args[0]`で絞り込むと、ふつうの要求では`args[0]`が要求の行（文字列）ですが、`send_error(404)`のときは数値の404になります。`"/api/" in args[0]`がTypeErrorになり、`send_error`は応答を送る前にログを出すため、応答を返さずに接続が切れます。上のコードのように`str(args[0])`にします
 - **`hidden`属性が効かない**：CSSで`display: grid`などを付けた要素は、`hidden`属性を付けても表示されたままです。`[hidden] { display: none !important }`を最初に書きます
-- **`.bat`をbashで作るとき**：`printf`の書式に`\v1.0`のような文字列が入ると、垂直タブになります。`printf '%s\r\n' '行1' '行2'`のように、行は引数として渡します
+- **`.bat`をbashで作るとき**：`printf`の書式に`\v1.0`のような文字列が入ると、`\v`が垂直タブ（制御文字）に変わります。`printf '%s\r\n' '行1' '行2'`のように、行は引数として渡します
 
 ## そのほかの工夫
 
-- データのフォルダは静的配信から外し、API以外から読めないようにする
-- `Cache-Control: no-store`を付けて、古いJavaScriptが残らないようにする
+- データのフォルダは配信するフォルダ（`public`）から外し、API以外から読めないようにする
+- `Cache-Control: no-store`を付けて、画面のJavaScriptを直したのに古い版が使われ続けることを防ぐ
 - 書き込みは一時ファイルに書いてから`os.replace`で置き換え、途中で落ちてもJSONが壊れないようにする
-- 書き込みの前に、日時付きの控えを残す（最新の数件）
-- Pythonは`-X utf8`で起動し、Windowsでも文字コードをUTF-8にそろえる
+- 書き込みの前に、日時付きの控えを残す（上のコードでは最新の10件）
 - 画面の確認は、`chrome --headless=new --virtual-time-budget=4000 --screenshot=out.png URL`で撮る。詳細パネルなどは`#open=ID`のようなハッシュで開けるようにしておくと撮影しやすい
+
+## 使う場面／使わない場面
+
+- **使う場面**：自分ひとりが自分のPCで使う台帳やToDo。データをAIに読ませたり直させたりしたいときや、ファイルごとバックアップしたいとき
+- **使わない場面**：複数の人が同時に使うツールや、ほかのPCから開くツール。`http.server` は公式ドキュメントで本番向けではないとされており、認証もありません。その場合は、Webフレームワークとデータベースを使う構成を検討します
+- **データが大きくなったとき**：保存のたびに全体を書き直すので、件数が増えて保存が重く感じるようになったら、SQLite（Python標準の`sqlite3`）へ移すことを考えます
 
 ## 関連記事
 
 - [文章の書き直しを確認するページ：左右の差分、コピー、採用の履歴](/articles/vanillajs/text-rewrite-review-diff-page)
-- [PowerShellスクリプトとbatランチャーの文字コード・改行コード対策](/articles/powershell/bat-ps1-encoding-line-ending)
+- [ps1の文字化けとbatの改行コードの対策（PowerShell 5.1）](/articles/powershell/bat-ps1-encoding-line-ending)

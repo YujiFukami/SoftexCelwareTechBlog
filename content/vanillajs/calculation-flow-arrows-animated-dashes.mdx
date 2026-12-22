@@ -5,11 +5,19 @@ slug: "calculation-flow-arrows-animated-dashes"
 tags: ["Vanilla JS", "SVG", "学習UI", "計算過程の可視化", "ベジェ曲線", "CSSアニメーション"]
 description: "表に並んだ数字が「どの数字から、どう計算されたか」を、番号・矢印・流れる点線で見せる学習UIの作り方です。計算と画面を分ける設計、線が重ならない弧の決め方、矢じりの向きの直し方をまとめます。"
 date: "2026-12-08"
+updated: "2026-12-23"
 ---
 
 計算の過程を表にして並べても、学ぶ人には「この数字はどこから来たのか」が分かりません。式を横に書いても、表のどのマスを使ったかまでは追えません。
 
 この記事では、表のすべての数字に番号を付け、元の数字から計算された数字へ矢印を引き、押した数字だけを**流れる点線**で強調する仕組みを紹介します。曲面や補間の学習ツールで、作り直しを重ねて固めた形です。
+
+**この記事の前提**
+
+- 対象：計算の過程を表で見せる学習用の画面や、計算ツールを作っている人
+- 必要な知識：HTML の表、SVG の `path`（ベジェ曲線の `C` 命令）、JavaScript の基本
+- 動かす場所：ブラウザ。ライブラリは使いません。記事中の型付きのコードは TypeScript での抜粋で、最後の「動く最小の例」は HTML ファイル1つで動きます
+- 確認した時期：2026年12月（デスクトップ版の Chrome）
 
 ## できること
 
@@ -28,7 +36,7 @@ date: "2026-12-08"
 
 ### 数字1つをノード1つにした一覧を先に作る
 
-画面は描かず、まず「数字1つ＝ノード1つ」の一覧を作ります。テストはこの一覧だけに対して行います。
+画面は描かず、まず「数字1つ＝ノード1つ」の一覧を作ります。ノードは、値と「どの数字から計算したか」を持つ、数字1つ分の記録です。テストはこの一覧だけに対して行います。
 
 ~~~ts
 type Grp = 'in' | 'step1' | 'step2' | 'result'; // 数字の種類（色・段に使う）
@@ -96,6 +104,11 @@ const cell = (id: string, cls = '') => {
 
 ポイントは、**遠いものほど大きくふくらませる**ことです。同じ列・同じ行の線が入れ子の弧になり、重なりません。ふくらみを一定にすると、全部の弧が同じ所を通って1本の線に見えてしまいます。
 
+<figure>
+  <img src="/articles/vanillajs/calculation-flow-arrows-animated-dashes/arc-shape-compare.png" alt="左は同じ列の4つの数字から計算先へ引いた弧の比較で、ふくらみが一定だと4本が重なり、距離に比例させると入れ子になる。右は斜めの矢印の比較で、2つ目の制御点を終点の真上に置くと線が最後に折れて真下向きに刺さり、1つ目の制御点から終点への向きに置くと斜めの流れのまま矢じりが向く" />
+  <figcaption>左の2つが弧のふくらみ、右の2つが矢じりの向き（次の節）の比べです。どちらも記事の式で描いています（ヘッドレスの Chrome で描画）。</figcaption>
+</figure>
+
 ### 矢じりを線の流れに合わせる
 
 SVG の `marker orient="auto"` は、線の終わりの接線の向きに矢じりを向けます。2つ目の制御点 c2 を真上や真横に置くと、矢じりが真下・真横を向き、斜めに来た線と合いません。そこで c2 を「c1 から終点へ向かう向き」の上に置き直します。
@@ -106,7 +119,7 @@ const vx = ex - c1x, vy = ey - c1y, vl = Math.hypot(vx, vy) || 1;
 const c2x = ex - vx / vl * L, c2y = ey - vy / vl * L;
 ~~~
 
-矢じりは、数字の種類ごとの色で `<marker id="ah-<grp>">` を1つずつ作ります。
+`L` は、終点から c2 までの距離です。線の長さの35%（短い線でも最低12px）にしています。矢じりは、数字の種類ごとの色で `<marker id="ah-<grp>">` を1つずつ作ります。
 
 ### どの線を引くか
 
@@ -163,6 +176,135 @@ path.an { stroke-dasharray: 7 5; animation: flowdash .9s linear infinite; }
 - 0 を省かないと線が数百本になり、何も読めません。省いても全体は多いので、段ごとの切り替えは必須です。
 - 添え字を2つ重ねた書き方（`N_{i,p}` など）は、初学者には読めません。「u の効き：1番・2次」のように言葉で名前を付けます。
 - 線が数百本あるときは、要素を1本ずつ足すより、`innerHTML` で SVG をまとめて作る方が速いです。
+- 線の見た目を `path { fill: none; }` のように書くと、`<marker>` の中の矢じりの `path` にも効き、矢じりが消えます（CSS の指定は `fill="..."` 属性より強いため）。`svg.fl > path` のように、線だけに効く書き方にします。
+
+## 動く最小の例
+
+ここまでの部品（ノードの一覧・`data-n`・弧の形・矢じり・動く点線・強調）を、「単価 × 数量 ＝ 小計、小計の合計」という小さな計算にまとめた例です。段の切り替え、さかのぼり、写しは省いています。次の内容を `flow-demo.html` として保存し、ブラウザで開きます。
+
+~~~html
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>計算の流れの矢印（最小例）</title>
+<style>
+  body { font-family: sans-serif; margin: 24px; }
+  .calc { position: relative; display: inline-block; padding: 24px 48px 24px 8px; }
+  table { border-collapse: separate; border-spacing: 28px 22px; }
+  td.nd { position: relative; min-width: 72px; padding: 10px 12px; border: 1px solid #ccc;
+          border-radius: 6px; text-align: right; cursor: pointer; background: #fff; }
+  td.sel { outline: 3px solid #f97316; background: #fff7ed; }
+  td.src { outline: 2px dashed #f97316; }
+  td.dst { outline: 2px dotted #f97316; }
+  .bd { position: absolute; left: -10px; top: -10px; width: 20px; height: 20px; border-radius: 50%;
+        color: #fff; font-size: 12px; line-height: 20px; text-align: center; }
+  .g-in { background: #2563eb; } .g-mid { background: #16a34a; } .g-result { background: #dc2626; }
+  svg.fl > path { fill: none; stroke-width: 1.6; opacity: .35; }
+  svg.fl > path.an { opacity: 1; stroke-width: 2.4; stroke-dasharray: 7 5; animation: flowdash .9s linear infinite; }
+  @keyframes flowdash { to { stroke-dashoffset: -24; } }
+  @media (prefers-reduced-motion: reduce) { svg.fl > path.an { animation: none; } }
+  #fx { margin-top: 8px; padding: 8px 12px; background: #f1f5f9; min-height: 1.5em; }
+</style>
+</head>
+<body>
+<div class="calc" id="box">
+  <svg class="fl" style="position:absolute;left:0;top:0;pointer-events:none;overflow:visible;z-index:2"></svg>
+  <div id="tbl"></div>
+</div>
+<div id="fx">数字を押すと、作り方がここに出ます。</div>
+<script>
+// 1. 計算しながらノードを作る（数字1つ＝ノード1つ）
+const N = {}, order = [];
+function add(id, val, grp, src, fx) { N[id] = { id, val, grp, src, fx }; order.push(id); }
+const circled = n => String.fromCharCode(0x2460 + n - 1);       // 1 → ①
+const ref = id => circled(N[id].no) + N[id].val;                  // ①120 の形
+add('p1', 120, 'in', [], () => '入力値');
+add('q1', 3, 'in', [], () => '入力値');
+add('s1', 120 * 3, 'mid', ['p1', 'q1'], () => ref('p1') + ' × ' + ref('q1') + ' = 360');
+add('p2', 80, 'in', [], () => '入力値');
+add('q2', 5, 'in', [], () => '入力値');
+add('s2', 80 * 5, 'mid', ['p2', 'q2'], () => ref('p2') + ' × ' + ref('q2') + ' = 400');
+add('t', 360 + 400, 'result', ['s1', 's2'], () => ref('s1') + ' + ' + ref('s2') + ' = 760');
+order.forEach((id, i) => { N[id].no = i + 1; });                 // 全部作ってから番号を振る
+
+// 2. 表のマスとノードを data-n で結ぶ
+const cell = id => '<td class="nd" data-n="' + id + '"><span class="bd g-' + N[id].grp + '">'
+                 + N[id].no + '</span>' + N[id].val + '</td>';
+document.getElementById('tbl').innerHTML = '<table>'
+  + '<tr><th>単価</th><th>数量</th><th>小計</th></tr>'
+  + '<tr>' + cell('p1') + cell('q1') + cell('s1') + '</tr>'
+  + '<tr>' + cell('p2') + cell('q2') + cell('s2') + '</tr>'
+  + '<tr><td></td><th>合計</th>' + cell('t') + '</tr></table>';
+
+// 3. 線の形を決める（遠いほど大きくふくらませ、矢じりの向きを流れに合わせる）
+const box = document.getElementById('box'), svg = box.querySelector('svg');
+function rectOf(id) {
+  const b = box.getBoundingClientRect(), r = box.querySelector('[data-n="' + id + '"]').getBoundingClientRect();
+  return { l: r.left - b.left, t: r.top - b.top, w: r.width, h: r.height,
+           cx: r.left - b.left + r.width / 2, cy: r.top - b.top + r.height / 2 };
+}
+function pathOf(a, b) {
+  let sx, sy, ex, ey, c1x, c1y;
+  const dist = Math.hypot(b.cx - a.cx, b.cy - a.cy);
+  if (Math.abs(b.cx - a.cx) < a.w * 0.6) {            // 同じ列の上下：右へふくらむ弧
+    const k = 8 + dist * 0.14;
+    sx = a.l + a.w; sy = a.cy; ex = b.l + b.w; ey = b.cy; c1x = sx + k; c1y = sy;
+  } else if (Math.abs(b.cy - a.cy) < a.h * 0.6) {     // 同じ行の左右：上へふくらむ弧
+    const k = 7 + dist * 0.12;
+    sx = a.cx; sy = a.t; ex = b.cx; ey = b.t; c1x = sx; c1y = sy - k;
+  } else if (b.cx > a.cx) {                           // 右にある：右の辺 → 左の辺
+    sx = a.l + a.w; sy = a.cy; ex = b.l; ey = b.cy; c1x = sx + 30; c1y = sy;
+  } else {                                            // 左にある：左の辺 → 右の辺
+    sx = a.l; sy = a.cy; ex = b.l + b.w; ey = b.cy; c1x = sx - 30; c1y = sy;
+  }
+  const L = Math.max(12, Math.hypot(ex - sx, ey - sy) * 0.35);
+  const vx = ex - c1x, vy = ey - c1y, vl = Math.hypot(vx, vy) || 1;
+  const c2x = ex - vx / vl * L, c2y = ey - vy / vl * L;
+  return 'M' + sx + ',' + sy + ' C' + c1x + ',' + c1y + ' ' + c2x + ',' + c2y + ' ' + ex + ',' + ey;
+}
+
+// 4. 線を引く（押した数字につながる線だけ動く点線にする）
+const COLOR = { in: '#2563eb', mid: '#16a34a', result: '#dc2626' };
+let sel = null;
+function lines() {
+  svg.setAttribute('width', box.scrollWidth); svg.setAttribute('height', box.scrollHeight);
+  let html = '<defs>' + Object.keys(COLOR).map(g => '<marker id="ah-' + g + '" viewBox="0 0 10 10" refX="9" refY="5"'
+    + ' markerWidth="4" markerHeight="4" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="' + COLOR[g]
+    + '"/></marker>').join('') + '</defs>';
+  for (const t of order) for (const s of N[t].src) {
+    const on = sel && (t === sel || s === sel);
+    html += '<path class="' + (on ? 'an' : '') + '" d="' + pathOf(rectOf(s), rectOf(t)) + '" stroke="'
+          + COLOR[N[s].grp] + '" marker-end="url(#ah-' + N[s].grp + ')"/>';
+  }
+  svg.innerHTML = html;                                 // まとめて作る方が速い
+  box.querySelectorAll('[data-n]').forEach(td => {
+    const id = td.dataset.n;
+    td.classList.toggle('sel', id === sel);
+    td.classList.toggle('src', !!sel && N[sel].src.includes(id));
+    td.classList.toggle('dst', !!sel && N[id].src.includes(sel));
+  });
+  document.getElementById('fx').textContent = sel ? circled(N[sel].no) + '：' + N[sel].fx() : '数字を押すと、作り方がここに出ます。';
+}
+box.addEventListener('click', e => {
+  const td = e.target.closest('[data-n]');
+  sel = td && td.dataset.n !== sel ? td.dataset.n : null;
+  lines();
+});
+new ResizeObserver(() => lines()).observe(box);
+if (location.hash) sel = location.hash.slice(1);       // 確認用：flow-demo.html#s1 で s1 を押した状態にする
+lines();
+</script>
+</body>
+</html>
+~~~
+
+開くと、7つの数字に①〜⑦の番号が付き、薄い矢印が引かれます。小計の「360」を押すと、①120 と ②3 から来る線と、合計 ⑦760 へ向かう線が動く点線になり、下の枠に「③：①120 × ②3 = 360」と出れば成功です。もう一度押すと強調が消えます。この例は記事のコードを JavaScript に直し、型と一部の機能を省いたものです。
+
+## 使う場面・向かない場面
+
+- **向く場面**：手計算の順に表が並び、1つの数字が別の表の数字から計算される題材（補間、行列、漸化式、動的計画法など）を、学ぶ人に追ってもらいたいとき
+- **向かない場面**：数字が数千個ある表や、結果だけ分かればよい業務の画面。線が読めないほど増えるか、そもそも過程を見せる必要がありません。式を1行見せれば足りるときは、[計算表のセルをクリックして式と代入値を確認できるUI](/articles/vanillajs/clickable-calculation-cell-detail)の方が手軽です
 
 ## ほかの計算への使い方
 
@@ -178,7 +320,7 @@ path.an { stroke-dasharray: 7 5; animation: flowdash .9s linear infinite; }
 
 手順は「計算関数の中で、値を出すたびにノードを作る形に書き直す」「最後の値が元の関数と同じかをテストする」「表の HTML を `cell(id)` で並べる」の3つです。
 
-Excel の数式も、セルをノード、参照しているセルを `src` とみなせば同じグラフになります。アドインの作業ウィンドウに WebView2 を置けば、この HTML と JavaScript をそのまま使えます。
+Excel の数式も、セルをノード、参照しているセルを `src` とみなせば同じグラフになります。Office アドインの作業ウィンドウ（画面の横に出る HTML の枠。Windows では WebView2 で表示されます）でも、この HTML と JavaScript をほぼそのまま使えるはずです。
 
 スプライン補間の計算過程は、[スプライン補間学習計算ツール](/tools/spline-study)でも確かめられます。
 

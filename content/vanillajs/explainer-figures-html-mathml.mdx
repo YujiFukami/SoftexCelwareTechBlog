@@ -5,16 +5,24 @@ slug: "explainer-figures-html-mathml"
 tags: ["HTML", "MathML", "CSS", "Node.js", "多言語", "SEO"]
 description: "Excelで作った説明図や数式の画像は、拡大でぼやけ、中の文字が検索に拾われず、多言語化のたびに作り直しになります。静的ページの生成スクリプトで、図をHTMLとCSSのマス目に、数式をMathMLに置き換える方法と、表示が崩れる点の直し方を説明します。"
 date: "2026-12-03"
+updated: "2026-12-23"
 ---
 
-Webアプリの技術解説ページに、Excelで作った説明図を画像として貼っていました。画像の図には、次の問題があります。
+Webアプリの技術解説ページに、Excelなどで作った説明図を画像として貼ることがあります。画像の図には、次の問題があります。
 
 - 拡大するとぼやける
 - 図の中の文字が、検索エンジンに拾われない
 - 多言語化のたびに、図を作り直す必要がある
 - 行列などの数式も、画像では読み取れず、直しにくい
 
-そこで、図と数式を画像ではなく、HTMLと<Term>MathML</Term>で生成することにしました。
+この記事では、図と数式を画像ではなく、HTMLと<Term>MathML</Term>（数式をHTMLのようなタグで書く、ブラウザ標準の書き方）で生成する方法と、表示が崩れる点の直し方を説明します。
+
+**この記事の前提**
+
+- 対象：静的なHTMLページを生成するスクリプトで、技術解説や学習ページを作っている人
+- 必要なもの：Node.js（例は依存パッケージなしで動きます）と、MathML Core に対応したブラウザ
+- 動かす場所：生成スクリプトはターミナルで `node` で実行し、できたHTMLをブラウザで開きます
+- 確認した時期：2026年12月（デスクトップ版の Chrome）
 
 ## 本文には目印だけを書く
 
@@ -24,29 +32,120 @@ Webアプリの技術解説ページに、Excelで作った説明図を画像と
 - 生成時に、図は`<figure>`（HTMLとCSSで描いたマス目）に、数式は`<math display="block">`（MathML）に置き換える
 - 図の番号は、出てきた順に自動で振る
 
+目印はHTMLのコメントなので、置き換える前のページをそのまま開いても何も表示されず、表示が壊れません。
+
 ## 図は「1文字＝1マス」の文字列で書く
 
-パズルの盤面のような図は、1文字を1マスとして文字列で書きます（空白は未確定、`b`は黒、`.`は白、など）。部品は、1行の図、表、行列、矢印と説明、注記などを用意し、組み合わせて図を作ります。
+パズルの盤面のような図は、1文字を1マスとして文字列で書きます（空白は未確定、`b`は黒、`.`は白、など）。文字列をそのまま並べると、盤面の形がコードの上でも見えるので、間違いに気づきやすくなります。部品は、1行の図、表、行列、矢印と説明、注記などを用意し、組み合わせて図を作ります。
 
 ラベルは`L(lang, "日本語", "English")`のように持ち、同じデータから英語版の図も生成します。多言語化のときに図を作り直す必要がなくなります。
 
 ## 数式はMathMLで書く
 
-MathML Core（Chrome 109以降、Edge、Firefox、Safari）なら、外部のライブラリなしで数式を表示できます。行列、列ベクトル、分数などを組み立てる小さな関数を用意しました。
+MathML Core（ブラウザが共通で対応するMathMLの範囲。Chrome・Edge は109以降、Firefox、Safari）なら、外部のライブラリなしで数式を表示できます。行列、列ベクトル、分数などを組み立てる小さな関数を用意しておくと、本文側は目印を書くだけで済みます。
+
+## 動く最小の例
+
+目印の置き換え、1文字＝1マスの図、図番号、日本語と英語の切り替え、MathMLの行列をまとめた例です。表や矢印などの部品は省いています。次の2つのファイルを同じフォルダに保存します。
+
+`gen.mjs`（生成スクリプト）
+
+~~~js
+// 本文の目印を、図（HTMLのマス目）と数式（MathML）に置き換える最小の例
+import { readFileSync, writeFileSync } from "node:fs";
+
+const L = (lang, ja, en) => (lang === "en" ? en : ja);
+
+// 図：1文字＝1マス（b=黒、.=白、空白=未確定）
+const FIGS = {
+  initial: (lang) => ({
+    rows: ["b.b ", " bb.", "..b "],
+    caption: L(lang, "最初の盤面", "Initial board"),
+  }),
+};
+function figureHtml(fig, no, lang) {
+  const cls = { b: "k", ".": "w", " ": "u" };
+  const rows = fig.rows.map((r) =>
+    '<div class="row">' + [...r].map((ch) => '<span class="c ' + cls[ch] + '"></span>').join("") + "</div>").join("");
+  return '<figure class="grid">' + rows + "<figcaption>" + L(lang, "図", "Fig. ") + no + "　" + fig.caption + "</figcaption></figure>";
+}
+
+// 数式：行列を MathML で組み立てる
+const mrow = (...xs) => "<mrow>" + xs.join("") + "</mrow>";
+const matrix = (rows) => mrow("<mo>(</mo><mtable>" + rows.map((r) =>
+  "<mtr>" + r.map((v) => "<mtd><mn>" + v + "</mn></mtd>").join("") + "</mtr>").join("") + "</mtable><mo>)</mo>");
+const BOLD_ONE = "<mn>&#x1D7CF;</mn>"; // 数学用の太字の1
+const MATHS = {
+  black1: () => mrow("<mi>A</mi><mo>=</mo>", matrix([[1, 0, 1], [0, 1, 1]]), "<mo>,</mo><mspace width=\"1em\"/>", BOLD_ONE, "<mo>=</mo>", matrix([[1], [1], [1]])),
+};
+
+function build(src, lang) {
+  let no = 0;
+  return src
+    .replace(/<!--fig:([\w-]+)-->/g, (_, id) => figureHtml(FIGS[id](lang), ++no, lang))
+    .replace(/<!--math:([\w-]+)-->/g, (_, id) => '<math display="block">' + MATHS[id]() + "</math>");
+}
+
+const src = readFileSync("page.src.html", "utf8");
+writeFileSync("page.ja.html", build(src, "ja"));
+writeFileSync("page.en.html", build(src.replace('lang="ja"', 'lang="en"'), "en"));
+console.log("page.ja.html と page.en.html を書き出しました");
+~~~
+
+`page.src.html`（目印を書いた元のページ）
+
+~~~html
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<style>
+  body { font-family: sans-serif; line-height: 1.8; margin: 24px; }
+  .grid .row { display: flex; }
+  .grid .c { width: 28px; height: 28px; border: 1px solid #999; margin: -1px 0 0 -1px; }
+  .grid .k { background: #222; } .grid .w { background: #fff; } .grid .u { background: #e5e7eb; }
+  math { line-height: normal; font-size: 1.2em; }
+  mtd { padding: .3em .35em; }
+</style>
+</head>
+<body>
+<p>盤面は次のとおりです。</p>
+<!--fig:initial-->
+<p>黒のマスを1、白を0とした行列です。</p>
+<!--math:black1-->
+</body>
+</html>
+~~~
+
+そのフォルダで `node gen.mjs` を実行すると、`page.ja.html` と `page.en.html` ができます。`page.ja.html` をブラウザで開き、3×4マスの盤面の図（下に「図1　最初の盤面」）と、`A =` の2行3列の行列、太字の1と3行の列ベクトルが出れば成功です。`page.en.html` では図の説明が「Fig. 1 Initial board」になります。
 
 ## 表示が崩れる点の直し方
 
-- **行列が縦に潰れる**：`mtd`の余白を`padding: 0 .25em`のように上下0で上書きすると、行が重なりました。`padding: .3em .35em`にし、`math { line-height: normal; }`で本文の行間（`line-height: 1.8`）の影響を切ります
-- **太字の1にならない**：すべての成分が1のベクトルを太字の1で書くとき、`<mi mathvariant="bold">1</mi>`では太字にならないことがありました。数学用の太字の文字（`<mn>&#x1D7CF;</mn>`）を使います
-- **横に広い図**：`overflow-x: auto`の箱で包み、スマホではマスを20pxに縮めます。ヘッドレスのブラウザで、`scrollWidth > clientWidth`の図を列挙して確かめます
+- **行列が縦に潰れる**：`mtd`（行列のマス）の余白を`padding: 0 .25em`のように上下0で上書きすると、この環境の Chrome では行が重なりました。`padding: .3em .35em`にし、`math { line-height: normal; }`で本文の行間（`line-height: 1.8`）の影響を切ります
+- **太字の1にならない**：すべての成分が1のベクトルを太字の1で書くとき、`<mi mathvariant="bold">1</mi>`は Chrome や Edge では太字になりません。MathML Core では `mathvariant` は `normal` だけが決められていて、`bold` などの値は Firefox・Safari が独自に対応しているだけだからです。どのブラウザでも同じに見せるには、数学用の太字の文字（`<mn>&#x1D7CF;</mn>`）を使います
+- **横に広い図**：`overflow-x: auto`の箱で包み、スマホではマスを20pxに縮めます。ヘッドレスのブラウザ（画面を出さずに動かすブラウザ）で、`scrollWidth > clientWidth`の図（箱からはみ出している図）を列挙して確かめます
+
+<figure>
+  <img src="/articles/vanillajs/explainer-figures-html-mathml/mathml-fix-compare.png" alt="行間1.8の本文の中で、mtdの上下の余白を0にした行列は行が重なり、余白を戻してmathの行間をnormalにすると読める行列になる。mathvariant boldの1は太字にならず、数学用の太字の文字を使うと太字になる比較画像" />
+  <figcaption>上の2つの直し方を、同じ数式で比べたものです（ヘッドレスの Chrome で表示、2026年12月）。</figcaption>
+</figure>
 
 ## 確認と検索への対応
 
-長いページは、縦16000pxの表示領域で1枚撮り、1600pxごとに切り分けて目で確認しました。
+長いページは、縦に長い表示領域（たとえば16000px）でヘッドレスのブラウザで1枚撮り、1600pxごとに切り分けて目で確認すると、崩れた図を見落としにくくなります。
 
-図の中の文字がHTMLになったので、検索エンジンにも読まれます。あわせて、構造化データ（TechArticle）に公開日、更新日、キーワード、参考文献（DOIや元記事のURL）を付けました。参考文献は、巻号やDOIが実在するかを確かめてから載せます。
+図の中の文字がHTMLになるので、検索エンジンにも読まれます。あわせて、構造化データ（検索エンジン向けにページの情報を書く JSON-LD。種類は TechArticle）に公開日、更新日、キーワード、参考文献（DOIや元記事のURL）を付けておくと、ページの内容が伝わりやすくなります。参考文献は、巻号やDOIが実在するかを確かめてから載せます。
 
-同じCSSのクラスを、操作できる小さなデモでも使い、図と見た目をそろえています。
+同じCSSのクラスを、操作できる小さなデモでも使うと、図とデモの見た目をそろえられます。
+
+## 使う場面・向かない場面
+
+- **向く場面**：マス目・表・行列のように、決まった部品の組み合わせで描ける図が多く、多言語化や拡大表示が必要なページ
+- **向かない場面**：写真、自由な曲線、手描きの図解。HTMLとCSSで描くと手間がかかるので、SVGや画像のままの方が向きます。複雑な数式を大量に書くなら、LaTeX の書き方から変換するライブラリ（MathJax や KaTeX など）を使う方が早いこともあります
+
+## まとめ
+
+本文には目印だけを書き、生成時に図をHTMLのマス目へ、数式をMathMLへ置き換えます。拡大してもぼやけず、文字が検索に拾われ、同じデータから別の言語の図も作れます。MathMLは行間と余白、`mathvariant` の扱いに注意し、最後はブラウザで撮った画像で崩れがないか確かめます。
 
 ## 関連記事
 

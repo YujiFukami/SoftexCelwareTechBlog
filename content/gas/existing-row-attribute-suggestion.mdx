@@ -5,6 +5,7 @@ slug: "existing-row-attribute-suggestion"
 tags: ["GAS", "Webアプリ", "入力補助", "datalist", "スプレッドシート"]
 description: "Google Apps ScriptのWebアプリで、過去に入力した商品名からブランド、カテゴリー、色、サイズなどの関連属性を候補表示し、一括反映する実装パターンを解説します。"
 date: "2026-06-17"
+updated: "2026-12-23"
 ---
 
 ## はじめに
@@ -13,7 +14,15 @@ date: "2026-06-17"
 
 商品名を入力するたびに、ブランド、カテゴリー、対象、色、サイズを毎回選び直すのは手間です。一方で、完全自動入力にしてしまうと、同じ商品名で別サイズや別色があるときに困ります。
 
-この記事では、既存行から「商品名に紐づく属性の組み合わせ」を作り、候補として表示し、選んだ組み合わせを一括反映する入力補助の作り方を紹介します。
+この記事では、既存行から「商品名に紐づく属性の組み合わせ」を作り、候補として表示し、選んだ組み合わせを一括反映する入力補助の作り方を紹介します。たとえば「ランニングシューズA」と入れると、「ブランドX / 靴 / メンズ / 黒 / 26」「ブランドX / 靴 / メンズ / 白 / 27」のような候補ボタン（チップ）が出て、押すとプルダウンにまとめて入ります。
+
+**この記事の前提**
+
+- 対象：GASのWebアプリで、スプレッドシートに行を追加していく入力画面を作っている人
+- 必要なもの：Googleアカウントと、スプレッドシートに付いた Apps Script（「拡張機能 → Apps Script」で開く）
+- 動かす場所：`Code.gs`（サーバー側）と `Index.html`（画面側）。ウェブアプリとしてデプロイして開きます
+- データ：シート名「商品」、1行目が見出しで、A〜F列が「商品名・ブランド・カテゴリー・対象・色・サイズ」の表を想定します。例の値はすべて架空です
+- 確認した時期：2026年12月（画面側のコードはChromeで確認）
 
 ## こんな場面で使えます
 
@@ -26,9 +35,37 @@ date: "2026-06-17"
 
 ## サーバーで候補データを作る
 
-まず、既存行を読み取り、商品名ごとに属性の組み合わせをまとめます。
+まず、既存行を読み取り、商品名ごとに属性の組み合わせをまとめます。次の `Code.gs` は、そのまま貼って使える全体です。
 
 ```javascript
+// Code.gs
+var SHEET_NAME = '商品';   // 1行目が見出し：商品名・ブランド・カテゴリー・対象・色・サイズ
+
+function doGet() {
+  return HtmlService.createHtmlOutputFromFile('Index').setTitle('商品登録');
+}
+
+// 画面を開いたときに呼ぶ：既存行から候補データを作って返す
+function getInitialData() {
+  var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEET_NAME);
+  var lastRow = sheet.getLastRow();
+  if (lastRow < 2) return buildProductInfo_([]);
+
+  var values = sheet.getRange(2, 1, lastRow - 1, 6).getValues();
+  var rows = values.map(function (v) {
+    return { name: v[0], brand: v[1], category: v[2], target: v[3], color: v[4], size: v[5] };
+  });
+  return buildProductInfo_(rows);
+}
+
+// 画面から呼ぶ：1行追加する
+function saveProduct(row) {
+  var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheetByName(SHEET_NAME);
+  sheet.appendRow([row.name, row.brand, row.category, row.target, row.color, row.size]);
+  return true;
+}
+
+// 既存行から「商品名 → 属性の組み合わせ」を作る
 function buildProductInfo_(rows) {
   var productNames = [];
   var productInfo = {};
@@ -51,13 +88,7 @@ function buildProductInfo_(rows) {
       productInfo[name] = [];
     }
 
-    var combo = {
-      brand: row.brand || '',
-      category: row.category || '',
-      target: row.target || '',
-      color: row.color || '',
-      size: row.size || ''
-    };
+    var combo = toCombo_(row);
 
     if (!hasSameCombo_(productInfo[name], combo)) {
       productInfo[name].push(combo);
@@ -69,13 +100,19 @@ function buildProductInfo_(rows) {
     productInfo: productInfo
   };
 }
-```
 
-下から走査すると、新しい行の候補を先に出せます。業務データでは、最近使った組み合わせの方が再利用されやすいことが多いためです。
+// 属性を文字列にそろえる（サイズ 26 のような数値も "26" にする）
+function toCombo_(row) {
+  function s(v) { return v === null || v === undefined ? '' : String(v).trim(); }
+  return {
+    brand: s(row.brand),
+    category: s(row.category),
+    target: s(row.target),
+    color: s(row.color),
+    size: s(row.size)
+  };
+}
 
-重複排除用の関数も用意します。
-
-```javascript
 function hasSameCombo_(list, combo) {
   return list.some(function(item) {
     return item.brand === combo.brand
@@ -87,12 +124,33 @@ function hasSameCombo_(list, combo) {
 }
 ```
 
+`getInitialData` が画面に渡すデータは、次のような形になります。
+
+```javascript
+{
+  productNames: ['ランニングシューズA', 'Tシャツ ベーシック'],
+  productInfo: {
+    'ランニングシューズA': [
+      { brand: 'ブランドX', category: '靴', target: 'メンズ', color: '白', size: '27' },
+      { brand: 'ブランドX', category: '靴', target: 'メンズ', color: '黒', size: '26' }
+    ],
+    'Tシャツ ベーシック': [
+      { brand: 'ブランドY', category: 'トップス', target: 'レディース', color: '紺', size: 'M' }
+    ]
+  }
+}
+```
+
+下から走査すると、新しい行の候補を先に出せます。業務データでは、最近使った組み合わせの方が再利用されやすいことが多いためです。同じ組み合わせが何行あっても、`hasSameCombo_` で1つにまとめます。
+
+`toCombo_` で値を文字列にそろえているのは、スプレッドシートのサイズ欄に `26` のような数値が入っていると、`getValues()` が数値で返すためです。数値のままだと、画面のプルダウンの値（いつも文字列）と `===` で比べたときに一致せず、同じ選択肢が増えていく原因になります。
+
 ## datalistで商品名をサジェストする
 
-クライアント側では、商品名入力欄に`datalist`をつなぎます。
+クライアント側では、商品名入力欄に`datalist`（入力欄に候補の一覧を付けるHTMLの部品）をつなぎます。
 
 ```html
-<input id="name" list="nameList" placeholder="商品名を入力">
+<input id="name" list="nameList" placeholder="商品名を入力" autocomplete="off">
 <datalist id="nameList"></datalist>
 ```
 
@@ -110,10 +168,14 @@ function applyInitialData(data) {
   list.innerHTML = '';
 
   DATA.productNames.forEach(function(name) {
-    var option = document.createElement('option');
-    option.value = name;
-    list.appendChild(option);
+    appendDatalistOption(name);
   });
+}
+
+function appendDatalistOption(name) {
+  var option = document.createElement('option');
+  option.value = name;
+  document.getElementById('nameList').appendChild(option);
 }
 ```
 
@@ -121,7 +183,7 @@ function applyInitialData(data) {
 
 ## 既存一致時にチップで一括反映する
 
-商品名が既存データと一致したら、属性の組み合わせをボタンとして表示します。
+商品名が既存データと一致したら、属性の組み合わせをボタン（チップ）として表示します。商品名の入力欄の `input` イベントで呼びます。
 
 ```javascript
 function onNameInput() {
@@ -156,6 +218,8 @@ function onNameInput() {
 
   list.hidden = false;
 }
+
+document.getElementById('name').addEventListener('input', onNameInput);
 ```
 
 一括反映では、各プルダウンへ値を入れます。
@@ -207,29 +271,214 @@ function addLocalProductCombo(row) {
     appendDatalistOption(name);
   }
 
-  if (!DATA.productInfo[name]) {
-    DATA.productInfo[name] = [];
-  }
-
-  DATA.productInfo[name].unshift({
+  var combo = {
     brand: row.brand || '',
     category: row.category || '',
     target: row.target || '',
     color: row.color || '',
     size: row.size || ''
+  };
+
+  // 同じ組み合わせが既にあれば外してから先頭に入れる（チップが重複しないように）
+  DATA.productInfo[name] = (DATA.productInfo[name] || []).filter(function(item) {
+    return JSON.stringify(item) !== JSON.stringify(combo);
   });
+  DATA.productInfo[name].unshift(combo);
 }
 ```
 
-毎回サーバーから初期データを取り直さなくても、直前に登録した商品を次の入力で候補に出せます。
+毎回サーバーから初期データを取り直さなくても、直前に登録した商品を次の入力で候補に出せます。同じ組み合わせを続けて登録しても、チップは1つのまま先頭に来ます。
+
+## 画面のファイル全体（そのまま貼れる形）
+
+ここまでの部品をまとめた `Index.html` です。プルダウンの選択肢は例です。
+
+```html
+<!DOCTYPE html>
+<html>
+<head>
+  <base target="_top">
+  <meta charset="utf-8">
+  <style>
+    #comboList button { margin: 4px 4px 0 0; padding: 4px 10px; border-radius: 999px; }
+    label { display: block; margin-top: 8px; }
+  </style>
+</head>
+<body>
+  <label>商品名
+    <input id="name" list="nameList" placeholder="商品名を入力" autocomplete="off">
+  </label>
+  <datalist id="nameList"></datalist>
+  <div id="comboList" hidden></div>
+
+  <label>ブランド <select id="brand"><option value=""></option><option>ブランドX</option><option>ブランドY</option></select></label>
+  <label>カテゴリー <select id="category"><option value=""></option><option>靴</option><option>トップス</option></select></label>
+  <label>対象 <select id="target"><option value=""></option><option>メンズ</option><option>レディース</option></select></label>
+  <label>色 <select id="color"><option value=""></option><option>黒</option><option>白</option></select></label>
+  <label>サイズ <select id="size"><option value=""></option><option>S</option><option>M</option><option>L</option></select></label>
+  <button id="save" type="button">登録</button>
+  <p id="msg"></p>
+
+<script>
+var DATA = {
+  productNames: [],
+  productInfo: {}
+};
+
+function applyInitialData(data) {
+  DATA = data;
+  var list = document.getElementById('nameList');
+  list.innerHTML = '';
+
+  DATA.productNames.forEach(function(name) {
+    appendDatalistOption(name);
+  });
+}
+
+function appendDatalistOption(name) {
+  var option = document.createElement('option');
+  option.value = name;
+  document.getElementById('nameList').appendChild(option);
+}
+
+function onNameInput() {
+  var name = document.getElementById('name').value.trim();
+  var combos = DATA.productInfo[name];
+  var list = document.getElementById('comboList');
+
+  list.innerHTML = '';
+
+  if (!combos || !combos.length) {
+    list.hidden = true;
+    return;
+  }
+
+  combos.forEach(function(combo) {
+    var btn = document.createElement('button');
+    btn.type = 'button';
+    btn.textContent = [
+      combo.brand,
+      combo.category,
+      combo.target,
+      combo.color,
+      combo.size
+    ].filter(Boolean).join(' / ');
+
+    btn.onclick = function() {
+      applyCombo(combo);
+    };
+
+    list.appendChild(btn);
+  });
+
+  list.hidden = false;
+}
+
+function applyCombo(combo) {
+  setSelectValue('brand', combo.brand);
+  setSelectValue('category', combo.category);
+  setSelectValue('target', combo.target);
+  setSelectValue('color', combo.color);
+  setSelectValue('size', combo.size);
+}
+
+function setSelectValue(id, value) {
+  var select = document.getElementById(id);
+  value = value || '';
+
+  if (value && ![].some.call(select.options, function(option) {
+    return option.value === value;
+  })) {
+    var option = document.createElement('option');
+    option.value = value;
+    option.textContent = value;
+    select.appendChild(option);
+  }
+
+  select.value = value;
+}
+
+function addLocalProductCombo(row) {
+  var name = String(row.name || '').trim();
+
+  if (!name) {
+    return;
+  }
+
+  if (DATA.productNames.indexOf(name) === -1) {
+    DATA.productNames.unshift(name);
+    appendDatalistOption(name);
+  }
+
+  var combo = {
+    brand: row.brand || '',
+    category: row.category || '',
+    target: row.target || '',
+    color: row.color || '',
+    size: row.size || ''
+  };
+
+  // 同じ組み合わせが既にあれば外してから先頭に入れる（チップが重複しないように）
+  DATA.productInfo[name] = (DATA.productInfo[name] || []).filter(function(item) {
+    return JSON.stringify(item) !== JSON.stringify(combo);
+  });
+  DATA.productInfo[name].unshift(combo);
+}
+
+function readForm() {
+  var row = { name: document.getElementById('name').value.trim() };
+  ['brand', 'category', 'target', 'color', 'size'].forEach(function(id) {
+    row[id] = document.getElementById(id).value;
+  });
+  return row;
+}
+
+document.getElementById('name').addEventListener('input', onNameInput);
+
+document.getElementById('save').addEventListener('click', function() {
+  var row = readForm();
+  if (!row.name) {
+    document.getElementById('msg').textContent = '商品名を入れてください。';
+    return;
+  }
+  google.script.run
+    .withSuccessHandler(function() {
+      addLocalProductCombo(row);
+      document.getElementById('msg').textContent = '登録しました：' + row.name;
+      onNameInput();   // 今の商品名の候補を出し直す
+    })
+    .withFailureHandler(function() {
+      document.getElementById('msg').textContent = '登録に失敗しました。もう一度押してください。';
+    })
+    .saveProduct(row);
+});
+
+// 画面を開いたら候補データを受け取る
+google.script.run.withSuccessHandler(applyInitialData).getInitialData();
+</script>
+</body>
+</html>
+```
+
+試し方は次の通りです。
+
+1. 「商品」シートに、架空の行を2〜3行入れる（例：`ランニングシューズA / ブランドX / 靴 / メンズ / 黒 / 26`）
+2. 「デプロイ → 新しいデプロイ → 種類：ウェブアプリ」でデプロイし、URLを開く
+3. 商品名の欄に「ラン」と入れると候補の一覧が出る。「ランニングシューズA」を選ぶと、その下に属性のチップが出る
+4. チップを押して、5つのプルダウンにまとめて値が入れば成功。値を直してから「登録」を押すと、シートに1行増え、チップの先頭にも出る
 
 ## 注意点
 
-- 一括反映した値は確定値ではなく、あくまで下書きとして扱う
+- 一括反映した値は確定値ではなく、あくまで下書きとして扱う（利用者が直せるようにしておく）
 - 同じ商品名で複数の属性組み合わせがある場合は、複数チップを出して選ばせる
-- 検索漏れを減らしたい場合は、入力値と保存値を正規化して比較する
+- 商品名は完全一致で探すので、全角・半角や空白の違いで見つからないことがある。検索漏れを減らしたい場合は、入力値と保存値を正規化（表記をそろえること）して比較する
 - 候補データが大きくなる場合は、全件を毎回渡さず検索API化や<Term>CacheService</Term>も検討する
-- 候補名を`innerHTML`へ直接入れず、`textContent`で表示する
+- 候補名を`innerHTML`へ直接入れず、`textContent`で表示する（商品名に `<` などが入っていても画面が壊れないように）
+
+## 使う場面／使わない場面
+
+- **使う場面**：同じ商品を何度も登録し、商品名から属性がほぼ決まるとき。数百〜数千行程度の表で、画面を開くときに全件の候補をまとめて渡せるとき
+- **使わない場面**：商品名と属性の対応が毎回ばらばらなとき（候補が多すぎて選ぶほうが手間になる）。行数が数万を超えるときは、初期データが重くなるので、入力のたびにサーバーへ問い合わせる形や、商品マスタ（商品ごとに1行の表）を別に作る形を検討する
 
 ## 関連記事
 

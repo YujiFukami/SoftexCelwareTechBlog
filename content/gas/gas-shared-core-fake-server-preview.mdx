@@ -5,33 +5,180 @@ slug: "gas-shared-core-fake-server-preview"
 tags: ["GAS", "JavaScript", "Node.js", "clasp", "テスト", "ヘッドレスブラウザ"]
 description: "条件の判定や集計を、GASのサーバー、ブラウザの画面、手元のNode.jsの3か所で同じ答えにする作り方です。部品を1ファイルの素のJavaScriptにしてビルドで2つに写し、google.script.runがないときは偽のAPIを呼ぶことで、デプロイせずに画面を確かめます。"
 date: "2026-11-27"
+updated: "2026-12-23"
 ---
 
-チェック（条件の判定と点数）や集計を、<Term>Google Apps Script</Term>のサーバー、HtmlServiceの画面（ブラウザ）、手元の<Term>Node.js</Term>（AIによる採点やテスト）の3か所で使いたいことがあります。別々に書くと、答えがずれます。
+チェック（入力の判定や点数づけ）や集計を、<Term>Google Apps Script</Term>のサーバー、HtmlServiceの画面（ブラウザ）、手元の<Term>Node.js</Term>（自動テストや、AIに結果を確かめさせるとき）の3か所で使いたいことがあります。3か所で別々に書くと、少しずつ答えがずれます。
 
-また、GASの画面は、pushして承認してデプロイしないと見られないので、確認に時間がかかります。この2つを解決する作り方です。
+また、GASの画面は、push（送信）して権限を承認し、デプロイしないと見られないので、見た目の確認に時間がかかります。この記事では、判定の部品を1ファイルにまとめて3か所で使い回し、さらに「偽のサーバー」を差し込んで、デプロイせずに画面を確かめる作り方を、そのまま試せる小さな例でまとめます。
+
+**この記事の前提**
+
+- 対象：GASのWebアプリ（HtmlService の画面）を作っていて、同じ判定をサーバーと画面の両方で使いたい人、画面の確認を速くしたい人
+- 必要なもの：Node.js（18以降で確かめています）、<Term>clasp</Term>（3系）、Google Chrome
+- 動かす場所：ビルドと試し用ページの作成は手元のパソコン（コマンドは Git Bash などの bash）。部品と画面のコードは Apps Script のプロジェクトへ clasp で送ります
+- 確認した時期：2026年11〜12月
+
+この記事でいう「部品」は、判定や集計だけをする関数のまとまりです。「偽のサーバー」（偽のAPI）は、`google.script.run` の代わりに答えを返す、試し用の小さなオブジェクトのことです。
+
+<figure>
+  <img src="/articles/gas/gas-shared-core-fake-server-preview/shared-core-structure.png" alt="src/core.js をビルドでサーバー用の Core.js と画面用の CoreJs.html に写し、GASのサーバー、ブラウザの画面、手元のNode.jsの3か所で使い、試し用ページでは偽のAPIを差し込んでヘッドレスのChromeで撮る流れを示した構成図" />
+  <figcaption>元にするのは src/core.js の1ファイルだけです。ビルドでサーバー用と画面用に写し、Node.js からはそのまま読みます。試し用のページは、include を中身に置き換えて偽のAPIを差し込んだものです。</figcaption>
+</figure>
+
+例では、次のファイルを使います。
+
+~~~text
+src/
+  core.js          判定の部品（ここだけを直す）
+  Code.js          GASのサーバー側
+  Index.html       画面
+  appsscript.json  GASの設定
+build.js           src/ から dist/ を作る
+make-preview.js    試し用の preview/index.html を作る
+test-core.js       Node.js で部品を確かめる
+~~~
 
 ## 1. 部品は1ファイルの素のJavaScriptにする
 
-Googleのサービスを使わない、素のJavaScriptで書きます。日付は`"YYYY-MM-DD"`、時刻は`"H:MM"`の文字列で扱い、タイムゾーンを持ち込まずに「壁時計の分」で計算します。
+Googleのサービス（`SpreadsheetApp` など）も、ブラウザの機能（`document` など）も使わない、素のJavaScriptで書きます。どちらかに頼ると、ほかの場所で動かなくなるためです。
+
+日付は`"YYYY-MM-DD"`、時刻は`"H:MM"`の文字列で扱い、`Date` やタイムゾーンを持ち込まずに「壁時計の分」（0時から何分か）で計算します。GASのサーバーとブラウザではタイムゾーンの設定が違うことがあり、`Date` を使うと答えがずれる原因になります。
 
 ~~~js
-var K1 = (function () {
-  /* 判定と集計の処理 */
-  return { check: check, buildQueue: buildQueue };
+// src/core.js（Googleのサービスを使わない、素のJavaScript）
+var Core = (function () {
+  // "H:MM" → その日の0時からの分（壁時計の分）
+  function toMin(hm) {
+    var p = String(hm).split(":");
+    return Number(p[0]) * 60 + Number(p[1]);
+  }
+
+  // 1件の勤務を判定する
+  function check(entry) {
+    var messages = [];
+    var minutes = toMin(entry.end) - toMin(entry.start);
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(entry.date)) messages.push("日付は YYYY-MM-DD で入れてください");
+    if (minutes <= 0) messages.push("終了は開始より後にしてください");
+    if (minutes > 8 * 60) messages.push("8時間を超えています");
+    return { ok: messages.length === 0, minutes: minutes, messages: messages };
+  }
+
+  // 複数件の合計時間（分）
+  function total(entries) {
+    return entries.reduce(function (sum, e) {
+      var r = check(e);
+      return sum + (r.minutes > 0 ? r.minutes : 0);
+    }, 0);
+  }
+
+  return { check: check, total: total };
 })();
-if (typeof module !== "undefined" && module.exports) module.exports = K1;
+if (typeof module !== "undefined" && module.exports) module.exports = Core;
 ~~~
+
+最後の行は、Node.js から `require` で読むためのものです。GASやブラウザには `module` がないので、何もしません。
 
 ## 2. ビルドで2つに写す
 
-ビルド用のスクリプトで、サーバー用の`dist/Core.js`と、`<script>`で包んだ画面用の`dist/CoreJs.html`を作ります。`.clasp.json`の`rootDir`を`dist`にして、claspでpushします。画面は`<?!= include("CoreJs"); ?>`で読み込みます。
+ビルド用のスクリプトで、サーバー用の`dist/Core.js`と、`<script>`で包んだ画面用の`dist/CoreJs.html`を作ります。
 
-これで、GAS、ブラウザ、Node.jsで必ず同じ答えになります。「サーバーでもチェック」した結果が画面と一致することも示せます。
+~~~js
+// build.js（node build.js で実行）src/ から dist/ を作る
+const fs = require("fs");
+fs.mkdirSync("dist", { recursive: true });
+
+const core = fs.readFileSync("src/core.js", "utf8");
+fs.writeFileSync("dist/Core.js", core);                                // サーバー用
+fs.writeFileSync("dist/CoreJs.html", "<script>\n" + core + "\n</script>\n"); // 画面用
+
+for (const f of ["Code.js", "Index.html", "appsscript.json"]) {
+  fs.copyFileSync("src/" + f, "dist/" + f);
+}
+console.log("dist/ を作りました");
+~~~
+
+`.clasp.json`の`rootDir`を`dist`にして、`dist` の中身だけを clasp で送ります（`scriptId` は自分のプロジェクトのものに置き換えます）。
+
+~~~json
+{ "scriptId": "ここに自分のスクリプトID", "rootDir": "dist" }
+~~~
+
+サーバー側と画面は次の通りです。画面は`<?!= include("CoreJs"); ?>`で部品を読み込みます。
+
+~~~js
+// src/Code.js（GASのサーバー側）
+function doGet() {
+  return HtmlService.createTemplateFromFile("Index").evaluate().setTitle("勤務チェック");
+}
+
+function include(name) {
+  return HtmlService.createHtmlOutputFromFile(name).getContent();
+}
+
+// 画面から呼ぶ関数（名前の末尾に _ を付けない）
+function checkOnServer(entry) {
+  return Core.check(entry);   // 画面と同じ部品で判定する
+}
+~~~
+
+~~~html
+<!-- src/Index.html -->
+<!DOCTYPE html>
+<html>
+<head><base target="_top"><meta charset="utf-8"></head>
+<body>
+  <h1>勤務チェック</h1>
+  <input id="date" value="2026-12-01">
+  <input id="start" value="9:00">
+  <input id="end" value="18:30">
+  <button id="btn" type="button">チェック</button>
+  <p>画面の判定：<span id="local"></span></p>
+  <p>サーバーの判定：<span id="server"></span></p>
+
+  <?!= include("CoreJs"); ?>
+  <script>
+  // サーバーの呼び出しを1つにまとめる。google.script.run がなければ偽のAPIを呼ぶ
+  function gs(fn) {
+    var a = [].slice.call(arguments, 1);
+    return new Promise(function (ok, ng) {
+      if (window.google && google.script) {
+        var r = google.script.run.withSuccessHandler(ok).withFailureHandler(ng);
+        r[fn].apply(r, a);
+      } else {
+        setTimeout(function () {
+          try { ok(window.FAKE_API[fn].apply(null, a)); } catch (e) { ng(e); }
+        }, 30);
+      }
+    });
+  }
+
+  function show(id, r) {
+    document.getElementById(id).textContent =
+      (r.ok ? "OK" : "NG") + "（" + r.minutes + "分）" + r.messages.join("、");
+  }
+
+  document.getElementById("btn").addEventListener("click", function () {
+    var entry = {
+      date: document.getElementById("date").value,
+      start: document.getElementById("start").value,
+      end: document.getElementById("end").value
+    };
+    show("local", Core.check(entry));                      // 画面ですぐ判定
+    gs("checkOnServer", entry).then(function (r) { show("server", r); });  // サーバーでも判定
+  });
+  </script>
+</body>
+</html>
+~~~
+
+`node build.js` のあと `clasp push` で送り、ウェブアプリとしてデプロイして開きます。「チェック」を押して、「画面の判定」と「サーバーの判定」に同じ答え（この例では `NG（570分）8時間を超えています`）が出れば成功です。
+
+同じファイルを使うので、GAS、ブラウザ、Node.jsで答えがずれにくくなります。「サーバーでもチェック」した結果が画面と一致することも、画面上で示せます。ただし、`Date` や `Intl`（日付や数の書式）のように、動く場所で結果が変わりうる機能を部品の中で使うと、ずれることがあります。
 
 ## 3. サーバーの呼び出しを1つの関数にまとめる
 
-`google.script.run`がない環境では、偽のAPI（`window.FAKE_API`）を呼ぶようにします。
+上の `Index.html` の `gs` 関数が、この役目です。`google.script.run`がない環境（GASの外で開いた画面）では、偽のAPI（`window.FAKE_API`）の同じ名前の関数を呼びます。
 
 ~~~js
 function gs(fn) {
@@ -49,11 +196,43 @@ function gs(fn) {
 }
 ~~~
 
+画面のコードからは、本番でも試しでも `gs("checkOnServer", entry).then(...)` と同じ書き方で呼べます。偽のAPIでも、わざと30ミリ秒遅らせて返すので、「返事を待つ間の表示」も本番に近い形で確かめられます。
+
 ## 4. 試し用のページを作る
 
-スクリプトで、`Index.html`の`<?!= include("X"); ?>`を中身に置き換え、偽のAPI（共通の部品とダミーデータで答える）を差し込んで、`preview/index.html`に書き出します。タブを押す、JSONを貼るなどの操作も差し込めます。
+スクリプトで、`Index.html`の`<?!= include("X"); ?>`を中身に置き換え、偽のAPI（共通の部品とダミーデータで答える）を差し込んで、`preview/index.html`に書き出します。タブを押す、JSONを貼るなどの操作も、同じように差し込めます。この例では、読み込み後に「チェック」ボタンを押す操作を差し込んでいます。
+
+~~~js
+// make-preview.js（node make-preview.js で実行）preview/index.html を作る
+const fs = require("fs");
+let html = fs.readFileSync("src/Index.html", "utf8");
+
+// <?!= include("X"); ?> を dist/X.html の中身に置き換える
+html = html.replace(/<\?!=\s*include\("(\w+)"\);?\s*\?>/g, (m, name) =>
+  fs.readFileSync("dist/" + name + ".html", "utf8"));
+
+// 偽のAPI：サーバーの関数と同じ名前で、共通の部品を使って答える
+const fake = `<script>
+window.FAKE_API = {
+  checkOnServer: function (entry) { return Core.check(entry); }
+};
+</script>`;
+html = html.replace("<body>", "<body>\n" + fake);
+
+// 確認用の操作：読み込み後にボタンを押す
+html = html.replace("</body>",
+  `<script>window.addEventListener("load", function () { document.getElementById("btn").click(); });</script>\n</body>`);
+
+fs.mkdirSync("preview", { recursive: true });
+fs.writeFileSync("preview/index.html", html);
+console.log("preview/index.html を作りました");
+~~~
+
+`node build.js` のあと `node make-preview.js` を実行すると、`preview/index.html` ができます。ブラウザで直接開いて、画面を確かめられます。
 
 ## 5. ヘッドレスのChromeで撮る
+
+ヘッドレスのChrome（画面を出さずに動くChrome）で、試し用ページを画像にします。パスは例です。
 
 ~~~bash
 "C:/Program Files/Google/Chrome/Application/chrome.exe" --headless=new --disable-gpu --hide-scrollbars \
@@ -61,15 +240,39 @@ function gs(fn) {
   --screenshot=C:/work/out/preview.png "file:///C:/work/preview/index.html"
 ~~~
 
-- `--screenshot=`の保存先は、スラッシュ区切りのフルパスで書く（Git Bashで`C:\...`と書くと保存されない）
-- `--dump-dom`で描画後のDOMを出すと、点数などの値を検索して確かめられる
+- `--screenshot=`の保存先は、スラッシュ区切りのフルパスで書く（この環境では、Git Bashで`C:\...`と書くと保存されなかった）
+- `--dump-dom`で描画後のDOMを出すと、点数などの値を検索して確かめられる。この例では「画面の判定」と「サーバーの判定」の両方に `NG（570分）` が入っていれば成功
 - スマホの画面は`--window-size=420,900`で撮る
+
+## 6. Node.js で部品を確かめる
+
+部品はそのまま Node.js で読めるので、GASに送らなくても判定を確かめられます。
+
+~~~js
+// test-core.js（node test-core.js）手元の Node.js で同じ部品を確かめる
+const Core = require("./src/core.js");
+console.log(Core.check({ date: "2026-12-01", start: "9:00", end: "17:00" }));
+console.log(Core.check({ date: "2026-12-01", start: "9:00", end: "18:30" }));
+console.log(Core.total([
+  { date: "2026-12-01", start: "9:00", end: "17:30" },
+  { date: "2026-12-02", start: "13:00", end: "15:00" }
+]));
+~~~
+
+`node test-core.js` を実行すると、1件目は `ok: true, minutes: 480`、2件目は `ok: false, minutes: 570, messages: [ '8時間を超えています' ]`、合計は `630`（510分＋120分）と出ます。
 
 ## 注意点
 
-- `google.script.run`から呼ぶ関数は、名前の末尾に`_`を付けない（付けると呼べない）
-- `clasp create-script`は作成直後にcloneするので、`dist/appsscript.json`が既定の内容で上書きされる。ビルドし直してからpushする
-- `clasp push`はファイルを全部置き換える。他の人が用意したスクリプトに入れるときは、先に別のフォルダで`clasp clone`して中身を確かめる
+- `google.script.run`から呼ぶ関数は、名前の末尾に`_`を付けない（末尾に `_` の付いた関数は非公開の扱いになり、画面から呼べない）
+- この環境（clasp 3系、2026年11月）では、`clasp create-script`で作った直後に clone が走り、`dist/appsscript.json`が既定の内容で上書きされた。作ったあとはビルドし直してからpushする
+- `clasp push`は送り先のファイルを全部置き換える。他の人が用意したスクリプトに入れるときは、先に別のフォルダで`clasp clone`して中身を確かめる
+- 偽のAPIはサーバーの関数を真似しているだけなので、シートの読み書きや権限まわりは確かめられない。最後は本番のデプロイで動作を確かめる
+
+## 使う場面／使わない場面
+
+- **使う場面**：入力のチェックや集計のように、同じ規則を画面（すぐ知らせる）とサーバー（必ず確かめる）の両方で使うとき。画面を何度も直しながら見た目を確かめたいとき
+- **使わない場面**：判定がシートの内容やGoogleのサービスに強く頼るとき（部品を素のJavaScriptに切り出せない）。画面が1枚だけの小さなツールで、デプロイして見るほうが早いとき
+- **別の手**：画面の部品が増えて大きくなる場合は、TypeScript とバンドラー（複数のファイルを1つにまとめる道具）で組み立てる構成も検討します
 
 ## 関連記事
 

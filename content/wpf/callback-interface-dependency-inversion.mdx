@@ -5,6 +5,7 @@ slug: "callback-interface-dependency-inversion"
 tags: ["WPF", "依存性逆転", "Interface", "VSTO", "テスト"]
 description: "WPF UI ライブラリから WinForms、VSTO、COM などのホスト依存処理を直接参照せず、コールバック interface で上位層へ任せる設計パターンを紹介します。"
 date: "2026-05-09"
+updated: "2026-12-23"
 ---
 
 ## はじめに
@@ -19,7 +20,14 @@ date: "2026-05-09"
 
 これらを <Term>WPF</Term> UI に直接書くと、UI ライブラリが WinForms、<Term>VSTO</Term>、<Term>COM</Term> に依存します。再利用しにくくなり、テストも難しくなります。
 
-この問題は、UI 側に「ホストにやってもらいたいこと」の interface を定義し、上位層で実装して注入することで解決できます。
+この問題は、UI 側に「ホストにやってもらいたいこと」の interface を定義し、上位層で実装して注入することで解決できます。ここでの「ホスト」は、UI を載せて動かす側のアプリ（Excel のアドイン、WinForms のアプリ、テスト用の小さなアプリなど）のことです。「注入」は、使う相手を UI の中で作らず、外から渡すことを指します。
+
+**この記事の前提**
+
+- 対象：WPF の画面部品（UserControl）を別の DLL に分けて、Excel のアドインなど複数のアプリから使いたい人
+- 必要な知識：C# の interface とコンストラクターの基本
+- 動かす場所：UI の DLL（WPF）と、それを使うアプリ（<Term>VSTO</Term> アドインや WinForms など）の2か所に分けて書きます
+- 確認した時期：2026年12月。考え方は .NET Framework（VSTO）でも .NET 6 以降でも同じです
 
 ## こんな場面で使えます
 
@@ -38,10 +46,14 @@ date: "2026-05-09"
   IAppHost interface を定義
   MainView は IAppHost だけを呼ぶ
 
-[VSTO / WinForms / Console host]
+        ↑ 参照する（ホストが UI を知っている。UI はホストを知らない）
+
+[VSTO / WinForms / テスト用 host]
   IAppHost を実装
   フォルダ選択、VBE 操作、ホスト制御を担当
 ```
+
+ふつうに書くと「UI → WinForms や VSTO」と UI が外側を参照しますが、この形では参照の向きが逆になり、外側のホストが UI の DLL を参照します。これが「依存性の逆転」です。
 
 UI は「フォルダ選択をしたい」と依頼するだけで、実際に WinForms の `FolderBrowserDialog` を使うか、テスト用の固定値を返すかはホスト側が決めます。
 
@@ -62,9 +74,12 @@ namespace MyApp.Ui
 }
 ```
 
-<Term>WPF</Term> UserControl は constructor で受け取ります。
+<Term>WPF</Term> UserControl は constructor で受け取ります。次は抜粋で、XAML（ボタンの `Click="OnExportClick"` など）と、検索結果の型 `SearchResult`、出力処理 `ExportToFolder` は、それぞれのアプリのものを使う前提で省いています。
 
 ```csharp
+using System.Windows;
+using System.Windows.Input;
+
 public partial class MainView : System.Windows.Controls.UserControl
 {
     private readonly IAppHost _host;
@@ -91,7 +106,7 @@ public partial class MainView : System.Windows.Controls.UserControl
 }
 ```
 
-<Term>VSTO</Term> 側で実装します。
+<Term>VSTO</Term> 側で実装します。VSTO アドインは .NET Framework で動くので、そこで使える API だけで書きます。`HideTaskPane` は、作業ウィンドウを隠すためにアドイン側（`ThisAddIn`）に自分で用意するメソッドです。
 
 ```csharp
 internal sealed class AddinHost : IAppHost
@@ -107,8 +122,7 @@ internal sealed class AddinHost : IAppHost
     {
         using (var dialog = new System.Windows.Forms.FolderBrowserDialog
         {
-            Description = title,
-            UseDescriptionForTitle = true
+            Description = title
         })
         {
             return dialog.ShowDialog() == System.Windows.Forms.DialogResult.OK
@@ -119,9 +133,17 @@ internal sealed class AddinHost : IAppHost
 
     public void OpenExternalEditor(string projectName, string moduleName, int line)
     {
-        dynamic app = _addin.Application;
-        var vbe = app.VBE;
-        // VBE ジャンプ処理
+        // Excel の「VBA プロジェクト オブジェクト モデルへのアクセスを信頼する」が必要
+        dynamic vbe = ((dynamic)_addin.Application).VBE;
+        foreach (dynamic project in vbe.VBProjects)
+        {
+            if (project.Name != projectName) continue;
+            dynamic pane = project.VBComponents.Item(moduleName).CodeModule.CodePane;
+            vbe.MainWindow.Visible = true;
+            pane.Show();
+            pane.SetSelection(line, 1, line, 1);   // 指定した行へカーソルを置く
+            return;
+        }
     }
 
     public void HidePane()
@@ -140,7 +162,31 @@ internal sealed class AddinHost : IAppHost
 }
 ```
 
-テストや Console ホストではダミー実装を渡します。
+作った UserControl は、アドインの作業ウィンドウに載せます。作業ウィンドウは WinForms の部品なので、`ElementHost` で WPF を包みます（`ThisAddIn` の中の例）。
+
+```csharp
+private Microsoft.Office.Tools.CustomTaskPane _pane;
+
+private void ShowMainPane()
+{
+    var view = new MainView(new AddinHost(this));
+    var container = new System.Windows.Forms.UserControl();
+    container.Controls.Add(new System.Windows.Forms.Integration.ElementHost
+    {
+        Dock = System.Windows.Forms.DockStyle.Fill,
+        Child = view
+    });
+    _pane = CustomTaskPanes.Add(container, "コード検索");
+    _pane.Visible = true;
+}
+
+public void HideTaskPane()
+{
+    if (_pane != null) _pane.Visible = false;
+}
+```
+
+テストや動作確認用の簡易ホストでは、ダミー実装を渡します。
 
 ```csharp
 public sealed class ConsoleHost : IAppHost
@@ -160,6 +206,18 @@ public sealed class ConsoleHost : IAppHost
 }
 ```
 
+Excel を起動しなくても、確認用のコンソールアプリ（WPF を使う設定にし、`Main` に `[STAThread]` を付けたもの）から画面だけを開いて確かめられます。出力ボタンを押すとダイアログを出さずに `C:\Temp\Output` が選ばれ、結果をダブルクリックするとコンソールに `プロジェクト名.モジュール名:行` が出れば、UI がホストを通して動いていることを確認できます。
+
+```csharp
+new System.Windows.Window
+{
+    Title = "MainView の確認",
+    Content = new MainView(new ConsoleHost()),
+    Width = 800,
+    Height = 500
+}.ShowDialog();
+```
+
 ## 設計のポイント
 
 interface の名前は、UI 部品名ではなくホストの役割に寄せます。`IAppHost`、`IEditorHost`、`IAddinHost` のように、UI から見て「外側に頼む窓口」であることが分かる名前が扱いやすいです。
@@ -177,11 +235,18 @@ interface の名前は、UI 部品名ではなくホストの役割に寄せま�
 
 コマンド系と問い合わせ系が同じ interface に混ざっても構いません。UI から見た「ホストに頼る入口」として読みやすい範囲に保つことが大切です。
 
+- `FolderBrowserDialog` の `UseDescriptionForTitle` は .NET Core 3.0 以降のプロパティで、VSTO が使う .NET Framework にはありません。ホストごとに使える API が違うことも、ホスト側に実装を寄せる理由の1つです
+
 ## 実際の活用事例
 
 <Term>VSTO</Term> アドイン内で <Term>WPF</Term> UserControl を使う場合、UI から Excel のアクティブブック、VBE、タスクペイン制御を呼びたくなります。
 
 しかし <Term>WPF</Term> UI に <Term>VSTO</Term> 参照を入れると、別ホストでの再利用やテストが難しくなります。`IAppHost` を挟むと、<Term>VSTO</Term> 版では Office 操作を行い、Console 版ではログ出力だけにする、といった切り替えが簡単になります。
+
+## 使う場面／使わない場面
+
+- **使う場面**：同じ画面部品を複数のアプリで使うとき。Excel などのホストを起動せずに画面を確かめたいとき。UI の DLL から WinForms や Office の参照を外したいとき
+- **使わない場面**：1つのアプリでしか使わない画面で、ホストの処理も1か所だけのとき。interface を挟む手間の方が大きくなります。また、依存する相手が多く、組み立てが複雑になってきたら、DI コンテナ（依存関係を自動で組み立てる仕組み）の導入も検討します
 
 ## まとめ
 

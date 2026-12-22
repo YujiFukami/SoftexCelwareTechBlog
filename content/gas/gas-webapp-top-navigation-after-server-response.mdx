@@ -5,15 +5,23 @@ slug: "gas-webapp-top-navigation-after-server-response"
 tags: ["GAS", "Webアプリ", "HTML Service", "iframe", "google.script.run", "画面遷移"]
 description: "GASのWebアプリで、google.script.runの返事を待ってからwindow.top.locationで別のURLへ移ると、ブラウザに止められることがあります。原因と、止められたら「押すと移るボタン」を出す対処をまとめます。"
 date: "2026-12-08"
+updated: "2026-12-23"
 ---
 
-<Term>Google Apps Script</Term>の<Term>Webアプリ</Term>で、ログインの確認が返ってきたら、自動で別の画面へ移したい場面があります。ところが、`window.top.location.href = url` で移ろうとすると、ブラウザに止められることがあります。
+<Term>Google Apps Script</Term>の<Term>Webアプリ</Term>で、ログインの確認が返ってきたら、自動で別の画面へ移したい場面があります。ところが、`window.top.location.href = url` で移ろうとすると、ブラウザに止められることがあります。しかも、返事が速いときは通るので、試しの段階では気づきにくい問題です。
 
-この記事では、なぜ止められるのか、そして確実に移れる形にする対処をまとめます。
+この記事では、なぜ止められるのかを時間の流れで説明し、止められても利用者が確実に次の画面へ進める形（まず移ってみて、だめならボタンを出す）を、そのまま貼って試せるコードでまとめます。
+
+**この記事の前提**
+
+- 対象：GASのWebアプリで、ログインなどのサーバーの確認が終わったあと、別のURL（別のWebアプリや外部のページ）へ画面ごと移したい人
+- 必要なもの：Googleアカウントと、Apps Script のエディタ（script.google.com）。ブラウザは Chrome で確かめています
+- 動かす場所：`Code.gs`（サーバー側）と `Index.html`（画面側）の2つのファイル。ウェブアプリとしてデプロイして開きます
+- 確認した時期：2026年12月。止められるかどうかはブラウザとGoogleの枠の設定しだいで、将来変わる可能性があります
 
 ## 起きること
 
-ログインの確認を<Term>google.script.run</Term>で送り、返事が来てから画面ごと別のURLへ移る、という流れで、次のエラーが出ます。
+ログインの確認を<Term>google.script.run</Term>で送り、返事が来てから画面ごと別のURLへ移る、という流れで、次のエラーが出ます（Chrome の場合）。
 
 ~~~text
 Failed to set a named property 'href' on 'Location': The current window does not have permission to navigate the target frame to '…'
@@ -24,45 +32,133 @@ Failed to set a named property 'href' on 'Location': The current window does not
 
 ## 原因
 
-<Term>HTML Service</Term>の画面は、Googleの枠（<Term>iframe</Term>）の中で動きます。この枠には「利用者が押した直後なら、外側の画面を移ってよい」という許可しかありません（`allow-top-navigation-by-user-activation`）。
+<Term>HTML Service</Term>の画面は、Googleの枠（<Term>iframe</Term>）の中で動きます。この枠には「利用者が押した直後なら、外側の画面を移ってよい」という許可しかありません（`allow-top-navigation-by-user-activation`）。どこへでも自由に移れる許可（`allow-top-navigation`）は付いていません。
+
+「押した直後」の扱いは、押してから短い時間（ブラウザが決める数秒程度）で切れます。サーバーの返事を待っている間にこの時間が過ぎると、返事のあとの移動は「利用者が押していない移動」とみなされて止められます。
 
 | 移るタイミング | 結果 |
 |---|---|
 | ボタンを押したその場で移る | 通る |
 | サーバーの返事を待ってから移る | 「押した直後」の扱いが切れて、止められることがある |
 
-返事を待つあいだに「押した直後」の扱いが切れるので、返事のあとの移動はブラウザに止められます。
+<figure>
+  <img src="/articles/gas/gas-webapp-top-navigation-after-server-response/server-wait-timeline.png" alt="ボタンを押したその場で移ると通り、サーバーの返事を待ってから移ると、押した直後の扱いが切れていて止められる様子を比べた時間軸の図" />
+  <figcaption>押した直後の扱いが続くのは短い時間だけです。サーバーの返事がその前に届けば通り、遅れると止められます。続く長さはブラウザが決めるもので、図の長さは目安です。</figcaption>
+</figure>
+
+Googleの説明（HTML Service の制限のページ）でも、スクリプトから別のページへ移したいときは、利用者が押すリンクやボタンを用意するよう案内されています。なお、同じページでは、この「押した直後なら移ってよい」許可はスタンドアロンのスクリプト（スプレッドシートなどに付いていないもの）に付く、とされています。スプレッドシートに付いたスクリプトのWebアプリでは動きが違うことがあるので、実際の環境で確かめてください。
 
 ## 対処：まず移ってみて、止められたらボタンを出す
 
 `target="_top"` のリンクを利用者が押すのは「押した操作」なので、止められません。そこで、まず自動で移ってみて、止められたら「押すと移るボタン」を出します。
 
+### 完全な使用例
+
+新しい Apps Script のプロジェクトに、次の2つのファイルを作ります。ログインの確認は例なので固定の値（ID `demo`、パスワード `demo-pass`）で行い、移り先も架空の `https://www.example.com/staff` にしています。
+
 ~~~js
-function goTop(url, label) {
-  try {
-    window.top.location.href = url;   // 止められたら例外になる（その場で受け止められる）
-    return;
-  } catch (e) {}
+// Code.gs
+function doGet() {
+  return HtmlService.createHtmlOutputFromFile('Index')
+    .setTitle('ログインの例');
+}
+
+function login(id, pass) {
+  // 返事が遅いときを再現するため、わざと6秒待つ（試し終わったら消す）
+  Utilities.sleep(6000);
+
+  // 例なので固定の値で確かめる。本番ではハッシュ化したパスワードと照らし合わせる
+  if (id === 'demo' && pass === 'demo-pass') {
+    return { ok: true, url: 'https://www.example.com/staff' };
+  }
+  return { ok: false };
+}
+~~~
+
+~~~html
+<!-- Index.html -->
+<!DOCTYPE html>
+<html>
+<head>
+  <base target="_top">
+  <meta charset="utf-8">
+</head>
+<body>
+  <input id="id" placeholder="ID">
+  <input id="pass" type="password" placeholder="パスワード">
+  <button id="btn" type="button">ログイン</button>
+  <div id="lgErr"></div>
+
+<script>
+// HTMLエスケープ（URLやラベルをそのまま innerHTML に入れないため）
+function esc(s) {
+  return String(s).replace(/[&<>"']/g, function (c) {
+    return { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c];
+  });
+}
+
+// 「押すと移るボタン」を出す
+function showGoButton(url, label) {
   document.getElementById('lgErr').innerHTML =
     '<div>ログインできました。下のボタンを押してください。</div>' +
     '<a class="btnlink" target="_top" href="' + esc(url) + '">' + esc(label) + ' →</a>';
 }
 
-// 使い方
-google.script.run
-  .withSuccessHandler(function (res) {
-    if (res.ok) goTop(res.url, 'スタッフの画面へ');
-  })
-  .login(id, pass);
+function goTop(url, label) {
+  try {
+    window.top.location.href = url;   // 止められると例外になる（Chrome など）
+  } catch (e) {
+    showGoButton(url, label);         // エラーの文は画面に出さない
+    return;
+  }
+  // 例外にならずに止められる場合に備え、少し待っても移っていなければボタンを出す
+  setTimeout(function () { showGoButton(url, label); }, 2000);
+}
+
+document.getElementById('btn').addEventListener('click', function () {
+  var id = document.getElementById('id').value;
+  var pass = document.getElementById('pass').value;
+  document.getElementById('lgErr').textContent = '確認しています…';
+
+  google.script.run
+    .withSuccessHandler(function (res) {
+      if (res.ok) {
+        goTop(res.url, 'スタッフの画面へ');
+      } else {
+        document.getElementById('lgErr').textContent = 'IDかパスワードが違います。';
+      }
+    })
+    .withFailureHandler(function () {
+      document.getElementById('lgErr').textContent = '通信に失敗しました。もう一度押してください。';
+    })
+    .login(id, pass);
+});
+</script>
+</body>
+</html>
 ~~~
 
-`esc` は<Term>HTMLエスケープ</Term>の関数です。URLやラベルをそのまま `innerHTML` に入れないようにします。
+試し方は次の通りです。
+
+1. 「デプロイ → 新しいデプロイ → 種類：ウェブアプリ」でデプロイし、表示されたURLを開く
+2. ID に `demo`、パスワードに `demo-pass` を入れて「ログイン」を押す
+3. 約6秒後、自動で移れずに「ログインできました。下のボタンを押してください。」とボタンが出れば、止められた場合の受け止めが動いています。ボタンを押すと移り先へ進みます
+4. `Utilities.sleep(6000)` を消して返事を速くすると、ボタンを出さずにそのまま移ることがあります。これが「試しでは気づきにくい」理由です
+
+`<base target="_top">` は、画面の中の普通のリンクを外側の画面で開くための指定です。HTML Service の画面では、リンクに `target="_top"` か `target="_blank"` を付けることが求められています。
 
 ## つまずきどころ
 
 - **エラーの文をそのまま画面に出さない**：エラーの文にはURLが丸ごと入るので、鍵が見えてしまいます。例外は受け止めて、決まった案内だけを出します
 - **ログアウトのように、押したその場で移るものはそのまま通る**：ただし、念のため `try` で受けておきます
 - **試しで通っても安心しない**：返事が速いと通るので、本番の遅いときに初めて止められます
+- **ブラウザによって止められ方が違うことがある**：Chrome では例外になりますが、例外にならずに移らないだけのこともありえます。上の例で `setTimeout` でもボタンを出しているのはそのためです
+
+## 使う場面／使わない場面
+
+- **使う場面**：ログインや受付番号の確認など、サーバーの答えによって移り先が決まり、できれば自動で移したいとき
+- **使わない場面**：移り先が最初から決まっているときは、自動で移そうとせず、最初から `target="_top"` のリンクやボタンにします。そのほうが単純で、止められることもありません
+- **別の手**：同じWebアプリの中での画面の切り替えなら、URLを移らずに画面の中身を入れ替える作り（SPA風の画面遷移）にすると、この問題自体が起きません
 
 ## まとめ
 

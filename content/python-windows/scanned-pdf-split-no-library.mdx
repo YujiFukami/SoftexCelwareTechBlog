@@ -5,45 +5,159 @@ slug: "scanned-pdf-split-no-library"
 tags: ["Python", "PDF", "Pillow", "スキャン", "CCITT", "JPEG"]
 description: "複合機でまとめてスキャンしたPDFを、書類ごとの別PDFに分ける方法です。PDFライブラリを使わずに画像を取り出して中身を確認し、元の画像データをそのまま埋め込んだPDFを書き出すので、画質が落ちません。"
 date: "2026-11-27"
+updated: "2026-12-23"
 ---
 
-複合機で何十枚もまとめてスキャンすると、1つのPDFに種類の違う書類が混ざります（申告書2枚、決算書4枚、証明書1枚など）。これを書類ごとの別のPDFに分けたいときの方法です。
+複合機で何十枚もまとめてスキャンすると、1つのPDFに種類の違う書類が混ざります（見積書2枚、契約書4枚、証明書1枚など）。これを書類ごとの別のPDFに分けたいときの方法です。
 
-条件は次のとおりでした。
+pypdf、PyMuPDF、poppler などのPDFライブラリを入れられない環境でも、スキャンしたPDFなら<Term>Python</Term>と<Term>Pillow</Term>だけで分けられます。スキャンしたPDFは、1ページに画像が1枚貼ってあるだけの単純な作りだからです。画像のデータを取り出して、そのまま新しいPDFに入れ直すので、再圧縮による画質の劣化もありません。
 
-- pypdf、PyMuPDF、popplerなどのPDFライブラリが入っていない環境で行う
-- 白黒（CCITT G4）とカラー（JPEG）のページが混ざっている
-- 再圧縮して画質を落としたくない
+**この記事の前提**
+
+- 対象：複合機でまとめてスキャンしたPDFを、書類ごとに分けたい人。PDFライブラリを入れられない環境で作業する人
+- 必要なもの：Python 3 と Pillow（白紙・重複の判定を使うなら NumPy も）
+- 動かす場所：Windows のコマンドプロンプトなど。ファイルはすべて自分のPCの中で処理します
+- 読めるPDF：1ページに画像が1枚の、スキャンしたPDF。画像は白黒（CCITT G4）かカラー・グレー（JPEG）。2026年12月に、Pillow 13 で作ったテスト用のPDFで動作を確認しました
+
+## 全体の流れ
+
+作業は2つのスクリプトで、間に人の確認をはさみます。
+
+<figure>
+  <img src="/articles/python-windows/scanned-pdf-split-no-library/pdf-split-flow.png" alt="scan.pdfからpdfpages.pyで確認用のPNGを作り、人が見てplan.jsonを書き、pdfsplit.pyが元の画像データをそのまま使って書類ごとのPDFを書き出す流れの図" />
+  <figcaption>確認用の PNG は見るためだけに使います。新しい PDF には、元の PDF の画像データをそのまま入れます。</figcaption>
+</figure>
+
+スクリプトは次の2つです。同じフォルダに保存してください。
+
+- [pdfpages.py](/articles/python-windows/scanned-pdf-split-no-library/pdfpages.py)：ページごとの画像を取り出し、確認用の PNG を書き出す
+- [pdfsplit.py](/articles/python-windows/scanned-pdf-split-no-library/pdfsplit.py)：決めた分け方のとおりに、新しい PDF を書き出す
 
 ## 1. ページごとの画像を取り出して中身を確認する
 
-<Term>Python</Term>でPDFを正規表現で読み、ページの順番（`/Pages`の`/Kids`をたどる）に画像のデータを取り出します。
+PDFの中身はテキストと画像データの組み合わせなので、正規表現で読めます。`pdfpages.py` は、ページの並び（`/Pages` の `/Kids` という一覧）を順にたどり、各ページに貼られた画像のデータを取り出します。
 
-- JPEG（`/DCTDecode`）は、そのまま<Term>Pillow</Term>で開く
-- CCITT（`/CCITTFaxDecode`）は、**生のデータにTIFFのヘッダーを付けて**Pillowで開く
-- `/Length 13 0 R`のような間接参照や、`/Rotate 5 0 R`も解決する
-
-確認用に半分の大きさのPNGを書き出し、縮小した一覧画像（1枚に6ページ）を目で見て、書類の切れ目を決めます。
+- JPEG（`/DCTDecode`）は、データがJPEGファイルそのものなので、そのまま<Term>Pillow</Term>で開く
+- 白黒の CCITT（`/CCITTFaxDecode`、ファクスと同じ圧縮方式）は、データだけではPillowが開けないので、**TIFFのヘッダーを付けて**TIFF画像として開く
+- `/Length 13 0 R` のように、値が別の場所に置かれている書き方（間接参照）や、ページの回転（`/Rotate`）も読み取る
 
 ~~~bash
-python pdfpages.py "scan.pdf" outdir      # p01.png などを作って中身を見る
-python pdfsplit.py "scan.pdf" plan.json   # plan.json のとおりに分割する
+python pdfpages.py scan.pdf preview
 ~~~
+
+成功すると、ページごとに種類と大きさが表示され、`preview` フォルダに `p01.png`、`p02.png`… ができます（元の半分の大きさ）。
+
+~~~text
+1 ccitt (1240, 1754) 回転 0
+2 ccitt (1240, 1754) 回転 0
+3 jpg (1754, 1240) 回転 0
+4 ccitt (1240, 1754) 回転 0
+~~~
+
+PNG を見て、書類の切れ目を決めます。ページが多いときは、縮小した PNG を1枚に6ページずつ並べた一覧画像を作ると、切れ目を探しやすくなります。
+
+中心になるのは、CCITT のデータに TIFF のヘッダーを付ける部分です（`pdfpages.py` から抜粋）。
+
+~~~python
+def tiff_wrap(data, w, h, k, black_is_1):
+    """CCITT の生データに TIFF のヘッダーを付けて、Pillow で開ける形にする。"""
+    comp = 4 if k < 0 else 3                 # K<0 は G4、それ以外は G3
+    photometric = 1 if black_is_1 else 0     # 逆にすると白黒が反転する
+    tags = [
+        (256, 4, 1, w), (257, 4, 1, h), (258, 3, 1, 1), (259, 3, 1, comp),
+        (262, 3, 1, photometric), (273, 4, 1, 0), (277, 3, 1, 1),
+        (278, 4, 1, h), (279, 4, 1, len(data)),
+    ]
+    data_off = 8 + 2 + len(tags) * 12 + 4
+    out = bytearray(b"II*\x00" + struct.pack("<I", 8) + struct.pack("<H", len(tags)))
+    for tag, typ, cnt, val in tags:
+        if tag == 273:
+            val = data_off                   # 画像データの位置
+        if typ == 3:
+            out += struct.pack("<HHIHH", tag, typ, cnt, val, 0)
+        else:
+            out += struct.pack("<HHII", tag, typ, cnt, val)
+    out += struct.pack("<I", 0) + data
+    return Image.open(io.BytesIO(bytes(out)))
+~~~
+
+タグの番号は、256=幅、257=高さ、259=圧縮方式、262=白黒の向き（Photometric）、273=データの位置、279=データの長さです。
 
 ## 2. 元の画像データのままPDFを書き出す
 
-`{出力パス: [ページ番号, ...]}`のJSONを渡すと、**元の画像データをそのまま埋め込んだ**新しいPDFを書き出します。再エンコードしないので、画質は変わりません。ページの順番も並べ替えられます（逆順でスキャンした書類を正しい順に戻すなど）。
+分け方は、`{出力パス: [ページ番号, ...]}` の形の JSON に書きます。ページ番号は1から数えます。
 
-分割した後は、全出力のページ数の合計と、使ったページ番号の集合が、元のPDFと一致するかを確かめます。
+~~~json
+{
+  "out/書類A.pdf": [1, 2],
+  "out/書類B.pdf": [3],
+  "out/書類C.pdf": [4]
+}
+~~~
+
+これを `plan.json` として保存し、`pdfsplit.py` に渡します。
+
+~~~bash
+python pdfsplit.py scan.pdf plan.json
+~~~
+
+~~~text
+2 ページ out/書類A.pdf
+1 ページ out/書類B.pdf
+1 ページ out/書類C.pdf
+元 4 ページ / 出力の合計 4 ページ
+~~~
+
+最後の行で、元のページ数と出力の合計が一致し、「どこにも入っていないページ」「2回以上使ったページ」が表示されなければ、取りこぼしも重複もありません。
+
+`pdfsplit.py` は、PDFから取り出した画像のバイト列を**作り直さずに**、そのまま新しいPDFに埋め込みます（Pillowで開くのは、JPEGの色の種類を調べるためだけです）。再エンコードしないので、画質もファイルの大きさも元と同じです。ページの順番も並べ替えられます。逆順でスキャンした書類なら、`[7, 6, 5, 4]` のように書けば正しい順に戻ります。
 
 ## ポイント
 
-- **CCITTの白黒の反転**：TIFFのヘッダーの`Photometric`は、`BlackIs1`がtrueなら1、そうでなければ0にする。逆にすると黒い背景になる
-- **書き出すPDFの設定は元と同じにする**：CCITTの`/DecodeParms<</K -1/Columns 幅/Rows 高さ/BlackIs1 true>>`を元のページと合わせる
-- **用紙の向き**：MediaBoxは、画像の縦横に合わせてA4縦（595×841）とA4横（841×595）を切り替える
-- **書き込み中のファイルを読まない**：スキャンの書き出し中のファイルを読まないよう、ファイルサイズが3回続けて同じで、末尾に`%%EOF`があることを待ってから処理する
-- **白紙と重複**：白紙のページは、画像の平均の明るさで判定して外す。よく似た2ページは、`np.abs(A - B).mean()`で重複を判定できる
-- **暗号化されたPDFは読めない**：`/Encrypt`のあるPDFは、この方法では読めない
+- **CCITTの白黒の反転**：PDFでは、白黒の画像データのどちらを黒とみなすかを `BlackIs1` で決めています。TIFFのヘッダーの`Photometric`は、`BlackIs1`がtrueなら1、そうでなければ0にします。逆にすると、黒い背景に白い文字の画像になります
+- **書き出すPDFの設定は元と同じにする**：CCITTの`/DecodeParms<</K -1/Columns 幅/Rows 高さ/BlackIs1 true>>`の `K` と `BlackIs1` は、元のページの値をそのまま使います。違う値にすると、白黒が反転したり読めなくなったりします
+- **用紙の大きさ**：`MediaBox`（ページの大きさ）は、画像の縦横に合わせてA4縦（595×842ポイント）とA4横（842×595）を切り替えます。元の回転（`/Rotate`）も書き写します
+- **暗号化されたPDFは読めない**：`/Encrypt`のあるPDF（パスワード付きなど）は、中身が暗号化されているので、この方法では読めません
+
+## 自動化するときの部品
+
+スキャンの保存先を見張って自動で処理したり、白紙を外したりするときは、次のような関数を足します（配布しているスクリプトには入っていません）。
+
+~~~python
+import time
+from pathlib import Path
+import numpy as np
+
+
+def wait_until_written(path, interval=5, times=3):
+    """ファイルサイズが times 回続けて同じで、末尾に %%EOF があるまで待つ。"""
+    sizes = []
+    while True:
+        sizes = (sizes + [Path(path).stat().st_size])[-times:]
+        if (len(sizes) == times and len(set(sizes)) == 1
+                and Path(path).read_bytes()[-64:].rstrip().endswith(b"%%EOF")):
+            return
+        time.sleep(interval)
+
+
+def brightness(img):
+    return np.asarray(img.convert("L"), dtype=np.int16).mean()   # 0=黒 ～ 255=白
+
+
+def difference(img_a, img_b, size=(200, 280)):
+    a = np.asarray(img_a.convert("L").resize(size), dtype=np.int16)
+    b = np.asarray(img_b.convert("L").resize(size), dtype=np.int16)
+    return np.abs(a - b).mean()        # 0 に近いほど似ている
+~~~
+
+- **書き込み中のファイルを読まない**：複合機がまだ書き出している途中のファイルを読むと、壊れたPDFとして失敗します。`wait_until_written` は、サイズが3回続けて同じで、PDFの終わりの印（`%%EOF`）があるまで待ちます
+- **白紙**：`brightness` が255に近いページを白紙とみなします。ただし、文字の少ないページも250近くになります（手元のテストでは約249）。外す前に、境目の値を実物で決めてください
+- **重複**：`difference` が0に近い2ページは、同じ紙を2回読んだ可能性があります。`dtype=np.int16` にしているのは、0〜255の画像の値をそのまま引き算すると、負の数にならずに折り返し（10−20が246になる）、正しく比べられないためです
+
+## 使う場面／使わない場面
+
+- **使う場面**：スキャンしたPDFを、画質を落とさずに書類ごとに分けたいとき。PDFライブラリを入れられないPCで作業するとき
+- **使わない場面**：文字や図形で作られたPDF（Wordから書き出したPDFなど）。この方法は「1ページに画像1枚」のPDFしか扱えません。また、PDF 1.5 以降の「オブジェクトストリーム」でページの情報を圧縮しているPDFは、正規表現では中身を読めません。ライブラリを入れられるなら、pypdf などを使う方が確実です
 
 ## 関連記事
 

@@ -5,11 +5,19 @@ slug: "wpf-tray-resident-noactivate-notice-fullscreen"
 tags: ["WPF", "WinForms", "NotifyIcon", "Win32 API", "常駐アプリ", "メモリ削減"]
 description: "NuGetを使わずにWPFアプリをタスクトレイへ常駐させる構成と、フォーカスを奪わない通知、最前面の全画面ウィンドウを出すときのハマりどころをまとめます。常駐アプリのメモリを減らす方法と、動作の確かめ方も紹介します。"
 date: "2026-12-15"
+updated: "2026-12-23"
 ---
 
 休憩タイマーのような常駐アプリを作るとき、右下のタスクトレイに置いて、ときどき小さな通知や全画面の窓を出したくなります。ところが、通知を押すと作業中の窓からフォーカスが移ったり、全画面の窓が他のアプリの下に隠れたりします。
 
-この記事では、追加のNuGet部品を使わずに<Term>WPF</Term>アプリをトレイに常駐させる構成と、通知・全画面の窓でつまずいた点の直し方をまとめます。.NET 10のWPFで確かめた内容です。
+この記事では、追加のNuGet部品を使わずに<Term>WPF</Term>アプリをトレイに常駐させる構成と、通知・全画面の窓でつまずいた点の直し方をまとめます。
+
+**この記事の前提**
+
+- 対象：WPF で、タスクトレイに常駐して、ときどき通知や全画面の窓を出すアプリを作る人
+- 必要なもの：Windows、.NET の WPF（.NET 10 で確認）、C# と WPF の基本
+- 動かす場所：WPF アプリの `App.xaml.cs` と、通知用の Window クラス。コードは要点の抜粋です。Win32 API の宣言は「Win32 API の宣言」の節にまとめています
+- 確認した時期：2026年12月（Windows 11、.NET 10）。メモリの数字は、この記事を書いた環境での一例です
 
 ## トレイはWinFormsのNotifyIconを借りる
 
@@ -26,6 +34,56 @@ WPFにはトレイアイコンの部品がありません。<Term>WinForms</Term
 - `ImplicitUsings`は切ります。WPFとWinFormsで`Application`などの名前がぶつかるためです。
 - `App.xaml`で`ShutdownMode="OnExplicitShutdown"`にします。窓を全部閉じてもアプリが終わらないようにするためです。
 
+`App.xaml.cs` で、起動時にトレイのアイコンを出します。最小の形は次のとおりです（`NoticeWindow` は、後で作る通知の窓です）。
+
+~~~csharp
+using System;
+using System.Drawing;
+using System.Reflection;
+using System.Windows;
+using System.Windows.Forms;
+
+namespace TrayDemo
+{
+    public partial class App : System.Windows.Application
+    {
+        private NotifyIcon _icon;
+        private ContextMenuStrip _menu;
+
+        protected override void OnStartup(StartupEventArgs e)
+        {
+            base.OnStartup(e);
+            _menu = new ContextMenuStrip();
+            _menu.Opening += (_, ev) => { BuildMenu(); ev.Cancel = false; };
+
+            _icon = new NotifyIcon
+            {
+                Icon = SystemIcons.Application,
+                Text = "休憩タイマー",
+                ContextMenuStrip = _menu,
+                Visible = true,
+            };
+        }
+
+        private void BuildMenu()
+        {
+            _menu.Items.Clear();
+            _menu.Items.Add("通知を出す", null, (_, _) => new NoticeWindow().Show());
+            _menu.Items.Add("終了", null, (_, _) => Quit());
+        }
+
+        private void Quit()
+        {
+            _icon.Visible = false;   // 消さないと、終了後もアイコンが残って見えることがある
+            _icon.Dispose();
+            Shutdown();
+        }
+    }
+}
+~~~
+
+起動すると、画面右下の通知領域にアイコンが出て、右クリックで「通知を出す」「終了」のメニューが開けば成功です。
+
 ## 右クリックのメニューが開かない
 
 右クリックのメニュー（`ContextMenuStrip`）を、開く直前の`Opening`で組み立てる形にすると、メニューが開かないことがあります。開く時点で中身が空だと、WinFormsが`e.Cancel = true`にしているためです。組み立てた後に戻します。
@@ -34,7 +92,7 @@ WPFにはトレイアイコンの部品がありません。<Term>WinForms</Term
 _menu.Opening += (_, e) => { BuildMenu(); e.Cancel = false; };
 ~~~
 
-左クリックでも同じメニューを開きたいときは、`NotifyIcon`の非公開メソッド`ShowContextMenu`をリフレクションで呼びます。メニューを手前に出す処理も、このメソッドに含まれています。
+左クリックでも同じメニューを開きたいときは、`NotifyIcon`の非公開メソッド`ShowContextMenu`をリフレクションで呼びます。メニューを手前に出す処理も、このメソッドに含まれています。非公開のメソッドなので、.NET の版が変わると無くなる可能性があります。見つからなければ何もしないよう、`?.Invoke` にしています（.NET 10 では見つかることを確かめました）。この処理は `OnStartup` の中、`_icon` を作った後に書きます。
 
 ~~~csharp
 _icon.MouseUp += (_, e) =>
@@ -48,7 +106,9 @@ _icon.MouseUp += (_, e) =>
 
 ## フォーカスを奪わない通知
 
-`ShowActivated="False"`だけでは、表示した瞬間は奪いません。しかし、通知を押したときに窓が前に出てフォーカスが移ります。`SourceInitialized`で拡張スタイルを足します。
+`ShowActivated="False"`にすると、表示した瞬間はフォーカスを奪いません。しかし、通知を押したときに窓が前に出てフォーカスが移ります。そこで、窓のハンドル（Windows が窓を見分ける番号）ができた直後の`SourceInitialized`で、拡張スタイルを足します。`WS_EX_NOACTIVATE` は「押されても前に出ない窓」にする指定です。
+
+次のコードは、通知の窓（`NoticeWindow`）のコンストラクターに書きます。定数と関数の宣言は、後の「Win32 API の宣言」の節にあります。
 
 ~~~csharp
 const int GWL_EXSTYLE = -20;
@@ -67,11 +127,18 @@ SourceInitialized += (_, _) =>
 
 ## 最前面にしたのに隠れる
 
-`Topmost="True"`にしても、他のアプリの最前面の窓の下になることがあります。出ている間は、1秒ごとに最前面へ置き直します。
+`Topmost="True"`にしても、他のアプリの最前面の窓の下になることがあります。最前面の窓どうしでは、後から最前面にしたものが上に来るためです。出ている間は、1秒ごとに最前面へ置き直します。これも通知の窓のコンストラクターに書きます。
 
 ~~~csharp
-SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0,
-    SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+var timer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+timer.Tick += (_, _) =>
+{
+    var h = new WindowInteropHelper(this).Handle;
+    SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0,
+        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+};
+Loaded += (_, _) => timer.Start();
+Closed += (_, _) => timer.Stop();
 ~~~
 
 タイマーは<Term>DispatcherTimer</Term>で足ります。`SWP_NOACTIVATE`を付けるので、フォーカスは動きません。
@@ -80,7 +147,7 @@ SetWindowPos(h, HWND_TOPMOST, 0, 0, 0, 0,
 
 全画面の窓でキー入力を受けたいとき、別のアプリが手前にあると`Activate()`は効きません。打った文字が、後ろの見えないアプリに入ってしまいます。
 
-手前の窓のスレッドに入力をつないでから、前に出します。
+Windows は、ユーザーが操作していないアプリが勝手に前に出ることを制限しているためです。手前の窓のスレッドに入力をつない（`AttachThreadInput`）でから、前に出します。この制限をくぐる方法なので、使うのは「休憩の時間に全画面を出す」のように、ユーザーが前もって望んでいる場面に限ります。
 
 ~~~csharp
 IntPtr _previous;
@@ -109,12 +176,14 @@ void ForceForeground(Window w)
 
 ## 常駐アプリのメモリを減らす
 
-WPFは最初に窓を出したときに、描画用の部品を読み込みます。このとき専有メモリが大きく増えます。画面が6枚あるPCでは、約150MB増えました。
+WPFは最初に窓を出したときに、描画用の部品を読み込みます。このとき専有メモリが大きく増えます。画面（モニター）が6枚あるPCで試したところ、約150MB増えました（2026年12月、この環境での値です）。
 
-| 対策 | 効果 |
+| 対策 | この環境での効果 |
 | --- | --- |
-| 起動の最初に`RenderOptions.ProcessRenderMode = RenderMode.SoftwareOnly;` | 増える量が約半分。単純な画面なら見た目は同じ |
-| 窓を全部閉じて3秒後に`GC.Collect()`と`SetProcessWorkingSetSize` | 実メモリが約13MBまで下がる |
+| 起動の最初に`RenderOptions.ProcessRenderMode = RenderMode.SoftwareOnly;`（GPUを使わずに描く） | 増える量が約半分。単純な画面なら見た目は同じ |
+| 窓を全部閉じて3秒後に`GC.Collect()`と`SetProcessWorkingSetSize` | タスクマネージャーで見えるメモリ（ワーキングセット）が約13MBまで下がった |
+
+`SetProcessWorkingSetSize(…, -1, -1)` は、使っていないメモリをいったん手放す指定です。次に窓を出せばまた増えるので、「常駐して待っている間を軽くする」ための手と考えます。
 
 ~~~csharp
 GC.Collect();
@@ -130,19 +199,61 @@ SetProcessWorkingSetSize(Process.GetCurrentProcess().Handle, -1, -1);
 - **自動起動**：`HKCU\Software\Microsoft\Windows\CurrentVersion\Run`に登録します。試しに動かすときは登録しない作りにします。
 - **チャイム**：WAVをコードで合成し、`SoundPlayer(MemoryStream)`で鳴らします。音のファイルも部品も要りません。
 
+## Win32 API の宣言
+
+上のコードで使う定数と関数です。1つのクラスにまとめ、使う側のファイルの先頭に `using static TrayDemo.NativeMethods;` と書くと、名前だけで呼べます。
+
+~~~csharp
+using System;
+using System.Runtime.InteropServices;
+
+namespace TrayDemo
+{
+    internal static class NativeMethods
+    {
+        public const int GWL_EXSTYLE = -20;
+        public const int WS_EX_NOACTIVATE = 0x08000000;
+        public const int WS_EX_TOOLWINDOW = 0x00000080;
+        public static readonly IntPtr HWND_TOPMOST = new IntPtr(-1);
+        public const uint SWP_NOSIZE = 0x0001;
+        public const uint SWP_NOMOVE = 0x0002;
+        public const uint SWP_NOACTIVATE = 0x0010;
+
+        [DllImport("user32.dll")] public static extern int GetWindowLong(IntPtr hWnd, int nIndex);
+        [DllImport("user32.dll")] public static extern int SetWindowLong(IntPtr hWnd, int nIndex, int dwNewLong);
+        [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr hWnd, IntPtr hWndInsertAfter, int x, int y, int cx, int cy, uint flags);
+        [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
+        [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, IntPtr processId);
+        [DllImport("kernel32.dll")] public static extern uint GetCurrentThreadId();
+        [DllImport("user32.dll")] public static extern bool AttachThreadInput(uint idAttach, uint idAttachTo, bool fAttach);
+        [DllImport("user32.dll")] public static extern bool BringWindowToTop(IntPtr hWnd);
+        [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr hWnd);
+        [DllImport("kernel32.dll")] public static extern bool SetProcessWorkingSetSize(IntPtr hProcess, IntPtr min, IntPtr max);
+    }
+}
+~~~
+
+ここまでのコード（`App`、通知の窓、この宣言）は、.NET 10 の WPF でビルドが通り、通知の窓が開いて閉じることを確かめています。
+
 ## 動作の確かめ方
 
 | 確かめたいこと | 方法 |
 | --- | --- |
 | 画面の動き | ffmpegのgdigrabで録画する。音は入らないので、同じWAVを`adelay`で重ねる |
 | フォーカスを奪っていないか | 0.2秒ごとに`GetForegroundWindow`のプロセス名を記録する |
-| 隠れている窓の見た目 | `PrintWindow(h, hdc, 2)`で写し、`DwmGetWindowAttribute`（属性9）で影を除いた範囲に切る |
+| 隠れている窓の見た目 | `PrintWindow(h, hdc, 2)`（2は`PW_RENDERFULLCONTENT`）で写し、`DwmGetWindowAttribute`の属性9（`DWMWA_EXTENDED_FRAME_BOUNDS`、影を除いた窓の範囲）で切り抜く |
 
 ## つまずきどころ
 
 - 撮影用の窓を`powershell -WindowStyle Hidden`で起動すると、最初の表示まで隠れます。`Shown`で`ShowWindow(h, SW_SHOW)`を呼んで出します。
 - 確認のために合成クリックや合成キーを送るのは避けます。他の窓に入るおそれがあります。どうしても押すなら、`WindowFromPoint`で自分の窓であることを確かめてからにします。
 - 通知を<Term>Win32 ウィンドウ</Term>のスタイルで操作するときは、`SourceInitialized`より前だとハンドルがまだありません。
+
+## 使う場面／使わない場面
+
+- **使う場面**：休憩タイマーや監視ツールのように、ふだんは隠れていて、ときどき作業の邪魔をせずに知らせたい常駐アプリ。追加の部品を増やしたくないとき
+- **使わない場面**：ふつうの「お知らせ」だけなら、Windows の標準の通知（トースト通知）の方が、集中モードなどの設定にも従うので行儀がよいです。NuGet を使ってよいなら、WPF 用のトレイアイコンの部品を使う方が、非公開メソッドに頼らずに済みます
+- **強く前に出す処理**：`AttachThreadInput` で前に出す方法は、ユーザーが求めていない場面で使うと、入力を横取りする迷惑なアプリになります
 
 ## 関連記事
 

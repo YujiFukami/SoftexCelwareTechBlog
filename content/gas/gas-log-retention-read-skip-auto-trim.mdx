@@ -5,11 +5,22 @@ slug: "gas-log-retention-read-skip-auto-trim"
 tags: ["GAS", "Googleスプレッドシート", "ログ", "トリガー", "保守"]
 description: "GASとGoogleスプレッドシートで作る業務アプリのログ肥大化を、読み取り成功の非記録と日次の自動間引きで抑える方法を解説します。"
 date: "2026-06-11"
+updated: "2026-12-23"
 ---
 
 <Term>Google Apps Script</Term>と<Term>Googleスプレッドシート</Term>で業務アプリを作ると、APIの実行履歴を「ログ」シートへ記録したくなります。
 
 しかし、一覧表示のたびに `list`、詳細表示のたびに `get` を記録すると、利用者が画面を見るだけでログが増え続けます。ログが本来の業務データより大きくなり、シートの読み書きが重くなる原因になります。
+
+この記事では、「読み取りの成功は記録しない」「古いログを毎日自動で間引く」の2つで、ログを確認しやすい大きさに保つ方法を、そのまま貼って試せるコードでまとめます。
+
+**この記事の前提**
+
+- 対象：GASとスプレッドシートで業務アプリ（予約管理、問い合わせ管理など）を作り、操作の履歴を「ログ」シートに残している人
+- 必要なもの：Googleアカウントと、スプレッドシートに付いた Apps Script（「拡張機能 → Apps Script」で開く）。トリガーを作るための承認が要ります
+- 動かす場所：`Log.gs`（ログを書く側）と `LogMaintenance.gs`（間引く側）の2つのファイル。どちらも Apps Script のエディタに貼ります
+- データ：シート名「ログ」、1行目が見出しで、A列が日時、B〜F列が「操作・対象シート・対象ID・結果・メッセージ」の表を想定します
+- 確認した時期：2026年12月
 
 ## 課題
 
@@ -41,7 +52,21 @@ date: "2026-06-11"
 
 ## 読み取り成功を記録しない
 
+APIの入口（`doPost` などから呼ぶ処理）で、操作の名前を見て記録するかどうかを決めます。次の `Log.gs` は、そのまま貼って試せる全体です。`executeAction_` は例として固定の答えを返しているだけなので、実際のアプリではシートを読み書きする本来の処理に置き換えます。
+
 ```javascript
+// Log.gs（ログを書く側）
+var LOG_SHEET_NAME = 'ログ';   // 1行目が見出し：日時・操作・対象シート・対象ID・結果・メッセージ
+
+function getSpreadsheet_() {
+  return SpreadsheetApp.getActiveSpreadsheet();   // スプレッドシートに付いたスクリプトの場合
+}
+
+function writeLog_(action, sheetKey, targetId, status, message) {
+  var sheet = getSpreadsheet_().getSheetByName(LOG_SHEET_NAME);
+  sheet.appendRow([new Date(), action, sheetKey, targetId, status, message]);
+}
+
 function shouldLogAction_(action) {
   return (
     action !== 'list' &&
@@ -70,15 +95,34 @@ function handleAction_(action, sheetKey, targetId) {
     throw error;
   }
 }
+
+// 例：本来はここで業務データのシートを読み書きする
+function executeAction_(action) {
+  if (action === 'list' || action === 'get') return [];
+  if (action === 'create') return { ok: true };
+  throw new Error('不明な操作です: ' + action);
+}
+
+// 試し：エディタでこの関数を選んで実行する
+function testLogging() {
+  handleAction_('list', '予約', '');          // 成功：記録されない
+  handleAction_('create', '予約', 'R-001');   // 成功：記録される
+  try {
+    handleAction_('unknown', '予約', '');     // エラー：記録される
+  } catch (e) {}
+}
 ```
 
 読み取り処理でも、エラー時は必ず記録します。成功時のノイズだけを減らし、障害調査に必要な情報は残す考え方です。
 
+エディタで `testLogging` を選んで実行すると、「ログ」シートに2行だけ増えます。`list` の成功は記録されず、`create` の成功と、`unknown` のエラー（メッセージ「不明な操作です: unknown」）が記録されれば成功です。
+
 ## 古いログを日次で自動間引きする
 
-メンテナンス処理は本体の `Code.gs` へ混ぜず、`LogMaintenance.gs` のような別ファイルへ分けると管理しやすくなります。
+メンテナンス処理は本体の `Code.gs` へ混ぜず、`LogMaintenance.gs` のような別ファイルへ分けると管理しやすくなります。GASでは、同じプロジェクトのファイルどうしは関数や変数をそのまま呼び合えます。
 
 ```javascript
+// LogMaintenance.gs（古いログを間引く側）
 var LOG_RETENTION_DAYS = 30;
 var LOG_MAX_ROWS = 5000;
 
@@ -98,7 +142,7 @@ function setupLogTrimTrigger() {
 }
 
 function trimLogsDaily() {
-  var sheet = getSpreadsheet_().getSheetByName('ログ');
+  var sheet = getSpreadsheet_().getSheetByName(LOG_SHEET_NAME);
   var dataRows = sheet.getLastRow() - 1;
   if (dataRows <= 0) return;
 
@@ -124,18 +168,41 @@ function trimLogsDaily() {
   }
 
   if (deleteCount > 0) {
+    // データ行を全部消すと、見出し行を固定しているシートでは
+    // 「固定されていない行をすべて削除することはできません」で止まるため、空の行を1つ残す
+    if (sheet.getMaxRows() - 1 <= deleteCount) {
+      sheet.insertRowAfter(sheet.getMaxRows());
+    }
     sheet.deleteRows(2, deleteCount);
   }
 }
+
+// 試し：40日前の日時の行を先頭に3行入れる（このあと trimLogsDaily を実行すると消える）
+function addSampleOldLogs() {
+  var sheet = getSpreadsheet_().getSheetByName(LOG_SHEET_NAME);
+  var old = new Date(Date.now() - 40 * 24 * 60 * 60 * 1000);
+  sheet.insertRowsAfter(1, 3);
+  sheet.getRange(2, 1, 3, 6).setValues([
+    [old, 'create', '予約', 'R-901', 'success', ''],
+    [old, 'update', '予約', 'R-902', 'success', ''],
+    [old, 'delete', '予約', 'R-903', 'success', '']
+  ]);
+}
 ```
 
-`setupLogTrimTrigger` は初回に1回だけ手動実行します。既存の同名トリガーを削除してから作り直すため、設定時にトリガーが重複しにくくなります。
+`setupLogTrimTrigger` は初回に1回だけ手動実行します。既存の同名トリガーを削除してから作り直すため、設定時にトリガーが重複しにくくなります。`atHour(3)` は「3時台のどこか」に動く指定で、ちょうど3時になるとは限りません。
+
+動作を確かめるときは、`addSampleOldLogs` を実行して40日前の行を3行入れ、そのあと `trimLogsDaily` を手動で実行します。その3行だけが消え、30日以内の行が残れば成功です。
 
 ## 初心者向けコード解説
 
 `LOG_RETENTION_DAYS` はログを残す日数、`LOG_MAX_ROWS` は最大行数です。どちらかの条件を超えた古い行を、2行目からまとめて削除します。
 
-このコードは、ログが末尾へ時系列順に追記され、先頭側ほど古いことを前提にしています。並び順を手動で変更する運用では、そのまま使用できません。
+古い行を数えるときは、2行目から順に見ていき、保存日数より新しい行が出てきた所で止めます。このコードは、ログが末尾へ時系列順に追記され、先頭側ほど古いことを前提にしています（`appendRow` で書いていれば、そうなります）。並び順を手動で変更する運用では、そのまま使用できません。
+
+行数の上限は、日数で消したあとに残った行がまだ `LOG_MAX_ROWS` を超えていれば、超えた分を先頭（古い側）から追加で消します。たとえば保存日数内の行が5,200行あれば、古い200行を消して5,000行にします。
+
+データ行を全部消す場合だけ、先に空の行を1つ足しています。見出し行を固定（「表示 → 固定」）しているシートで、固定されていない行をすべて消そうとすると、GASがエラーで止まるためです。
 
 ## 注意点
 
@@ -146,9 +213,11 @@ function trimLogsDaily() {
 - 削除前の退避が必要なら、別スプレッドシートや外部保存先へ移します
 - `setupLogTrimTrigger` は権限を持つ管理者が実行します
 
-## 再利用判断
+## 使う場面／使わない場面
 
-小規模な予約管理、問い合わせ管理、現場入力など、スプレッドシートを簡易DBとして使うアプリで再利用できます。読み取り成功の記録が本当に必要なシステムでは、省略せず専用のログ基盤を検討してください。
+- **使う場面**：小規模な予約管理、問い合わせ管理、現場入力など、スプレッドシートを簡易DBとして使い、ログもシートに残しているアプリ。読み取りの回数が変更の回数よりずっと多いアプリ
+- **使わない場面**：「誰がいつ何を見たか」の記録が必要なシステム（個人情報の閲覧記録など）。読み取りの成功も省略せず、シートではなく専用のログの仕組み（Cloud Logging など）を検討してください
+- **代わりの手**：消す前に残しておきたい場合は、`deleteRows` の前に、消す行を別のスプレッドシートへ写してから消します
 
 [今治Excel教室 予約管理アプリ](/tools/imabari-excel-booking)のように、予約一覧の表示回数が変更操作より多いアプリでは、ログ方針を先に決めておくと保守しやすくなります。
 
