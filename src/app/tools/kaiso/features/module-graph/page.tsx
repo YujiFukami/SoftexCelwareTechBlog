@@ -39,6 +39,26 @@ export default function KaisoModuleGraphPage() {
         />
       </section>
 
+      <section id="highlight" className="mb-10 scroll-mt-20">
+        <h2 className="mb-3 text-2xl font-bold text-gray-900">矢印の強調（v3.1.0.64〜）</h2>
+        <p className="mb-4 text-sm leading-7 text-gray-700">
+          モジュールやプロシージャをクリックすると、そこへ<strong>入ってくる矢印を赤</strong>、<strong>出ていく矢印を青</strong>の動く点線で光らせ、関係ない矢印を薄くします。
+          もう一度クリックする・何もない所をクリックする・Esc で元に戻ります。詳細表示では、同じ列のカードどうしの矢印を、カードの外側へ回して描きます。
+        </p>
+        <div className="grid gap-6">
+          <KaisoImage
+            src="/tools/kaiso/images/modulegraph-highlight.png"
+            alt="詳細表示で mCalc をクリックしたところ。入ってくる矢印が赤、出ていく矢印が青の点線で、ほかの矢印は薄い"
+            caption="mCalc をクリックしたところ（見本のプロジェクト）。右下に、赤と青の意味が出ます。"
+          />
+          <KaisoImage
+            src="/tools/kaiso/images/modulegraph-highlight.gif"
+            alt="矢印の点線が流れるように動くようす"
+            caption="光らせた矢印は、向きが分かるように点線が流れます。"
+          />
+        </div>
+      </section>
+
       <section className="mb-10 grid gap-4 md:grid-cols-3">
         <div className="rounded-lg border border-gray-200 p-4">
           <h2 className="mb-2 text-lg font-bold text-gray-900">詳細表示で処理を追う</h2>

@@ -56,6 +56,10 @@ export default function KaisoToolsPage() {
           <li>ボタンの［▼］→［設定…］で、保存先のフォルダ、ファイル名の付け方、画像の形式、まわりの白い余白（既定 10 ピクセル、0 で余白なし）を決めます。</li>
           <li>［▼］→［保存先のフォルダを開く］で、保存した画像のフォルダを開けます。</li>
         </ul>
+        <KaisoNote title="v3.1.0.64 で直しました">
+          Windows の表示の拡大率が 125% 以上などのとき、設定の画面で「余白」のピクセル数の欄が文字の後ろに隠れていたのを直しました（ご意見箱でのご指摘による）。
+        </KaisoNote>
+        <KaisoImage src="/tools/kaiso/images/rangeimage-settings-margin.png" alt="範囲を画像で保存の設定の画面。余白の欄が見えている" caption="拡大率 125% の画面での設定の画面。余白の欄が見えます。" />
       </KaisoSection>
     </KaisoGuidePage>
   );

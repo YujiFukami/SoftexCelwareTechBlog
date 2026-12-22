@@ -44,6 +44,16 @@ export default function KaisoExternalRefPage() {
           <p className="mb-4 text-sm leading-7 text-gray-700">VBEの参照設定で外部参照を外し、VBAProjectのコンパイルが通るか確認します。</p>
           <KaisoImage src="/tools/kaiso/images/04-20.jpg" alt="外部参照解除とコンパイル確認" caption="参照を外してもコンパイルが通れば、対象ブックだけで動作できる状態に近づきます。" />
         </div>
+        <div id="sheet-functions" className="scroll-mt-20 rounded-lg border border-blue-100 bg-blue-50 p-5">
+          <h2 className="mb-3 text-2xl font-bold text-gray-900">シートの数式で使っている関数も探します（v3.1.0.64〜）</h2>
+          <ul className="list-disc space-y-2 pl-5 text-sm leading-7 text-gray-700">
+            <li>外部参照モードに入ると、ブックのシートの数式が使っているユーザー定義関数（=税込(A1) のような自作の関数）も探します。</li>
+            <li>参照設定をしていなくても、開いているアドインやブックにある関数なら見つけて、一覧と［全部コピー］に入れます。シートからは参照設定なしで使えるためです。</li>
+            <li>コピーした文の頭には「シートの数式で使っている関数」として、使っているセルと数が入ります。</li>
+            <li>どこにも見つからない関数は「見つかりません」と知らせます。</li>
+          </ul>
+          <p className="mt-3 text-sm text-gray-600">ご意見箱でいただいたご要望から作りました。</p>
+        </div>
       </section>
     </div>
   );

@@ -66,10 +66,10 @@ export default function KaisoTopPage() {
             開発事例を見る
           </Link>
           <Link
-            href="/tools/kaiso/releases/v3-1-0-63"
+            href="/tools/kaiso/releases/v3-1-0-64"
             className="rounded border border-gray-200 px-5 py-2.5 text-sm font-medium text-gray-700 hover:bg-gray-50"
           >
-            v3.1.0.63 更新内容
+            v3.1.0.64 更新内容
           </Link>
         </div>
       </header>
@@ -140,6 +140,18 @@ export default function KaisoTopPage() {
           <Link href="/tools/kaiso/features/sheet-map" className="rounded bg-white p-4 text-sm font-medium text-blue-700 ring-1 ring-blue-100 hover:bg-blue-50">
             シートの地図
           </Link>
+          <Link href="/tools/kaiso/features/button-macros" className="rounded bg-white p-4 text-sm font-medium text-blue-700 ring-1 ring-blue-100 hover:bg-blue-50">
+            ボタンのマクロ（ボタンに登録したマクロの一覧）
+          </Link>
+          <Link href="/tools/kaiso/features/cell-locks" className="rounded bg-white p-4 text-sm font-medium text-blue-700 ring-1 ring-blue-100 hover:bg-blue-50">
+            ロックしたセル（保護しても入力できるセル）
+          </Link>
+          <Link href="/tools/kaiso/features/hidden-ranges" className="rounded bg-white p-4 text-sm font-medium text-blue-700 ring-1 ring-blue-100 hover:bg-blue-50">
+            隠した行・列
+          </Link>
+          <Link href="/tools/kaiso/features/sheet-links" className="rounded bg-white p-4 text-sm font-medium text-blue-700 ring-1 ring-blue-100 hover:bg-blue-50">
+            シートのつながり
+          </Link>
           <Link href="/tools/kaiso/features/tools" className="rounded bg-white p-4 text-sm font-medium text-blue-700 ring-1 ring-blue-100 hover:bg-blue-50">
             便利な道具（列の番号・イベント・範囲の画像）
           </Link>
@@ -154,6 +166,9 @@ export default function KaisoTopPage() {
           </Link>
           <Link href="/tools/kaiso/features/feedback" className="rounded bg-white p-4 text-sm font-medium text-blue-700 ring-1 ring-blue-100 hover:bg-blue-50">
             ご意見・ご要望
+          </Link>
+          <Link href="/tools/kaiso/releases/v3-1-0-64" className="rounded bg-white p-4 text-sm font-medium text-blue-700 ring-1 ring-blue-100 hover:bg-blue-50">
+            v3.1.0.64 更新内容
           </Link>
           <Link href="/tools/kaiso/releases/v3-1-0-63" className="rounded bg-white p-4 text-sm font-medium text-blue-700 ring-1 ring-blue-100 hover:bg-blue-50">
             v3.1.0.63 更新内容
