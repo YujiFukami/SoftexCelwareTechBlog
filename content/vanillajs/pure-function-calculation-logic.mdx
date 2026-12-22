@@ -5,6 +5,7 @@ slug: "pure-function-calculation-logic"
 tags: ["バニラJS", "純粋関数", "料金計算", "テストしやすい設計"]
 description: "見積、税、手数料などの計算処理をUIイベントから切り離し、DOMに依存しない純粋関数として扱う設計パターンです。"
 date: "2026-05-29"
+updated: "2026-12-19"
 ---
 
 ## はじめに
@@ -13,7 +14,14 @@ date: "2026-05-29"
 
 税率、手数料、<Term>端数処理</Term>のように検証が必要な処理は、画面とは独立して確認できる形にしておく方が安全です。
 
-この記事では、[ココナラ見積・手取り・予算逆算ツール](/tools/coconala-fee-calculator)で使った、計算ロジックを<Term>純粋関数</Term>へ分離する設計を整理します。
+この記事では、[ココナラ見積・手取り・予算逆算ツール](/tools/coconala-fee-calculator)で使った、計算ロジックを<Term>純粋関数</Term>へ分離する設計を整理します。純粋関数とは、同じ引数を渡せば必ず同じ結果を返し、画面や外部の値を読み書きしない関数のことです。
+
+**この記事の前提**
+
+- 対象：フレームワークを使わない JavaScript で、見積や手数料などの計算ツールを作っている人
+- 必要なもの：ブラウザと、計算だけを確かめるための Node.js（`require` と `node:assert` が使える版）
+- 動かす場所：計算のファイルはブラウザでも Node.js でも読み込めます。テストはコマンドラインで `node` を使って動かします
+- 確認した時期：2026年12月。記事中の料率はすべて説明用の架空の値です
 
 ## 使う場面
 
@@ -61,6 +69,22 @@ function calcFromEstimate(estimateAmount, options) {
 この関数はDOMを読みません。
 画面へ出すか、テストで検証するか、説明文に使うかは呼び出し側で決めます。
 
+`roundByMode` は、端数処理の方法（切り捨て・切り上げ・四捨五入）を引数で切り替える小さな関数です。下の完全な例に中身を載せています。料率の掛け算は小数になるため、結果を必ず端数処理に通して円単位にそろえます。
+
+画面側のコードは、入力欄から値を読み、この関数を呼び、返ってきたオブジェクトを表示するだけにします。
+
+```javascript
+// app.js（画面側）の例：読む → 計算を呼ぶ → 表示する
+document.querySelector("#calc-button").addEventListener("click", () => {
+  const amount = Number(document.querySelector("#estimate").value);
+  const result = Calculator.calcFromEstimate(amount, readOptionsFromForm());
+  document.querySelector("#buyer-total").textContent =
+    result.buyerTotal.toLocaleString() + "円";
+});
+```
+
+`readOptionsFromForm` は、税区分や料率の入力欄を読んで `options` のオブジェクトを作る関数です（画面ごとに書くため省略しています）。
+
 ## ファイル構成の考え方
 
 小規模なバニラJSアプリでも、最低限このように分けておくと保守しやすくなります。
@@ -93,7 +117,98 @@ if (typeof module !== "undefined") {
 }
 ```
 
+`calcFromBudget`（予算から見積額を逆算）と `calcFromNet`（手取りから見積額を逆算）は、[二分探索の記事](/articles/vanillajs/binary-search-yen-reverse-calculation)で紹介している関数です。上のコードはその3つをまとめて公開する部分の抜粋です。
+
 フレームワークなしの公開ツールでも、この薄い分離だけで確認しやすさが大きく変わります。
+
+### 完全な例：Node.jsで計算だけを確かめる
+
+次の2つのファイルを同じフォルダに保存し、そのフォルダで `node calculator.test.js` を実行します。ブラウザを開かずに、計算結果だけを確かめられます。
+
+```javascript
+// calculator.js — 計算だけを集めたファイル（DOM には触れない）
+function roundByMode(value, mode) {
+  if (mode === "ceil") return Math.ceil(value);
+  if (mode === "round") return Math.round(value);
+  return Math.floor(value); // 既定は切り捨て
+}
+
+function calcFromEstimate(estimateAmount, options) {
+  const taxAmount = options.taxMode === "taxable"
+    ? roundByMode(estimateAmount * options.taxRate, options.roundingMode)
+    : 0;
+
+  const feeBaseAmount = estimateAmount + taxAmount;
+  const buyerFee = roundByMode(
+    feeBaseAmount * options.buyerFeeRate,
+    options.roundingMode
+  );
+  const sellerFee = roundByMode(
+    feeBaseAmount * options.sellerFeeRate,
+    options.roundingMode
+  );
+
+  return {
+    estimateAmount,
+    taxAmount,
+    feeBaseAmount,
+    buyerFee,
+    buyerTotal: feeBaseAmount + buyerFee,
+    sellerFee,
+    sellerNet: feeBaseAmount - sellerFee,
+  };
+}
+
+const Calculator = { roundByMode, calcFromEstimate };
+
+if (typeof window !== "undefined") {
+  window.Calculator = Calculator;
+}
+
+if (typeof module !== "undefined") {
+  module.exports = Calculator;
+}
+```
+
+```javascript
+// calculator.test.js — ブラウザなしで計算だけを確かめる
+const assert = require("node:assert");
+const { calcFromEstimate } = require("./calculator.js");
+
+// 料率は説明用の架空の値です
+const options = {
+  taxMode: "taxable",
+  taxRate: 0.1,
+  buyerFeeRate: 0.05,
+  sellerFeeRate: 0.2,
+  roundingMode: "floor",
+};
+
+const result = calcFromEstimate(10000, options);
+console.log(result);
+
+assert.strictEqual(result.taxAmount, 1000);
+assert.strictEqual(result.buyerTotal, 11550);
+assert.strictEqual(result.sellerNet, 8800);
+console.log("OK");
+```
+
+成功すると、次のように結果のオブジェクトと `OK` が表示されます。計算式を直して期待値と違う結果になると、`assert` がエラーを出して止まります。
+
+```text
+{
+  estimateAmount: 10000,
+  taxAmount: 1000,
+  feeBaseAmount: 11000,
+  buyerFee: 550,
+  buyerTotal: 11550,
+  sellerFee: 2200,
+  sellerNet: 8800
+}
+OK
+```
+
+同じ `calculator.js` は、HTML から `<script src="calculator.js"></script>` で読み込めば、画面側から `window.Calculator.calcFromEstimate(...)` として呼べます。
 
 ## 注意点
 
@@ -107,6 +222,12 @@ if (typeof module !== "undefined") {
 [ココナラ見積・手取り・予算逆算ツール](/tools/coconala-fee-calculator)では、`calcFromEstimate`、`calcFromBudget`、`calcFromNet`を計算専用ファイルへ分離しています。
 
 公開アプリは[こちら](https://coconala-fee-calculator.vercel.app/)、ソースは[GitHub](https://github.com/YujiFukami/coconala-fee-calculator)で確認できます。
+
+## 使う場面／使わない場面
+
+- 使う場面：税・手数料・端数処理のように、間違えると困る計算を画面と一緒に作るとき。計算の結果を画面以外（説明文やテスト）でも使うとき
+- 向かない場面：計算が1行で終わり、画面も1つだけの小さなツール。分けるほどファイルが増えて、かえって読みにくくなります
+- 代わりの手：入力のたびにサーバーで計算する仕組みなら、計算はサーバー側の関数にまとめ、テストもそちらで行います
 
 ## まとめ
 
