@@ -5,12 +5,19 @@ slug: "local-video-transcription-meeting-minutes-mvp"
 tags: ["Python", "文字起こし", "Whisper", "FFmpeg", "Windows", "議事録", "Markdown"]
 description: "MP4録画から音声を抽出し、Whisper系モデルで日本語文字起こしを行い、時間付きMarkdown議事録へ出力するPythonツールのMVP設計をまとめます。"
 date: "2026-11-02"
-updated: "2026-11-27"
+updated: "2026-12-23"
 ---
 
 ビデオ会議の録画を後から見返して議事録を作る作業は、地味に時間を取られます。録画ファイルが手元にあるなら、まずはローカルPC上で文字起こしし、時間付きの発言記録をMarkdownとして残せるだけでもかなり楽になります。
 
-この記事では、MP4録画から音声を抽出し、<Term>Whisper</Term>系モデルで日本語文字起こしを行い、時間付き議事録を出力する<Term>Python</Term>ツールのMVP設計をまとめます。
+この記事では、MP4録画から音声を抽出し、<Term>Whisper</Term>系モデルで日本語文字起こしを行い、時間付き議事録を出力する<Term>Python</Term>ツールのMVP（まず使える最小の版）の設計をまとめます。録画を外部のサービスに上げずに済むので、社外に出したくない打ち合わせにも使えます。
+
+**この記事の前提**
+
+- 対象：手元の会議の録画（MP4）から、時間付きの発言記録を作りたい人。Pythonのスクリプトを動かしたことがある人
+- 必要なもの：Windows、Python 3.10以上、FFmpeg、`pip install faster-whisper` で入るライブラリ。GPU（NVIDIA）はあれば速くなりますが、無くても動きます
+- 動かす場所：コマンドプロンプトやPowerShellで `python main.py 録画.mp4` のように動かします。初回だけ、モデルのダウンロードに通信が要ります
+- 確認した時期：2026年12月（faster-whisper 1.2.1、Python 3.12、Windows 11）
 
 ## まず作る範囲を絞る
 
@@ -135,10 +142,11 @@ DEVICE = "auto"  # auto / cpu / cuda
 from faster_whisper import WhisperModel
 
 
-def transcribe(audio_path: str, model_name: str, language: str):
-    model = WhisperModel(model_name, device="auto", compute_type="auto")
-    segments, info = model.transcribe(audio_path, language=language)
+def _run(audio, model_name: str, language: str, device: str):
+    model = WhisperModel(model_name, device=device, compute_type="auto")
+    segments, info = model.transcribe(audio, language=language)
 
+    # segments は遅延評価なので、ここで最後まで取り出す（GPUのエラーもここで出る）
     return [
         {
             "start": segment.start,
@@ -148,13 +156,28 @@ def transcribe(audio_path: str, model_name: str, language: str):
         }
         for segment in segments
     ]
+
+
+def transcribe(audio, model_name: str, language: str, device: str = "auto"):
+    try:
+        return _run(audio, model_name, language, device)
+    except RuntimeError as error:
+        message = str(error).lower()
+        if device == "cpu" or not ("cuda" in message or "cublas" in message or "cudnn" in message):
+            raise
+        print(f"GPUで動かせなかったため、CPUでやり直します: {error}")
+        return _run(audio, model_name, language, "cpu")
 ```
 
 GPUが使える環境では高速化できますが、GPU前提にすると使えるPCが限られます。MVPではCPUでも動くことを優先し、GPUは自動利用できれば使う、くらいにしておきます。
 
+ただし `device="auto"` は、NVIDIAのGPUがあるだけでGPUを選びます。GPU用のライブラリ（後述のDLL）が揃っていないと、`Library cublas64_12.dll is not found or cannot be loaded` で止まり、自動ではCPUに戻りません（2026年12月、この環境で確認）。そのため上のコードでは、GPUに関するエラーのときだけCPUでやり直しています。`audio` には、WAVファイルのパスのほか、次の節の NumPy 配列も渡せます。
+
+CPUだけのPCでは `large-v3` はかなり時間がかかるので、`MODEL_NAME` を `small` や `medium` にして、速さと精度のつり合いを見ます。
+
 ## デコーダーの互換性で止まる場合はPCM入力を切り分ける
 
-追加資料では、PyAVの版の食い違いで音声の読み込みが失敗する例がありました。まず依存パッケージの整合を確認します。ファイルを読む箇所だけが問題なら、FFmpegで16kHz・モノラル・16bit PCMへ変換し、NumPy配列を渡す方法もあります。
+faster-whisper は、音声ファイルを PyAV（FFmpegをPythonから使うライブラリ）で読みます。faster-whisper と PyAV の版が合っていないと、`open() got an unexpected keyword argument 'metadata_errors'` のようなエラーで読み込みが失敗することがあります（2026年12月、この環境で確認）。まず `pip install -U faster-whisper` などで依存パッケージの版を揃えます。ファイルを読む箇所だけが問題なら、FFmpegで16kHz・モノラル・16bit PCMへ変換し、NumPy配列を渡す方法もあります。
 
 ~~~bash
 ffmpeg -v error -i recording.mp4 -vn -ac 1 -ar 16000 -c:a pcm_s16le speech.wav
@@ -176,38 +199,51 @@ def read_pcm16_mono(path):
     return np.frombuffer(data, dtype="<i2").astype(np.float32) / 32768.0
 ~~~
 
-得られた配列をmodel.transcribeへ渡し、language="ja"、必要に応じてvad_filter=Trueを指定します。CPUのint8やsmallモデルは選択肢ですが、速度と固有名詞の精度は実際の音声で確認します。segmentsは遅延評価されるため、最後まで取り出して出力ファイルを検査します。[faster-whisperの公式資料](https://github.com/SYSTRAN/faster-whisper)も参照してください。
+得られた配列を`model.transcribe`へ渡し、`language="ja"`、必要に応じて`vad_filter=True`（無音の部分を飛ばす指定）を指定します。上の `transcribe` 関数なら、`transcribe(read_pcm16_mono("speech.wav"), "small", "ja")` のように呼べます。CPUの`int8`や`small`モデルは選択肢ですが、速度と固有名詞の精度は実際の音声で確認します。`segments`は遅延評価（取り出すときに初めて文字起こしが進む）なので、最後まで取り出してから出力ファイルを検査します。[faster-whisperの公式資料](https://github.com/SYSTRAN/faster-whisper)も参照してください。
 
 この方法は、モデルのimport自体が失敗するような依存関係の問題までは解消しません。また、音声をローカルで処理する構成でも、初回のモデル取得には通信が必要な場合があります。機密素材を扱う環境では、モデルを事前準備し、実際の通信と保存先を確認します。
 
-補助CLIが終了コード0を返しても、文字起こしが省略されるケースがあります。終了コードだけでなく成果物の存在・件数を確認し、字幕や場面選びへ使う前に、固有名詞と時刻を元音声で照合します。
+文字起こしのコマンドが正常終了（終了コード0）しても、一部の区間が抜けていることがあります。終了コードだけでなく、出力ファイルがあるか、発言の件数や最後の時刻が録画の長さと見合っているかを確かめ、字幕などに使う前に、固有名詞と時刻を元の音声で照らし合わせます。
 
 ## GPUで大きなモデルを使うときのDLLの場所
 
-長い打ち合わせ（約55分）で固有名詞も拾いたいときは、GPUで`large-v3`を使いました（RTX 3060 Tiで確認）。`WhisperModel("large-v3", device="cuda", compute_type="float16")`です。
+長い打ち合わせ（1時間前後）で固有名詞も拾いたいときは、GPUで`large-v3`を使うと現実的な時間で終わります（RTX 3060 Tiで確認）。`WhisperModel("large-v3", device="cuda", compute_type="float16")`です。
 
-`device="cuda"`にすると、`Library cublas64_12.dll is not found or cannot be loaded`で止まることがあります。必要なDLLは、pipで入れたNVIDIAのパッケージの中にありますが、PATHが通っていないだけでした。実行前に、Pythonの`site-packages\nvidia\cublas\bin`と`site-packages\nvidia\cudnn\bin`をPATHに足します。
+`device="cuda"`にすると、`Library cublas64_12.dll is not found or cannot be loaded`で止まることがあります。`pip install nvidia-cublas-cu12 nvidia-cudnn-cu12` で入れたNVIDIAのパッケージの中に必要なDLLがあっても、そのフォルダにPATHが通っていないと読み込めません。実行前に、Pythonの`site-packages\nvidia\cublas\bin`と`site-packages\nvidia\cudnn\bin`をPATHに足します。PowerShellなら次のとおりです。
 
-~~~bash
-P="$(python -c 'import site; print(site.getsitepackages()[-1])')/nvidia"
-export PATH="$P/cublas/bin:$P/cudnn/bin:$PATH"
-python -I transcribe.py audio.wav transcript.txt
+~~~powershell
+$P = Join-Path (python -c "import site; print(site.getsitepackages()[-1])") "nvidia"
+$env:PATH = "$P\cublas\bin;$P\cudnn\bin;$env:PATH"
+python main.py "録画.mp4"
 ~~~
 
-`initial_prompt`に、その業界でよく使う言葉を並べておくと、聞き違いが減りました。
+PATHの変更は、そのPowerShellの画面の中だけで効きます。`config.py` の `DEVICE` を `"cuda"` にして実行し、「CPUでやり直します」が出なければGPUで動いています。
+
+`_run` の中の `model.transcribe(...)` に `initial_prompt="見積書、納品書、検収"` のような引数を足し、その打ち合わせでよく出る言葉を並べて渡すと、聞き違いが減ることがあります。
 
 画面の中身は、`ffmpeg -vf "fps=1/60,scale=960:-1"`で1分ごとに切り出し、`tile=4x4`で一覧にすると、どの時間に何を映していたかが数枚で分かります。
 
 ## 話者分離は失敗しても全体を止めない
 
-話者分離は便利ですが、依存関係やモデル条件が重くなりがちです。初期版では、話者分離に失敗しても文字起こし結果は出力します。
+話者分離（だれが話したかを区別する処理）は便利ですが、依存関係やモデル条件が重くなりがちです。初期版では、話者分離に失敗しても文字起こし結果は出力します。
+
+次の関数は、話者分離の結果（話者ごとの時間の区間）を受け取り、各発言に、一番長く重なった話者を付けます。結果が無ければ、元の発言をそのまま返します。
 
 ```python
 def apply_speakers(segments, diarization_result=None):
-    if diarization_result is None:
+    """diarization_result は [{"start": 秒, "end": 秒, "speaker": "SPEAKER_00"}, ...] の形を想定"""
+    if not diarization_result:
         return segments
 
-    # ここで時間範囲を照合してspeakerを付与する
+    merged_segments = []
+    for seg in segments:
+        best, best_overlap = "SPEAKER_UNKNOWN", 0.0
+        for turn in diarization_result:
+            # 発話と話者の区間が重なる長さ。一番長く重なった話者を付ける
+            overlap = min(seg["end"], turn["end"]) - max(seg["start"], turn["start"])
+            if overlap > best_overlap:
+                best, best_overlap = turn["speaker"], overlap
+        merged_segments.append({**seg, "speaker": best})
     return merged_segments
 ```
 
@@ -279,6 +315,70 @@ except Exception as error:
 
 話者分離だけは補助機能なので、失敗時に警告へ落とし、文字起こし自体は出力します。
 
+## 全体をつなぐ main.py
+
+ここまでの関数を、ディレクトリ構成のとおりに置きます。`find_ffmpeg`・`extract_audio`・`read_pcm16_mono` は `src/audio.py`、`transcribe` は `src/transcription.py`、`format_time`・`to_markdown` は `src/formatter.py` です（`src` に空の `__init__.py` も置きます）。PyAV の問題を避けるため、ここでは抽出したWAVを `read_pcm16_mono` で読んで渡しています。
+
+```python
+# main.py（MVPの全体をつなぐ例）
+import json
+import sys
+from pathlib import Path
+
+import config
+from src.audio import extract_audio, read_pcm16_mono
+from src.formatter import to_markdown
+from src.transcription import transcribe
+
+
+def main(input_path: Path) -> None:
+    base = Path(__file__).parent
+    temp_wav = base / "temp" / (input_path.stem + ".wav")
+    out_dir = base / "output"
+    temp_wav.parent.mkdir(exist_ok=True)
+    out_dir.mkdir(exist_ok=True)
+
+    print("[1/5] 動画確認")
+    if not input_path.is_file():
+        raise RuntimeError(f"動画が見つかりません: {input_path}")
+
+    try:
+        print("[2/5] 音声抽出")
+        extract_audio(input_path, temp_wav)
+    except Exception as error:
+        raise RuntimeError(f"音声抽出に失敗しました: {error}") from error
+
+    try:
+        print("[3/5] 文字起こし")
+        segments = transcribe(read_pcm16_mono(temp_wav), config.MODEL_NAME, config.LANGUAGE, config.DEVICE)
+    except Exception as error:
+        raise RuntimeError(f"文字起こしに失敗しました: {error}") from error
+
+    print("[4/5] ファイル出力")
+    (out_dir / (input_path.stem + ".json")).write_text(
+        json.dumps(segments, ensure_ascii=False, indent=2), encoding="utf-8")
+    (out_dir / (input_path.stem + ".md")).write_text(
+        to_markdown(input_path.name, segments), encoding="utf-8")
+
+    print("[5/5] 一時ファイル削除")
+    temp_wav.unlink(missing_ok=True)
+    print(f"完了: 発言 {len(segments)} 件 → {out_dir}")
+
+
+if __name__ == "__main__":
+    if len(sys.argv) < 2:
+        sys.exit("使い方: python main.py 動画ファイル.mp4")
+    main(Path(sys.argv[1]))
+```
+
+`python main.py "C:\録画\定例 会議.mp4"` のように実行し、`[1/5]` から `[5/5]` まで表示されたあと、`output` フォルダに同じ名前の `.md` と `.json` ができれば成功です。Markdown は次のようになります。
+
+```text
+### 00:00:00 - 00:00:05 / SPEAKER_UNKNOWN
+
+こんにちは 本日はよろしくお願いします
+```
+
 ## ドラッグ&ドロップ起動も考える
 
 Windows向けに使いやすくするなら、CLIだけでなく、MP4をbatへドラッグ&ドロップする導線も有効です。
@@ -286,9 +386,11 @@ Windows向けに使いやすくするなら、CLIだけでなく、MP4をbatへ�
 ```bat
 @echo off
 cd /d "%~dp0"
-python main.py %1
+python main.py "%~1"
 pause
 ```
+
+`%~1` は、ドロップしたファイルのパスから前後の `"` を外したものです。それを改めて `"` で囲むので、空白や日本語の入ったパスでも1つの引数として渡せます。
 
 ただし、配布用では文字コード、改行コード、Pythonの有無、仮想環境、モデルファイルの配置を別途考える必要があります。まずCLIで安定させ、その後にbatやGUIへ広げる方が安全です。
 
@@ -305,6 +407,11 @@ MVPで発話JSONを作っておくと、後から次の機能を足しやすく�
 | GUI表示 | 発話一覧として表示できる |
 
 AI要約は便利ですが、最初の成果物に入れると検証対象が増えます。まずは全文文字起こしの精度とファイル出力を固める方が、後工程の品質も安定します。
+
+## 使う場面／使わない場面
+
+- **使う場面**：録画を外に出したくない打ち合わせの記録、あとで検索したい発言の全文記録、字幕の下書き作り
+- **使わない場面**：会議中にその場で字幕を出したいとき（録画を後から処理する作りなので、リアルタイムの文字起こしには別の仕組みが要ります）。だれが話したかを正確に残す必要があるときは、話者分離を足すか、人が確認する手順を前提にします。古いPCで長い録画を急いで処理したいときは、クラウドの文字起こしサービスの方が早いこともあります
 
 ## まとめ
 

@@ -5,6 +5,7 @@ slug: "gas-discord-webhook-429-1015"
 tags: ["GAS", "Discord", "Webhook", "UrlFetchApp", "エラー対処"]
 description: "GASからDiscord Webhookへの投稿が、ときどき「HTTP 429: error code: 1015」で失敗する原因を解説します。GASの共有IPが一時的に止められる仕組みと、取りこぼしを出さずに送り直す設計が分かります。"
 date: "2026-12-08"
+updated: "2026-12-23"
 ---
 
 <Term>Google Apps Script</Term>の `UrlFetchApp` から <Term>Discord</Term> の<Term>Webhook</Term>へ投稿すると、ときどき次のエラーで失敗することがあります。
@@ -15,9 +16,16 @@ Discordへの投稿に失敗しました。HTTP 429: error code: 1015
 
 数十秒おきに数回しか送っていないのに起き、成功する回と失敗する回が混ざります。この記事では、このエラーの正体と、取りこぼしを出さずに送り直す設計をまとめます。
 
+**この記事の前提**
+
+- 対象：GASからDiscordのWebhookへ通知を送っていて、ときどき429で失敗する人
+- 必要なもの：Apps Script のプロジェクトと、DiscordのWebhook URL（チャンネルの設定で作れます）
+- 動かす場所：コードは Apps Script のエディタに貼ります。送り直しは時間主導トリガー（決めた間隔で関数を動かすGASの仕組み）で動かします
+- 確認した時期：2026年12月。送信元のIPが実行ごとにどう選ばれるかはGoogleが説明していないため、IPに関する説明の一部は推定です
+
 ## 原因：GASの共有IPが一時的に止められている
 
-`error code: 1015` は、Discordの手前にある Cloudflare が、送信元のIPアドレスを一時的に止めたときの応答です。Discord自体のレート制限とは別物です。
+`error code: 1015` は、Discordの手前にある Cloudflare（Webサイトの前に立って通信を中継・防御するサービス）が、送信元のIPアドレスを一時的に止めたときの応答です。Discord自体のレート制限とは別物です。
 
 | 応答 | 正体 | 本文 |
 | --- | --- | --- |
@@ -26,13 +34,20 @@ Discordへの投稿に失敗しました。HTTP 429: error code: 1015
 
 GASの通信は、世界中のGAS利用者と**共有しているGoogleのIPアドレス**から出ます。ほかの人が同じIPからDiscordへ大量に送ると、IPごと止められ、巻き添えで失敗します。自分のコードの誤りではありません。
 
-また、実行のたびに送信元のIPが変わることがあります。そのため「止められたIPに当たった回だけ失敗する」という、不規則な失敗になります。
+また、実行のたびに送信元のIPが変わることがあるようです。そのため「止められたIPに当たった回だけ失敗する」という、不規則な失敗になると考えられます。
 
 ## retry_afterを読む再試行では直らない
 
 Discordのレート制限に合わせて、`retry_after` を読んで待つ再試行を入れていることがあります。しかし1015の応答はJSONではないので、`retry_after` が読めません。
 
-既定の待ち時間（数秒）で再試行しても、同じ実行の中では同じIPのままです。結局全部失敗し、1回の実行が8秒ほどかかって終わります。
+既定の待ち時間（数秒）で再試行しても、同じ実行の中では同じIPのままになりやすく、結局全部失敗します。この環境では、1回の実行が8秒ほどかかって全部失敗しました（2026年12月）。
+
+<figure>
+  <img src="/articles/gas/gas-discord-webhook-429-1015/discord-1015-retry.png" alt="429と1015で失敗したとき、同じ実行の中で再試行すると同じIPから送って全部失敗するのに対し、失敗した分をためて数分後の別の実行で送り直すと成功する流れを比べた時間軸の図" />
+  <figcaption>同じ実行の中での再試行は効きにくく、別の実行で送り直すと通ることが多い、という流れです。IPの割り当ては推定を含みます。</figcaption>
+</figure>
+
+次の関数は、送信の結果から「1015で止められたかどうか」を見分けます。
 
 ~~~js
 function postToDiscord_(webhookUrl, content) {
@@ -53,6 +68,20 @@ function postToDiscord_(webhookUrl, content) {
 
 `blocked` のときは、その場での再試行をやめ、あとで送り直す側へ回します。
 
+### 試しに1回送ってみる
+
+Webhook URLは、エディタの「プロジェクトの設定 → スクリプト プロパティ」に `DISCORD_WEBHOOK_URL` という名前で保存しておきます。上の `postToDiscord_` と一緒に次の関数を貼り、エディタで実行します。
+
+~~~js
+function testDiscordPost() {
+  const url = PropertiesService.getScriptProperties().getProperty('DISCORD_WEBHOOK_URL');
+  const r = postToDiscord_(url, 'GASからのテスト投稿です');
+  Logger.log(JSON.stringify(r));
+}
+~~~
+
+チャンネルに投稿が届き、実行ログに `{"ok":true}` が出れば成功です。1015で止められていれば、`{"ok":false,"code":429,"blocked":true,…}` のように出ます。
+
 ## 解決策（手軽な順）
 
 1. **時間をおいてやり直す**。別の実行なら通ることが多いです。利用者が押せる「もう一度実行」ボタンを付けるのが手軽です。
@@ -67,6 +96,8 @@ function postToDiscord_(webhookUrl, content) {
 - そうしておけば、失敗した対象をもう一度取得して送っても、二重投稿になりません。送り直しが<Term>冪等性</Term>を持つ形になります。
 - 結果を表で見せている場合、やり直したときは**その行だけ**を差し替えます。ほかの対象の結果は残します。
 
+次は、1つの対象を送る流れの抜粋です。`fetchLatest_`（送る内容を取る）、`isAlreadySent_`（送信済みか調べる）、`saveHistory_`（送信済みを記録する）は、使う場面に合わせて用意します。
+
 ~~~js
 function handleTarget_(target) {
   const item = fetchLatest_(target);           // 送る内容を取る
@@ -78,11 +109,52 @@ function handleTarget_(target) {
 }
 ~~~
 
+### 送れなかった分をためて、トリガーで送り直す
+
+送れなかった対象のIDをスクリプトプロパティにためておき、時間主導トリガーで定期的に送り直します。これも抜粋で、`getTarget_`（IDから対象の設定を取る）は使う場面に合わせて用意します。
+
+~~~js
+// 送れなかった対象を「送り直す箱」に入れる
+function queueRetry_(targetId) {
+  const props = PropertiesService.getScriptProperties();
+  const q = JSON.parse(props.getProperty('RETRY_QUEUE') || '[]');
+  if (q.indexOf(targetId) < 0) q.push(targetId);
+  props.setProperty('RETRY_QUEUE', JSON.stringify(q));
+}
+
+// 時間主導トリガー（例：10分おき）で動かす
+function retryQueued() {
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(1000)) return;              // ほかの実行と重ならないようにする
+  try {
+    const props = PropertiesService.getScriptProperties();
+    const q = JSON.parse(props.getProperty('RETRY_QUEUE') || '[]');
+    const rest = [];
+    q.forEach((id) => {
+      const r = handleTarget_(getTarget_(id));
+      if (r.status === 'failed') rest.push(id);  // まだ送れない分は箱に残す
+      Utilities.sleep(2000);                    // Discordのレート制限も守る
+    });
+    props.setProperty('RETRY_QUEUE', JSON.stringify(rest));
+  } finally {
+    lock.releaseLock();
+  }
+}
+~~~
+
+`handleTarget_` の結果が `failed` だったときに `queueRetry_(target.id)` を呼びます。トリガーは、エディタの「トリガー」画面で `retryQueued` を時間主導（10分おきなど）で追加します。送信済みの記録があるので、箱に同じ対象が残っていても二重には送られません。`queueRetry_` もほかの実行と同時に動く可能性があるなら、同じ鍵（<Term>LockService</Term>）で囲みます。
+
 ## つまずきどころ
 
 - 「429だから自分が送りすぎた」と考えて、送る間隔ばかり広げても直りません。本文に `error code: 1015` があるかを見て、Discordのレート制限と区別します。
 - 失敗の記録に応答の本文を全部残すと、HTMLが長く入ります。先頭の数百文字に切って残します。
 - Webhook URLは秘密の値です。ログや画面に出さず、<Term>スクリプトプロパティ</Term>などに置きます。
+
+## 使う場面／使わない場面
+
+- **使う場面**：GASから少ない件数の通知をDiscordへ送っていて、たまの失敗を取りこぼしなく後から届けたいとき
+- **使わない場面**：失敗がまったく許されない、または即時に届かないと困る通知。GASの共有IPの影響は避けられないので、Chrome拡張機能や自前の中継（Cloudflare Workers など）から送る方法を選びます
+- **見分け方**：本文に `error code: 1015` が無い429は、Discord自体のレート制限です。その場合は `retry_after` を読んで待つ再試行で足ります
 
 ## 関連記事
 

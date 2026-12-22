@@ -5,11 +5,19 @@ slug: "chrome-extension-alarms-missed-days-catch-up"
 tags: ["Chrome拡張機能", "chrome.alarms", "chrome.storage", "chrome.downloads", "設計"]
 description: "chrome.alarmsの定期確認は、PCを開かない日は動きません。取りこぼした日を後から古い順に取りに行く設計と、初回に送り直しを起こさない引き継ぎ方が分かります。"
 date: "2026-12-08"
+updated: "2026-12-23"
 ---
 
-<Term>Chrome拡張機能</Term>の定期確認（`chrome.alarms`）は、PCを開かない日（土日など）は動きません。「最新の1件だけを見て、前回と違えば処理する」作りだと、その間の分が丸ごと抜け落ちます。
+<Term>Chrome拡張機能</Term>の定期確認（<Term>chrome.alarms</Term>）は、PCを開かない日（土日など）は動きません。PCを開いたあとに動くのは多くても1回で、たまっていた回の分がまとめて動くわけではありません。そのため「最新の1件だけを見て、前回と違えば処理する」作りだと、その間の分が丸ごと抜け落ちます。
 
 この記事では、取りこぼした日を後から取りに行く設計を紹介します。肝は「処理済みを日付で覚える」ことと、「初回に送り直しを起こさない引き継ぎ」です。
+
+**この記事の前提**
+
+- 対象：Chrome拡張機能で、毎日の実行結果（通知メールやレポートなど）を定期的に取りに行き、保存や送信をしている人
+- 必要なもの：Manifest V3 の拡張機能と、`alarms`・`storage`（引き継ぎに使うなら `downloads`）の権限
+- 動かす場所：コードは拡張機能の service worker（裏で動くスクリプト）に置きます。後半の試しのコードは Node.js で動きます
+- 確認した時期：2026年12月。`chrome.alarms` の動き方は Chrome の公式ドキュメントの説明にもとづきます
 
 ## 前提：過去の分を後から列挙できること
 
@@ -18,6 +26,11 @@ date: "2026-12-08"
 ここでは、<Term>Google Apps Script</Term>のWebアプリに「直近N日ぶん」を古い順で返してもらう形にします。Gmailで検索するなら `newer_than:${N+1}d` のように1日余分に取り、日付の区切りは拡張機能の側で決めます（タイムゾーンのずれで端の日が欠けないようにするためです）。
 
 ## 全体の流れ
+
+<figure>
+  <img src="/articles/vanillajs/chrome-extension-alarms-missed-days-catch-up/alarms-catch-up.png" alt="土日にPCを開かなかった週で、最新の1件だけ見る作りは月曜に月曜の分しか処理せず土日の分が抜けるのに対し、処理済みを日付で覚える作りは月曜に土曜と日曜の分を古い順に後追いしてから月曜の分を処理する様子を比べた時間軸の図" />
+  <figcaption>土日にPCを開かなかった例です。月曜に起動したとき、アラームは1回だけ動きます。処理済みを日付で覚えておけば、その1回で抜けた日を古い順に取りに行けます。</figcaption>
+</figure>
 
 ~~~text
 アラームで起動
@@ -60,9 +73,28 @@ async function markDone(targetId, day, info) {
 
 1日1回の実行なら、IDより日付で覚えるほうが分かりやすくなります。「6日の分はまだ」という利用者の感覚と一致します。
 
+日付の文字列（`YYYY-MM-DD`）は、利用者のPCの時刻で作ります。`toISOString()` は世界標準時（UTC）の日付になるので、日本時間の朝9時より前の実行が前の日の扱いになります（詳しくは「[「今日の日付」をtoISOStringで作ると、朝9時より前は前日になる](/articles/vanillajs/today-date-toisostring-utc-pitfall)」）。
+
 ## 未処理の日を古い順に処理する
 
 ~~~js
+// 日付の区切りは利用者のPCの時刻で決める（toISOString は UTC なので使わない）
+const toDayKey = (iso) => {
+  const t = new Date(iso);
+  const p = (n) => String(n).padStart(2, '0');
+  return `${t.getFullYear()}-${p(t.getMonth() + 1)}-${p(t.getDate())}`;
+};
+
+// 古い順の一覧を、日付ごとの「その日の最新の1件」にまとめる
+function latestPerDay(items) {
+  const byDay = {};
+  items.forEach((item) => {
+    const day = toDayKey(item.receivedAt);
+    if (!byDay[day] || byDay[day].receivedAt < item.receivedAt) byDay[day] = item;
+  });
+  return byDay;
+}
+
 async function catchUp(target, items) {
   const done = await loadDone(target.id);
   const byDay = latestPerDay(items);           // { 'YYYY-MM-DD': その日の最新 }
@@ -78,7 +110,64 @@ async function catchUp(target, items) {
 }
 ~~~
 
+`items` は、取得先から返る `{ mailId, receivedAt }` の一覧です（`receivedAt` は ISO 形式の日時）。`processOne` は、1件を読んで保存・送信する既存の処理で、成功したら `true` を返すものとします。
+
+`catchUp` には、**最新の1件を除いた一覧**を渡します。最新の分は、最後に従来の処理（前回の印と比べる処理）で扱い、成功したらその日も `markDone` します。こうすると、後追い分と最新の分が混ざりません。
+
 失敗した日は処理済みにしません。N日の範囲にあるうちは、次の確認でまた取りに行きます。
+
+### Node.js で動きを確かめる
+
+`chrome.storage.local` を小さな作り物に置き換えると、Node.js だけで動きを確かめられます。上の `loadDone`・`markDone`・`toDayKey`・`latestPerDay`・`catchUp` を1つのファイルにまとめ、先頭に次の作り物、末尾に試しのコードを足して `catchup.mjs` として保存し、`node catchup.mjs` で動かします。
+
+~~~js
+// --- 先頭に置く：chrome.storage.local の代わり ---
+const store = {};
+globalThis.chrome = { storage: { local: {
+  async get(key) { return { [key]: structuredClone(store[key]) }; },
+  async set(obj) { Object.assign(store, structuredClone(obj)); },
+} } };
+~~~
+
+~~~js
+// --- 末尾に置く：4日前の分は処理済み。その後PCを開かず、今日起動した ---
+async function processOne(target, item, opt) {
+  console.log('処理:', opt.catchUpDay, item.mailId);
+  return item.mailId !== 'm-2';               // 2日前の分だけ失敗させてみる
+}
+const daysAgo = (n) => {
+  const t = new Date();
+  t.setDate(t.getDate() - n);
+  t.setHours(9, 0, 0, 0);
+  return t.toISOString();
+};
+const target = { id: 'targetA' };
+const items = [                               // 取得先から返る一覧（古い順）
+  { mailId: 'm-4', receivedAt: daysAgo(4) },
+  { mailId: 'm-3', receivedAt: daysAgo(3) },
+  { mailId: 'm-2', receivedAt: daysAgo(2) },
+  { mailId: 'm-1', receivedAt: daysAgo(1) },
+  { mailId: 'm-0', receivedAt: daysAgo(0) },  // 今日の分（最新）
+];
+await markDone(target.id, toDayKey(items[0].receivedAt), { mailId: 'm-4', at: items[0].receivedAt });
+
+const past = items.slice(0, -1);              // 最新の1件は従来の処理に回す
+console.log(await catchUp(target, past));
+console.log(await catchUp(target, past));     // 2回目：失敗した日の分だけ取りに行く
+~~~
+
+12月23日に動かすと、次のように出ます（日付は動かした日によって変わります）。
+
+~~~text
+処理: 2026-12-20 m-3
+処理: 2026-12-21 m-2
+処理: 2026-12-22 m-1
+[ '12/20 送信', '12/21 失敗', '12/22 送信' ]
+処理: 2026-12-21 m-2
+[ '12/21 失敗' ]
+~~~
+
+処理済みの4日前は飛ばし、残りを古い順に処理しています。2回目は、失敗した2日前の分だけをもう一度取りに行けば成功です。
 
 ## 初回の引き継ぎ（ここが肝）
 
@@ -122,7 +211,13 @@ async function seedFromDownloads(target) {
 
 ## 試し方
 
-`chrome` APIを模した `vm` のコンテキストに service worker のスクリプトを読み込み、ページの読み取りと送信の部分だけを差し替えます。実機なしで「土日を飛ばして月曜に起動した」流れを確かめられます。
+上の例をさらに進めて、`chrome` APIを模した `vm`（Node.js の、別の実行環境でスクリプトを動かす機能）のコンテキストに service worker のスクリプトをそのまま読み込み、ページの読み取りと送信の部分だけを差し替える方法もあります。実機なしで「土日を飛ばして月曜に起動した」流れを、本番と同じコードで確かめられます。
+
+## 使う場面／使わない場面
+
+- **使う場面**：1日1回ほどの定期処理で、PCやブラウザを閉じている日があり、その間の分も後から欲しいとき
+- **使わない場面**：取りこぼしが許されない処理や、1日に何度も実行がある処理。拡張機能はPCを開かないと動かないので、GASの時間主導トリガーやサーバーの定期実行など、常に動く側に処理を移すほうが確実です
+- **前提が無いとき**：過去の実行を後から一覧にできる情報源（通知メールなど）が無いなら、後追いはできません
 
 ## 関連記事
 

@@ -5,11 +5,19 @@ slug: "webapp-howto-video-from-screenshots"
 tags: ["HyperFrames", "Playwright", "VOICEVOX", "使い方動画", "動画制作"]
 description: "Webアプリの使い方動画を、録画ではなく画面写真と生成スクリプトで作る方法です。手順の前後を撮る、ボタンの位置を書き出す、場面のHTMLを1本のスクリプトで作る流れと、赤枠やBGMのつまずきどころを整理します。"
 date: "2026-12-15"
+updated: "2026-12-23"
 ---
 
-お客様に渡す1枚のHTMLアプリについて、PDFの手順書に加えて2分ほどの使い方動画も用意したくなりました。画面録画で作ると、マウスのぶれや待ち時間、本物のフォルダ名などが映り込みます。直すたびに撮り直しにもなります。
+Webアプリを納品するとき、PDFの手順書に加えて2分ほどの使い方動画も付けたいことがあります。画面録画で作ると、マウスのぶれや待ち時間、本物のフォルダ名などが映り込みます。直すたびに撮り直しにもなります。
 
 この記事では、録画をやめて「画面写真＋生成スクリプト」で場面を組み立てる方法を説明します。直すときはスクリプトを直して作り直すだけなので、撮り直しが要りません。
+
+**この記事の前提**
+
+- 対象：自分で作ったWebアプリ（1枚のHTMLでも、開発サーバーで動くものでも）の使い方動画を作りたい人
+- 必要なもの：Node.js、<Term>Playwright</Term>（ブラウザーをプログラムで操作する道具）、<Term>VOICEVOX</Term>（無料の音声合成ソフト）、<Term>HyperFrames</Term>（HTMLで場面を書いて動画に書き出す道具）
+- 動かす場所：手元のパソコンのターミナル。動画の組み立ては HyperFrames のプロジェクトのフォルダの中で行います
+- 確認した時期：2026年12月。HyperFrames の check の警告の名前や属性は、版で変わることがあります
 
 ## 全体の流れ
 
@@ -20,34 +28,66 @@ date: "2026-12-15"
 | 場面を作る | `boxes.json`、`timing.json` | `compositions/*.html`、`index.html` |
 | 確かめる | 場面のHTML | check の結果、スナップショット |
 
-音声は<Term>VOICEVOX</Term>で1文ずつ作り、その長さを場面の時間にします。動画の組み立てには<Term>HyperFrames</Term>を使います。
+音声は VOICEVOX で1文ずつ作り、その長さを場面の時間にします。動画の組み立てには HyperFrames を使います。写真・音声・場面のHTMLはどれもファイルから作り直せるので、原稿を1文直したら、音声と場面を作り直すだけで済みます。
 
 ## 手順の「前」と「後」を写真で撮る
 
-画面写真は<Term>Playwright</Term>で撮ります。`deviceScaleFactor: 2` にすると、拡大しても文字がぼやけません。
+画面写真は Playwright で撮ります。`deviceScaleFactor: 2` にすると、写真が2倍の細かさになり、動画の中で拡大しても文字がぼやけません。
 
-撮るのは、各手順の「前」と「後」の2枚です。同時に、ボタンや入力欄の位置を CSS の座標で `boxes.json` に書き出します。
+撮るのは、各手順の「前」と「後」の2枚です。同時に、ボタンや入力欄の位置を CSS の座標（拡大前の画面の座標）で `boxes.json` に書き出します。後で赤枠やカーソルをその位置に置くためです。
+
+次のスクリプトを `capture-step.mjs` として保存し、`npm install playwright` をしたフォルダで `node capture-step.mjs` を実行します。`APP_URL` と `targets` は自分のアプリに合わせて書き換えます（ここでは、同じフォルダの `app.html` という架空のメモ帳アプリを撮っています）。
 
 ~~~js
-await page.setViewportSize({ width: 1280, height: 800 });
-await page.screenshot({ path: "shots/step3-before.png" });
+// node capture-step.mjs  → shots/ に前後の写真、boxes.json にボタンの位置を書き出す
+import { chromium } from 'playwright';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { pathToFileURL } from 'node:url';
+
+const APP_URL = pathToFileURL('app.html').href; // 撮りたいアプリのURL（http://localhost:3000 なども可）
+const targets = { titleInput: '#title', saveButton: '#save' }; // 名前 → CSSセレクター
+
+await mkdir('shots', { recursive: true });
+const browser = await chromium.launch({ channel: 'chrome' }); // 手元の Chrome を使う
+const page = await browser.newPage({ viewport: { width: 1280, height: 800 }, deviceScaleFactor: 2 });
+await page.goto(APP_URL);
+
+// 手順3の「前」：位置を測ってから撮る
+await page.screenshot({ path: 'shots/step3-before.png' });
 const boxes = {};
 for (const [key, sel] of Object.entries(targets)) {
-  const b = await page.locator(sel).boundingBox();
+  const b = await page.locator(sel).boundingBox(); // CSS px（deviceScaleFactor を掛ける前）
   boxes[key] = { x: b.x, y: b.y, w: b.width, h: b.height };
 }
-// 操作してから「後」を撮る
+
+// 操作してから「後」を撮る（入力の値は架空のもの）
+await page.fill(targets.titleInput, '打ち合わせメモ');
 await page.click(targets.saveButton);
-await page.screenshot({ path: "shots/step3-after.png" });
+await page.screenshot({ path: 'shots/step3-after.png' });
+
+await writeFile('boxes.json', JSON.stringify({ step3: boxes }, null, 2));
+await browser.close();
+console.log('撮影しました', boxes);
+~~~
+
+`shots/` に 2560×1600 の写真が2枚でき、`boxes.json` に次のような位置が入れば成功です。ブラウザーは `channel: 'chrome'` で手元の Chrome を使うので、Playwright 用のブラウザーを別に入れなくても動きます。
+
+~~~json
+{
+  "step3": {
+    "titleInput": { "x": 32, "y": 125.875, "w": 251, "h": 29 },
+    "saveButton": { "x": 288.4375, "y": 122.875, "w": 56, "h": 36 }
+  }
+}
 ~~~
 
 2台の端末でやり取りする操作は、タブごとに<Term>localStorage</Term>のキーの接頭辞と、ファイルの置き場所を分けると、1つのブラウザーで再現できます。
 
 ## 場面のHTMLは1本のスクリプトで作る
 
-場面のHTMLは手で書きません。`tools/gen-scenes.mjs` が `timing.json` と `boxes.json` を読み、全場面のHTMLと、BGM・効果音・クリック音・音声を入れた `index.html` を出力します。
+場面のHTMLは手で書きません。自作の生成スクリプト `tools/gen-scenes.mjs` が `timing.json` と `boxes.json` を読み、全場面のHTMLと、BGM・効果音・クリック音・音声を入れた `index.html` を出力します。スクリプト全体は長く、作るアプリごとに中身が変わるので、ここでは部品の考え方だけを示します。
 
-スクリプトの中に `Scene` という部品を用意し、場面ごとに組み合わせます。
+スクリプトの中に、場面を組み立てる小さな部品（HTMLの断片を返す関数）を用意し、場面ごとに組み合わせます。
 
 | 部品 | 役割 |
 |---|---|
@@ -58,7 +98,9 @@ await page.screenshot({ path: "shots/step3-after.png" });
 | `call` | 説明の吹き出し |
 | `cursor` | クリックの波紋つきカーソル。押した時刻を集めてクリック音を置く |
 
-「前」と「後」の2枚だけで、入力の途中を見せられるのが `mask` の利点です。直すときは次の順に回します。
+「前」と「後」の2枚だけで、入力の途中を見せられるのが `mask` の利点です。たとえば「前」の写真の上に「後」の写真を重ね、入力欄の部分だけ白い板で隠しておき、板を左から右へ縮めると、文字が打ち込まれていくように見えます。
+
+直すときは次の順に回します。`check` は場面のはみ出しや読めないほど短い字幕などを調べる命令、`snapshot` は場面ごとの静止画を書き出す命令です。
 
 ~~~bash
 node tools/gen-scenes.mjs
@@ -70,7 +112,7 @@ npx hyperframes snapshot
 
 ## 赤枠は拡大枠の外に描く
 
-拡大した枠（`overflow: hidden`）の中に赤枠を置くと、端で切れてしまいます。赤枠は枠の外、ルートの座標に直して描きます。
+拡大した枠（`overflow: hidden`）の中に赤枠を置くと、端で切れてしまいます。赤枠は枠の外、ルートの座標（場面全体の座標）に直して描きます。写真を拡大率 `S` で表示している場合、`boxes.json` の CSS の座標に `S` を掛け、枠の左上を足せば、場面全体の中での位置になります。
 
 ~~~js
 // WX, WY: 拡大枠の左上、S: 拡大率
@@ -102,9 +144,15 @@ for (let t = 0; ; t += dur) {
   - 同じ要素の x と y の動きが重なったら、どちらかの開始を0.2秒ほどずらします。
 - **画面の隅に会社名などが出る写真は、小さな白い板で隠す。** 隣の説明文まで隠していないか、スナップショットで大きさを確かめます。
 
-## 結果
+## 結果の目安
 
-10場面、1分48秒、約12MBの動画になりました。書き出しは約1分50秒でした。手順や文言を直したいときも、写真の撮り直しかスクリプトの修正だけで済みます。
+この方法で作った例では、10場面、1分48秒、約12MBの動画になり、書き出しは約1分50秒でした（2026年12月、手元のWindowsのパソコン）。書き出しの時間はパソコンの性能と場面の作りで変わります。手順や文言を直したいときも、写真の撮り直しかスクリプトの修正だけで済みます。
+
+## 使う場面／使わない場面
+
+- **使う場面**：画面が決まっていて、手順を「押す→変わる」の組み合わせで説明できるアプリ。文言や手順の修正が何度も入りそうな納品物
+- **使わない場面**：ドラッグやスクロールのなめらかな動き、アニメーションそのものを見せたいとき。2枚の写真では動きが伝わらないので、操作に合わせて録画する方法（[スマホ画面の操作をナレーションに合わせて自動で録画する](/articles/hyperframes/smartphone-operation-recording-narration-sync)）が向きます
+- 1回きりの短い説明なら、普通に画面録画した方が早いこともあります
 
 ## 関連記事
 

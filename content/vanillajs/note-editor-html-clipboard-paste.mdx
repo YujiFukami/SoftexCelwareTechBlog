@@ -5,12 +5,19 @@ slug: "note-editor-html-clipboard-paste"
 tags: ["note", "クリップボード", "JavaScript", "HTML", "Markdown"]
 description: "noteのエディタへMarkdownで原稿を貼ると、かっこ付きの太字などで記号が残ることがあります。クリップボードにtext/htmlを載せて貼る方法と、対応している要素、file://のページでも動くコピー処理を説明します。"
 date: "2026-11-10"
-updated: "2026-11-11"
+updated: "2026-12-23"
 ---
 
-noteのエディタへ原稿を貼り付けるとき、<Term>Markdown</Term>の文字で貼ると、見出しや太字に変換されます。ただし、`**「かっこ付きの太字」**が続く`のように閉じる記号の直前が約物だと、`**`が文字として残ります。これは[CommonMark](https://spec.commonmark.org/0.31.2/)の強調の判定規則によるものです。
+noteのエディタへ原稿を貼り付けるとき、<Term>Markdown</Term>の文字で貼ると、見出しや太字に変換されます。ただし、`**「かっこ付きの太字」**が続く`のように閉じる記号の直前が約物（かっこや句読点などの記号）だと、`**`が文字として残ります。[CommonMark](https://spec.commonmark.org/0.31.2/)の強調の判定規則では、閉じる`**`の直前が約物で、直後が普通の文字（ここでは「が」）だと、閉じる記号として扱われません。noteのエディタも、これと同じ判定をしていると考えられます。
 
-<Term>クリップボード</Term>に`text/html`を載せて貼り付けると、この問題を避けられます。
+<Term>クリップボード</Term>に`text/html`（HTMLの形式のデータ）を載せて貼り付けると、この問題を避けられます。
+
+**この記事の前提**
+
+- 対象：Markdownで書いた原稿を、noteへ書式付きで貼り付けたい人
+- 必要なもの：デスクトップ版のChromeと、noteのアカウント。原稿のMarkdownをHTMLに変換する手段（変換ライブラリなど）
+- 動かす場所：手元に置いたHTMLファイル（`file://`で開くページ）のJavaScript。後半はChrome拡張機能のcontent script
+- 確認した時期：2026年11月。noteのエディタの動きは、予告なく変わることがあります
 
 ## HTMLで貼り付けた結果
 
@@ -28,7 +35,7 @@ YouTubeの埋め込みは、エディタ上で別途入れる必要がありま�
 
 ## コピーの実装
 
-`file://`で開いたローカルのページでも動くよう、`navigator.clipboard`ではなく`copy`イベントで書き込みます。
+`file://`で開いたローカルのページでも動くよう、`navigator.clipboard`ではなく`copy`イベントで書き込みます。`copy`イベントの中では、`clipboardData.setData()`で形式（`text/html`や`text/plain`）ごとに中身を入れられます。
 
 ~~~js
 function copyData(map) {
@@ -62,22 +69,55 @@ copyData({ "text/html": html, "text/plain": markdown });
 
 `document.execCommand`は非推奨とされている機能です。ブラウザの更新で動かなくなる可能性があるので、戻り値を確認して、失敗時には手動でコピーする案内を出します。[`copy`イベントの説明](https://developer.mozilla.org/ja/docs/Web/API/Element/copy_event)も参考にしてください。
 
+### 使用例
+
+次のHTMLを`copy.html`のような名前で保存し、Chromeで開きます。`copyData`は上の関数をそのまま貼ります。HTMLとMarkdownの中身は例です。実際には、原稿のMarkdownを変換したHTMLを入れます。
+
+~~~html
+<!doctype html>
+<html lang="ja">
+<head><meta charset="utf-8"><title>noteへコピー</title></head>
+<body>
+  <button id="copy">noteへ貼る形でコピー</button>
+  <p id="msg"></p>
+  <script>
+    // ここに copyData 関数を貼る
+
+    const markdown = "## 見出し\n\n**「かっこ付きの太字」**が続く文。";
+    const html = "<h2>見出し</h2><p><strong>「かっこ付きの太字」</strong>が続く文。</p>";
+
+    document.getElementById("copy").addEventListener("click", () => {
+      const ok = copyData({ "text/html": html, "text/plain": markdown });
+      document.getElementById("msg").textContent = ok
+        ? "コピーしました。noteの本文に貼り付けてください。"
+        : "コピーできませんでした。手動でコピーしてください。";
+    });
+  </script>
+</body>
+</html>
+~~~
+
+ボタンを押して「コピーしました」と出たら、noteの本文の欄に`Ctrl+V`で貼り付けます。見出しと、かっこ付きの太字が記号なしで入れば成功です。
+
+`execCommand("copy")`は、ボタンのクリックなど、利用者の操作の中で呼びます。ページを開いたときに自動で呼ぶと、ブラウザに止められて`false`が返ります。
+
 ## 画像と投稿の補足
 
 - 新しい記事は`https://note.com/notes/new`で開ける
-- カバー画像や本文のGIFは、ファイル選択画面の「ファイル名」欄へフルパスを貼ると選べる
+- カバー画像や本文のGIFは、ファイル選択画面の「ファイル名」欄へフルパスを貼ると選べる（Windowsのファイル選択画面の機能です）
 - PNGはクリップボードから`Ctrl+V`で本文に入れられる
-- カバー画像の寸法は1280×670で作った。HTMLを`chrome --headless=new --window-size=1280,670 --screenshot`で書き出すと、この寸法どおりになる
+- カバー画像は1280×670で作ると、比率が合って扱いやすい。HTMLで作ったカバーを`chrome --headless=new --window-size=1280,670 --screenshot`で書き出すと、この寸法どおりの画像になる
 
 ## JavaScriptでWindowsのパスを扱うときの注意
 
-`String.raw`のテンプレート文字列で、末尾が`\`のWindowsのパスを書くと、バッククォートが閉じていないものとして扱われます。通常の文字列で`"C:\\sample\\"`のように書きます。
+ファイル選択画面へ貼るパスをJavaScriptで用意するとき、`String.raw`のテンプレート文字列で、末尾が`\`のWindowsのパスを書くと、最後の`` \` ``がエスケープとみなされ、テンプレート文字列が閉じていないものとして扱われます。通常の文字列で`"C:\\sample\\"`のように書きます。
 
 ## Chrome拡張機能から自動で貼り付ける
 
-2026年11月10日の確認では、拡張機能のcontent scriptから、`DataTransfer`を持つ`ClipboardEvent("paste")`を本文の欄へ送ると、エディタが受け付けました。`text/html`の本文も、`File`にしたPNGやGIFも入ります。
+2026年11月10日の確認では、拡張機能のcontent script（拡張機能がページの中で動かすスクリプト）から、`DataTransfer`を持つ`ClipboardEvent("paste")`を本文の欄へ送ると、エディタが受け付けました。`text/html`の本文も、`File`にしたPNGやGIFも入ります。
 
 ~~~js
+// editor は本文の欄（contenteditable の要素）。html は貼りたいHTMLの文字列
 const data = new DataTransfer();
 data.setData("text/html", html); // 画像なら data.items.add(file)
 editor.focus();
@@ -86,11 +126,32 @@ editor.dispatchEvent(new ClipboardEvent("paste", {
 }));
 ~~~
 
-目印の行を`selectNodeContents`で選んでから画像を送ると、その位置に入ります。
+これは、クリップボードを通さずに「貼り付けが起きた」ことをエディタに知らせる方法です。目印の行を`selectNodeContents`で選んでから画像を送ると、その位置に入ります。
 
 画像を入れた直後に下書き保存を押すと、画像のアップロード中であることを知らせるalertが出て、閉じられるまでページの処理が止まります。画像が画面に表示されただけでは、アップロードは完了していません。数秒待ってから保存します。alertは`click()`の呼び出しを止めるので、`click()`にかかった時間で検知できます。
 
-タイトル欄は、textareaへprototypeのsetterで値を入れて`input`イベントを送ると反映されました。カバー画像は同じ方法では入らなかったので、パスをコピーして人が選ぶ形にしています。
+~~~js
+const t0 = performance.now();
+saveButton.click(); // 下書き保存のボタン
+if (performance.now() - t0 > 500) {
+  // alert が出て、閉じられるまで待たされた。少し待ってから保存し直す
+}
+~~~
+
+タイトル欄は、`textarea`の値を設定する元の仕組み（`HTMLTextAreaElement.prototype`の`value`のsetter）で値を入れ、`input`イベントを送ると反映されました。`title.value = "..."`と直接入れるだけでは、エディタ側が変更に気づかないことがあります。
+
+~~~js
+const setValue = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value").set;
+setValue.call(titleArea, "記事のタイトル"); // titleArea はタイトル欄の textarea
+titleArea.dispatchEvent(new Event("input", { bubbles: true }));
+~~~
+
+カバー画像は同じ方法では入らなかったので、パスをコピーして人が選ぶ形にしています。
+
+## 使う場面／使わない場面
+
+- **使う場面**：手元のMarkdownの原稿を、書式を崩さずにnoteへ移したいとき。太字の前後にかっこや句読点が多い日本語の原稿ほど効きます
+- **使わない場面**：noteのエディタで直接書く短い記事。また、拡張機能での自動入力は、noteの画面の作りが変わると動かなくなります。公開ボタンまで自動で押すのではなく、最後は人が確認して保存・公開する使い方にとどめます
 
 ## 関連記事
 

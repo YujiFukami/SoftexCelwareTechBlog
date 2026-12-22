@@ -5,11 +5,12 @@ slug: "report-recording-crop-photo-area-bgm-extend"
 tags: ["HyperFrames", "FFmpeg", "画面録画", "マスキング", "BGM"]
 description: "Excelの報告書に写真を貼る操作録画を紹介動画に使うとき、機密はタイトルバーやステータスバーなど画面の各所に散らばっています。モザイクより先に「写真の欄だけを切り出す」ことで片付ける方法と、BGMより長い本編で2本目をフェードでつなぐ方法を説明します。"
 date: "2026-11-16"
+updated: "2026-12-23"
 ---
 
-Excelの報告書に点検写真を貼り付けるツールの操作録画を、紹介動画に使ったときの方法です。この種の録画では、隠すべき情報が画面のいろいろな場所に散らばっています。
+Excelの報告書に写真を貼り付けるツールの操作録画を、紹介動画に使うときの方法です。この種の録画では、隠すべき情報が画面のいろいろな場所に散らばっています。
 
-- タイトルバー：発注者の様式名
+- タイトルバー：提出先の様式名
 - 名前ボックス：画像の名前（実際の番号入り）
 - ステータスバー：処理の完了メッセージと、案件フォルダを含むフルパス
 - シートのタブ：場所を表す名前
@@ -17,44 +18,115 @@ Excelの報告書に点検写真を貼り付けるツールの操作録画を、
 - 設定シートのセル：フォルダのフルパス
 - 処理の最後にエクスプローラーが開く瞬間
 
+**この記事の前提**
+
+- 対象：業務ツールの操作録画を、社外向けの紹介動画に使いたい人
+- 必要なもの：<Term>FFmpeg</Term>（切り出しと切る位置の確認）。BGMの節は<Term>HyperFrames</Term>（HTMLで作った画面を動画に書き出すツール）で動画を組み立てる場合の話です
+- 動かす場所：FFmpegはコマンドプロンプトやGit Bashなどの端末。BGMのコードは、HyperFramesの画面（HTML）を組み立てるNode.jsのスクリプトの中
+- 確認した時期：2026年11月。FFmpegは9系で確認しました
+
 ## モザイクより先に、切り落としで片付ける
 
-報告書の画面は、**見出しの行から下、写真の列だけ**を<Term>FFmpeg</Term>の`crop`で切り出します（例：`crop=1090:618:468:338`）。これだけで、番号の列、表題、タブ、ステータスバーがまとめて画面の外に出ます。
+報告書の画面は、**見出しの行から下、写真の列だけ**をFFmpegの`crop`で切り出します。これだけで、番号の列、表題、タブ、ステータスバーがまとめて画面の外に出ます。
+
+<figure>
+  <img src="/articles/hyperframes/report-recording-crop-photo-area-bgm-extend/crop-photo-area.png" alt="Excelの報告書の画面の模式図。写真の欄を囲む赤い点線の枠の外に、タイトルバー、名前ボックス、管理番号の列、シートのタブ、ステータスバーがある" />
+  <figcaption>赤い枠の中だけを残すと、①〜⑤の機密がまとめて画面の外に出ます（模式図。様式名や番号は架空です）。</figcaption>
+</figure>
+
+`crop`は`crop=幅:高さ:左上のX:左上のY`の順に、ピクセルで指定します。座標は、元の解像度で1コマ書き出した画像を画像編集ソフトで開いて測ります。
+
+~~~bash
+# 60秒目のコマを元の解像度で書き出す（座標を測るため）
+ffmpeg -ss 60 -i input.mp4 -frames:v 1 frame.png
+
+# 写真の欄だけを切り出す（音声はそのままコピー）
+ffmpeg -i input.mp4 -vf "crop=1090:618:468:338" -c:a copy cropped.mp4
+~~~
+
+`cropped.mp4`が、1090×618の大きさで写真の欄だけになっていれば成功です。
 
 - 確認用のシートなど、番号の列が左端にある画面も、その列を外して切り出す
-- 番号の列を外せない画面（番号と写真番号が並ぶ表など）だけ、その列とファイル名の番号部分にモザイクをかける。`scale=iw/18`程度に縮小してから戻すと読めなくなる
+- 番号の列を外せない画面（番号と写真番号が並ぶ表など）だけ、その列とファイル名の番号部分にモザイクをかける。1/18程度に縮小してから元の大きさに戻すと読めなくなる
+
+モザイクは、隠したい範囲を切り出して縮小・拡大し、元の映像に重ねます。次の例は、左上が(100, 300)、幅200・高さ400の範囲を隠します。
+
+~~~bash
+ffmpeg -i input.mp4 -filter_complex "[0:v]crop=200:400:100:300,scale=iw/18:ih/18,scale=200:400:flags=neighbor[m];[0:v][m]overlay=100:300" -c:a copy masked.mp4
+~~~
 
 ## 別のウィンドウが開く瞬間の手前で切る
 
 ボタンを押した直後に別のウィンドウが開く場合は、0.1秒ごとのコマを一覧画像にして、開く瞬間を探します。
 
 ~~~bash
-ffmpeg -ss 335 -t 4 -i input.mp4 -vf "fps=10,scale=320:-1,tile=6x4" -frames:v 1 sheet.png
+ffmpeg -ss 335 -t 4 -i input.mp4 -vf "fps=10,scale=320:-1,tile=8x5" -frames:v 1 sheet.png
 ~~~
 
-この事例では、5分37.1秒にエクスプローラーが開いたので、5分37.0秒で切りました。報告書が開く瞬間も同じように探し、その前に映る設定シート（パス入り）を含めないようにしました。
+335秒目から4秒分を、0.1秒ごと（`fps=10`）に40コマ取り出し、横8×縦5に並べた1枚の画像にします。左上が335.0秒、その右が335.1秒…と読みます。`tile`のマス数は「秒数×10」以上にします（6×4の24マスだと、4秒のうち最初の2.4秒分しか並びません）。
+
+この事例では、5分37.1秒（337.1秒）にエクスプローラーが開いたので、5分37.0秒で切りました。報告書が開く瞬間も同じように探し、その前に映る設定シート（パス入り）を含めないようにします。
+
+~~~bash
+# 先頭から337.0秒までを残す（コマ単位で正確に切るため、映像は再エンコードする）
+ffmpeg -i input.mp4 -t 337.0 -c:v libx264 -c:a aac cut.mp4
+~~~
+
+`-c copy`で切ると、切れ目がキーフレーム（圧縮の区切りになるコマ）の位置にずれ、隠したいコマが残ることがあります。
 
 ## BGMより長い本編は、2本目を重ねてつなぐ
 
 改善効果の説明を加えると本編が55〜60秒になり、32.7秒のBGMが途中で切れて無音になりました。そこで、本編がBGMより長いときだけ、2本目を少し重ねてフェードでつなぎます。
 
+<figure>
+  <img src="/articles/hyperframes/report-recording-crop-photo-area-bgm-extend/bgm-extend-timeline.png" alt="58秒の本編に対し、BGMの1本目をトラック11に3秒から35.7秒まで、2本目をトラック12に35.1秒から最後まで置き、0.6秒重ねている時間の図" />
+  <figcaption>1本目の終わりの0.6秒と2本目の始まりを重ね、フェードアウトとフェードインでつなぎます。</figcaption>
+</figure>
+
+HyperFramesでは、音声も`<audio>`タグに再生開始の時刻（`data-start`）や長さ（`data-duration`）を書いて置きます。次の関数は、BGMのタグを作ります。`bgm.mjs`として保存し、`node bgm.mjs`で実行すると、タグが表示されます。
+
 ~~~js
-const BGM = 32.7;
-// 1本目のフェードアウトは短く（0.6秒）しておく
-if (total - afterIntro > BGM) {
-  const s2 = f(afterIntro + BGM - 0.6);
-  audio.push(`<audio id="bgm-main2" class="clip" src="assets/audio/bgm.wav"
-    data-start="${s2}" data-duration="${f(total - s2)}" data-media-start="0"
-    data-track-index="12" data-volume="0.12" data-fade-in="0.6" data-fade-out="1.2"></audio>`);
+const BGM = 32.7;   // BGMファイルの長さ（秒）
+const XFADE = 0.6;  // 2本を重ねる長さ（秒）
+const f = (s) => s.toFixed(2);
+
+// bgmStart: BGMを鳴らし始める時刻、total: 動画全体の長さ（どちらも秒）
+function bgmTags(bgmStart, total) {
+  const needSecond = total - bgmStart > BGM;
+  const d1 = Math.min(BGM, total - bgmStart);
+  const tags = [
+    `<audio id="bgm-main" class="clip" src="assets/audio/bgm.wav"
+  data-start="${f(bgmStart)}" data-duration="${f(d1)}" data-media-start="0"
+  data-track-index="11" data-volume="0.12" data-fade-in="0.6"
+  data-fade-out="${needSecond ? XFADE : 1.2}"></audio>`,
+  ];
+  if (needSecond) {
+    // 1本目が終わる XFADE 秒前から2本目を始め、フェードで重ねる
+    const s2 = bgmStart + BGM - XFADE;
+    tags.push(`<audio id="bgm-main2" class="clip" src="assets/audio/bgm.wav"
+  data-start="${f(s2)}" data-duration="${f(total - s2)}" data-media-start="0"
+  data-track-index="12" data-volume="0.12" data-fade-in="${XFADE}"
+  data-fade-out="1.2"></audio>`);
+  }
+  return tags.join("\n");
 }
+
+console.log(bgmTags(3, 58));
 ~~~
 
-2本目は、1本目とは**別のトラック番号**にします。同じトラックで重ねないためです。縦長版でも、本編がBGMをわずかに超えると同じ処理が入ります。
+`bgmTags(3, 58)`では、1本目が3.00秒から32.70秒間、2本目が35.10秒から22.90秒間になります。1本目のフェードアウトは、2本目と重ねるときだけ短く（0.6秒）します。
+
+2本目は、1本目とは**別のトラック番号**（`data-track-index`）にします。HyperFramesの点検（`lint`）は、同じトラックで重なるクリップを問題として指摘するためです。縦長版でも、本編がBGMをわずかに超えると同じ処理が入ります。本編がBGMの2倍より長くなる場合は、3本目が必要です。
 
 ## 確認のポイント
 
 - 自動で作ったコマの一覧やOCRは、ステータスバーや名前ボックスの小さな文字を拾いません。報告書の画面は、必ず元の解像度で1枚確認します
 - 写真がダミーの録画でも、ファイル名や表の番号は本物のことがあります。「写真がダミーなら全部ダミー」とは考えません
+
+## 使う場面／使わない場面
+
+- **使う場面**：見せたい所（写真の欄など）が画面の一部にまとまっていて、機密が画面の周りに散らばっている録画
+- **使わない場面**：見せたい所と機密が同じ表の中で混ざっている画面。切り出しでは分けられないので、ダミーのデータで録画し直すか、番号を静止画で置き換えます（関連記事を参照）。BGMの継ぎ足しも、曲の切れ目が目立つ曲では不自然になるので、本編に合う長さの曲を選ぶほうが確実です
 
 ## 関連記事
 

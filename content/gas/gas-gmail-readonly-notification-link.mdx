@@ -5,11 +5,19 @@ slug: "gas-gmail-readonly-notification-link"
 tags: ["GAS", "Gmail API", "OAuth", "Chrome拡張機能", "UrlFetchApp"]
 description: "Webサービスの通知メールから最新の結果ページのリンクを取り出す方法を解説します。GmailAppではなくGmail拡張サービスを使い、権限をgmail.readonlyだけに絞る設定と、転送URLのたどり方が分かります。"
 date: "2026-12-08"
+updated: "2026-12-23"
 ---
 
 Webサービスの実行一覧ページは、画面の作りがたびたび変わります。<Term>Chrome拡張機能</Term>で一覧を読んでいると、そのたびに読めなくなります。
 
 一方で、実行のたびに通知メールが届き、その中に結果ページへのリンクがあることがよくあります。この記事では、「どれが最新か」をメールで判断し、本文はリンク先から読む方法を紹介します。メールは<Term>Google Apps Script</Term>から読み取り専用の権限で検索します。
+
+**この記事の前提**
+
+- 対象：実行のたびに通知メールが届くWebサービスの結果を、拡張機能やGASで自動で取りに行きたい人
+- 必要なもの：Googleアカウント（Gmail）と、Apps Script のプロジェクト。Gmail 拡張サービスを有効にします
+- 動かす場所：コードは Apps Script のエディタに貼ります。拡張機能から呼ぶ場合は、Webアプリとしてデプロイします
+- 確認した時期：2026年12月。コードの `app.example.com`・`click.example.com` は架空のドメインです。実際の通知メールに合わせて書き換えます
 
 ## 全体の流れ
 
@@ -55,7 +63,9 @@ Chrome拡張機能
 
 ## 最新のメールからリンクを取り出す
 
-`messages.list` は新しい順に返します。最新のメールにリンクが無いこともあるので、数通取って順に見ます。
+`messages.list` は、ふつうは新しい順に返します。最新のメールにリンクが無いこともあるので、数通取って順に見ます。
+
+本文にページのURLがそのまま無いときは、計測用の転送URL（後述）をたどって探します。たどるのは、決めた転送用のホストのリンクだけにします。メールには「配信停止」のリンクも入っていることがあり、それを開くと配信停止の処理が動いてしまうおそれがあるためです。
 
 ~~~js
 // メールのリンクと、転送後のページのURLが違う形のことがある。
@@ -65,13 +75,15 @@ const toPageUrl = (text) => {
   const m = String(text || '').match(URL_PATTERN);
   return m ? `https://app.example.com/c/${m[1]}` : '';
 };
+// たどってよい転送用のリンク（配信停止などのリンクは開かない）
+const REDIRECT_LINK = /^https:\/\/click\.example\.com\//;
 
 function findLatest(query) {
   const list = Gmail.Users.Messages.list('me', { q: query, maxResults: 5 });
   for (const item of (list.messages || [])) {
     const msg = Gmail.Users.Messages.get('me', item.id, { format: 'full' });
     const html = collectBodies(msg.payload, 'text/html').join('\n');
-    const url = toPageUrl(html);
+    const url = findPageUrl(html);
     if (url) {
       return {
         mailId: msg.id,
@@ -81,6 +93,20 @@ function findLatest(query) {
     }
   }
   return null;
+}
+
+// 本文にページのURLがそのまま無ければ、転送用のリンクをたどって探す
+function findPageUrl(html) {
+  const direct = toPageUrl(html);
+  if (direct) return direct;
+  const links = (String(html).match(/href="[^"]+"/gi) || [])
+    .map((s) => s.slice(6, -1).replace(/&amp;/g, '&'))
+    .filter((href) => REDIRECT_LINK.test(href));
+  for (const link of links) {
+    const page = followRedirects(link);   // 次の節の関数
+    if (page) return page;
+  }
+  return '';
 }
 
 // 本文は multipart の入れ子。mimeType が合う部分を再帰で集める
@@ -130,12 +156,35 @@ function followRedirects(url) {
 
 `Location` ヘッダーは、大文字小文字や配列で返ることがあります。どちらでも読めるようにしておきます。
 
+## 動かして確かめる
+
+ここまでの関数（`URL_PATTERN`・`toPageUrl`・`REDIRECT_LINK`・`findLatest`・`findPageUrl`・`collectBodies`・`followRedirects`）を同じプロジェクトに貼り、次の関数をエディタで選んで実行します。初回は許可の画面が出るので、読み取り専用の権限であることを確かめて承認します。
+
+~~~js
+function testFindLatest() {
+  // 検索条件の例（架空の送信元と件名）。Gmailの検索欄と同じ書き方
+  const query = 'from:notify@example.com subject:"実行が完了しました" newer_than:7d';
+  const latest = findLatest(query);
+  Logger.log(latest ? JSON.stringify(latest) : '見つかりませんでした');
+}
+~~~
+
+実行ログに `{"mailId":"…","url":"https://app.example.com/c/…","receivedAt":"…"}` が出れば成功です。「見つかりませんでした」のときは、同じ検索条件をGmailの検索欄に入れて、メールが出てくるかを先に確かめます。
+
+拡張機能から呼ぶ場合は、`doPost` の中で `findLatest` を呼び、結果をJSONで返します。合言葉の確かめ方などは「[Chrome拡張機能からGAS Webアプリへ安全に定期POSTする設計](/articles/gas/chrome-extension-gas-webapp-scheduled-post)」を参照してください。
+
 ## つまずきどころ
 
 - **権限を足したら、すぐ1回実行して許可を出す**。Webアプリが「デプロイした人」の権限で動く場合、権限を足したあとはその人が承認するまで、Webアプリへの呼び出しが全部失敗することがあります。同じGASのほかの機能も止まります。エディタかメニューから関数を1回実行し、許可の画面で承認します。
-- **リンクが取れないときは、推測で直さず調べる画面を作る**。メール内の全リンク（表示文字と行き先）と、転送を1段ずつたどった結果（ステータスと `Location`）をダイアログの textarea に出し、コピーしてもらいます。実際に「リンクの形が2種類ある」「`Location` が省略形」の2点が、これで一度に分かりました。
-- **確認する時刻は、メールが届いたあとにする**。実行からメール到着まで10分ほど遅れることがあります。
+- **リンクが取れないときは、推測で直さず調べる画面を作る**。メール内の全リンク（表示文字と行き先）と、転送を1段ずつたどった結果（ステータスと `Location`）をダイアログの textarea に出し、コピーしてもらいます。「リンクの形が2種類ある」「`Location` が省略形」のような食い違いが、これで一度に分かります。
+- **確認する時刻は、メールが届いたあとにする**。サービスによっては、実行からメール到着まで10分ほど遅れることがあります。
 - **検索条件は設定シートに置く**。`from:` と件名の語などを設定シートに置き、拡張機能側からも上書きできるようにすると、対象が増えてもコードを直さずに済みます。
+
+## 使う場面／使わない場面
+
+- **使う場面**：結果ページの作りがよく変わるサービスで、通知メールだけは毎回同じ形で届くとき。Gmailを読む権限を最小にしたいとき
+- **使わない場面**：サービスに公式のAPIやWebhookがあるなら、そちらを使うほうが確実です。通知メールの形も予告なく変わることがあるので、取れなかったときに気づける仕組み（失敗の通知など）も合わせて用意します
+- **注意**：リンク先のページを自動で読むときは、そのサービスの利用規約で認められた範囲にとどめます
 
 ## 関連記事
 

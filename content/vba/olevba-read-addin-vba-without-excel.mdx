@@ -5,11 +5,19 @@ slug: "olevba-read-addin-vba-without-excel"
 tags: ["Excel VBA", "oletools", "olevba", "Python", "アドイン", "コード調査"]
 description: "xlamやxlsmのVBAは圧縮されていて、grepでは日本語の文字列も見つかりません。Excelを起動せず、コピーからvbaProject.binとリボン定義を取り出し、olevbaでモジュールをテキストにして検索する方法を説明します。"
 date: "2026-11-11"
+updated: "2026-12-23"
 ---
 
 録画やリボンのボタンを見て「この機能のコードはどれか」を調べたいとき、<Term>Excel</Term>のアドイン（`.xlam`）や`.xlsm`の<Term>VBA</Term>は、そのままでは検索できません。コードは圧縮されて保存されているので、grepでは日本語のメッセージも見つかりません。
 
-Excelで開いて調べる方法もありますが、作業中のアドインに触れてしまいます。ここでは、Excelを起動せずに<Term>Python</Term>の<Term>oletools</Term>でコードをテキストにする方法を説明します。
+Excelで開いて調べる方法もありますが、作業中のアドインに触れてしまいます。ここでは、Excelを起動せずに<Term>Python</Term>の<Term>oletools</Term>（Officeファイルを調べるツール集）に入っている`olevba`で、コードをテキストにする方法を説明します。
+
+**この記事の前提**
+
+- 対象：アドインや`.xlsm`のどこにどの処理があるかを、Excelを開かずに調べたい人
+- 必要なもの：Python 3と、`pip install oletools`で入れたoletools（2026年12月に0.60.2で確認）
+- 動かす場所：端末。コマンドの例はGit Bash（Windows）で書いています。PowerShellでの書き方も後で示します
+- 確認した時期：2026年11月〜12月
 
 ## 手順の全体像
 
@@ -18,13 +26,23 @@ Excelで開いて調べる方法もありますが、作業中のアドインに
 3. `olevba`でモジュールごとのテキストに書き出す
 4. ボタンの名前やダイアログの文言でテキストを検索する
 
-元のファイルには一切触りません。使用中のアドインには`~$`で始まるロックファイルがあるので、必ずコピーで作業します。
+元のファイルには一切触りません。Excelで開いているファイルを直接扱うと、Excel側の読み書きとぶつかるおそれがあるので、必ずコピーで作業します。
 
 ## リボンのボタンから手がかりを得る
 
-`customUI14.xml`を、リボンに表示されているボタン名（`label`）で検索し、ボタンの`id`と`onAction`を確認します。複数のボタンが同じ`onAction`を共有している場合は、`id`がマクロを特定する手がかりになります。
+`customUI14.xml`を、リボンに表示されているボタン名（`label`）で検索し、ボタンの`id`と`onAction`を確認します。たとえば次のような行が見つかります（架空の例）。
+
+~~~xml
+<button id="btnToggle" label="値の切り替え" onAction="OnRibbonButton" />
+~~~
+
+`onAction`の値は、ボタンを押したときに呼ばれるマクロ（Sub）の名前です。この名前で書き出したテキストを検索すれば、入口が分かります。複数のボタンが同じ`onAction`を共有している場合は、そのマクロの中で`control.Id`を見て分岐していることが多いので、`id`（ここでは`btnToggle`）が処理を特定する手がかりになります。
+
+古い形式のアドインでは、ファイル名が`customUI/customUI.xml`のこともあります。
 
 ## VBAをテキストに書き出す
+
+次のスクリプトを`extract.py`として保存します。
 
 ~~~python
 import os
@@ -45,6 +63,8 @@ for (_, _, name, code) in vp.extract_macros():
         f.write(code)
 ~~~
 
+アドインのあるフォルダで、Git Bashから次のように実行します。
+
 ~~~bash
 cp MyAddin.xlam work.zip
 unzip -o -q work.zip customUI/customUI14.xml xl/vbaProject.bin
@@ -52,11 +72,25 @@ PYTHONUTF8=1 python -I extract.py xl/vbaProject.bin src
 grep -n "値を切り替えます" src/*.txt
 ~~~
 
-書き出したテキストはUTF-8なので、日本語の文言でそのまま検索できます。
+`src`フォルダに`Module1.bas.txt`や`ThisWorkbook.cls.txt`のように、モジュールごとのファイルができれば成功です。書き出したテキストはUTF-8なので、日本語の文言でそのまま検索できます。
+
+2026年12月の確認（oletools 0.60.2）では、`extract_macros()`はコードを文字列（`str`）で返し、日本語のコメントもそのまま読めました。`bytes`で返ってきた場合に備えて、CP932（日本語版Windowsの文字コード）で読む行を残しています。
+
+`VBA_Parser`には、`.xlam`や`.xlsm`のコピーをそのまま渡すこともできます。リボンの定義が要らないときは、ZIPの展開を省けます。中身を画面に出すだけなら、`olevba -c コピーしたファイル.xlam`（`-c`はコードだけを表示する指定）でも読めます。
+
+PowerShellで展開する場合は、次のようにします。`Expand-Archive`は拡張子が`.zip`のファイルしか受け付けないので、コピーするときに名前を変えます。
+
+~~~powershell
+Copy-Item MyAddin.xlam work.zip
+Expand-Archive work.zip -DestinationPath work -Force
+$env:PYTHONUTF8 = "1"
+python -I extract.py work\xl\vbaProject.bin src
+Select-String -Path src\*.txt -Pattern "値を切り替えます" -Encoding utf8
+~~~
 
 ## Shift_JISのファイルを検索するとき
 
-VBEからエクスポートした`.bas`などのファイルはShift_JISで保存されています。UTF-8の検索語のままでは一致しないため、検索語をCP932に変換してから、バイト列として検索します。
+日本語版WindowsのVBEからエクスポートした`.bas`などのファイルは、Shift_JIS（CP932）で保存されます。UTF-8の検索語のままでは一致しないため、検索語をCP932に変換してから、バイト列として検索します。
 
 ~~~bash
 word=$(printf '%s' "値を切り替えます" | iconv -f UTF-8 -t CP932)
@@ -65,8 +99,14 @@ LC_ALL=C grep -F "$word" *.bas
 
 ## 注意点
 
-- 他人から受け取ったファイルを調べる場合も、コードは実行されません。ただし、Pythonの実行は`-I`（隔離モード）で行い、調査対象のフォルダにあるファイルを読み込まないようにします
+- `olevba`はコードを読むだけで、実行はしません。他人から受け取ったファイルを調べるときも、マクロは動きません。ただし、Pythonの実行は`-I`（隔離モード）で行い、調査対象と同じフォルダに置かれた`.py`ファイルを読み込まないようにします
+- `-I`を付けると、`pip install --user`で入れたパッケージも読み込まれません。`No module named 'oletools'`と出たら、仮想環境（venv）を作ってoletoolsを入れ、その中のpythonで実行します
 - `olevba`はマクロの不審な処理を検出する機能もあります。詳しくは[oletoolsのリポジトリ](https://github.com/decalage2/oletools)で確認できます
+
+## 使う場面／使わない場面
+
+- **使う場面**：受け取ったアドインや、使用中で開きたくないアドインの中身を調べるとき。モジュールが多く、どこに処理があるか分からないときの検索に向きます
+- **使わない場面**：コードを直したいとき。テキストに書き出しても、ファイルには戻せません。修正はExcelのVBE（VBAの編集画面）で行います。パスワードで保護されたプロジェクトの中身を、作成者に断りなく調べる用途にも使いません
 
 ## 関連記事
 

@@ -5,20 +5,146 @@ slug: "keyboard-hook-command-launcher-ribbon-picker"
 tags: ["VSTO", "C#", "Excel", "UI Automation", "キーボードフック", "リボン"]
 description: "Application.OnKeyではアドインのC#を直接呼べません。Excelの画面のスレッドだけにキーボードフックを掛けて入力欄を出す方法と、UI Automationでカーソルの下のリボンの部品を調べ、idMsoとして登録して実行する方法を説明します。"
 date: "2026-12-08"
+updated: "2026-12-23"
 ---
 
 Excelのどこからでも、Ctrl+Shift+Pのような好きなキーで入力欄を出し、言葉で機能を呼び出したいと考えました。ところが、`Application.OnKey` はVBAのマクロ名しか登録できず、アドインのC#を直接呼べません。さらに、Excel標準の機能（太字、貼り付けなど）は、利用者がリボンをクリックして選び、言葉を付けて登録できるようにしたいと考えました。
 
-この記事では、<Term>キーボードフック</Term>で入力欄を出す方法と、<Term>UI Automation</Term>でリボンの部品を選ぶ方法を説明します。公開ツール「[階層化フォーム](/tools/kaiso)」の「[コマンド呼び出し](/tools/kaiso/features/command-launcher)」として作った仕組みです。
+この記事では、<Term>キーボードフック</Term>（キーの知らせを、アプリが受け取る前に横から見る仕組み）で入力欄を出す方法と、<Term>UI Automation</Term>（画面の部品の名前や種類を外から調べるWindowsの仕組み）でリボンの部品を選ぶ方法を説明します。公開ツール「[階層化フォーム](/tools/kaiso)」の「[コマンド呼び出し](/tools/kaiso/features/command-launcher)」として作った仕組みです。
+
+**この記事の前提**
+
+- 対象：C# で Excel の <Term>VSTO</Term> アドインを作っていて、好きなショートカットキーや、リボンの機能を呼び出す仕組みを足したい人
+- 必要なもの：Windows のデスクトップ版 Excel、Visual Studio と .NET Framework 4.x の VSTO アドインのプロジェクト
+- 動かす場所：アドインの C# のコード。フックは `ThisAddIn_Startup`（Excelの画面のスレッド）で掛けます
+- 確認した時期：2026年12月（Microsoft 365 の Excel）。リボンの部品の入れ子やクラス名は Office の版で変わることがあります
 
 ## 好きなキーを受け取る：画面のスレッドだけのフック
 
-<Term>VSTO</Term>アドインから、Excelの画面のスレッドだけにキーボードフックを掛けます。システム全体ではなく、このスレッドだけに掛けるので、ほかのアプリには影響しません。
+VSTOアドインから、Excelの画面のスレッドだけにキーボードフックを掛けます。システム全体ではなく、このスレッドだけに掛けるので、ほかのアプリには影響しません。VSTOアドインはExcelと同じプロセスの同じスレッドで動くので、`GetCurrentThreadId()` がそのままExcelの画面のスレッドになります。
+
+次のクラスを `ThreadKeyHook.cs` としてアドインのプロジェクトに足します。Ctrl+Shift+P を横取りする例です。
 
 ~~~csharp
-// WH_KEYBOARD = 2。第3引数は IntPtr.Zero、第4引数で自分のスレッドだけに絞る
-_hook = SetWindowsHookEx(2, _proc, IntPtr.Zero, GetCurrentThreadId());
+using System;
+using System.Runtime.InteropServices;
+using System.Text;
+using System.Windows.Forms;
+
+// Excel の画面のスレッドだけに掛けるキーボードフック（Ctrl+Shift+P を横取りする例）
+internal sealed class ThreadKeyHook : IDisposable
+{
+    private delegate IntPtr HookProc(int nCode, IntPtr wParam, IntPtr lParam);
+
+    [DllImport("user32.dll", SetLastError = true)]
+    private static extern IntPtr SetWindowsHookEx(int idHook, HookProc lpfn, IntPtr hMod, uint dwThreadId);
+    [DllImport("user32.dll")]
+    private static extern bool UnhookWindowsHookEx(IntPtr hhk);
+    [DllImport("user32.dll")]
+    private static extern IntPtr CallNextHookEx(IntPtr hhk, int nCode, IntPtr wParam, IntPtr lParam);
+    [DllImport("kernel32.dll")]
+    private static extern uint GetCurrentThreadId();
+    [DllImport("user32.dll")]
+    private static extern short GetKeyState(int nVirtKey);
+    [DllImport("user32.dll")]
+    private static extern IntPtr GetForegroundWindow();
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    private static extern int GetClassName(IntPtr hWnd, StringBuilder lpClassName, int nMaxCount);
+
+    private const int WH_KEYBOARD = 2;
+
+    private readonly HookProc _proc;        // GC に回収されないよう、フィールドで持ち続ける
+    private readonly Control _ui;           // 画面のスレッドで作った Control（後回しの処理に使う）
+    private readonly string _windowClass;   // 横取りしてよい前面の窓のクラス（Excel は "XLMAIN"）
+    private readonly Func<bool> _canHandle; // セルの編集中などに false を返す
+    private readonly Action _onHotKey;      // キーが押されたときの処理
+    private IntPtr _hook;
+    private bool _swallowing;               // 押した知らせを止めたら、離した知らせも止める
+
+    public ThreadKeyHook(Control ui, string windowClass, Func<bool> canHandle, Action onHotKey)
+    {
+        _ui = ui;
+        _windowClass = windowClass;
+        _canHandle = canHandle;
+        _onHotKey = onHotKey;
+        _proc = HookCallback;
+        // 第3引数は IntPtr.Zero、第4引数で自分のスレッドだけに絞る
+        _hook = SetWindowsHookEx(WH_KEYBOARD, _proc, IntPtr.Zero, GetCurrentThreadId());
+        if (_hook == IntPtr.Zero)
+            throw new InvalidOperationException("フックを掛けられません: " + Marshal.GetLastWin32Error());
+    }
+
+    private IntPtr HookCallback(int nCode, IntPtr wParam, IntPtr lParam)
+    {
+        if (nCode >= 0 && (Keys)wParam.ToInt32() == Keys.P)
+        {
+            bool isUp = (lParam.ToInt64() & 0x80000000L) != 0; // 31ビット目が1なら「離した」
+            if (_swallowing)
+            {
+                if (isUp) _swallowing = false;
+                return (IntPtr)1;                               // 押しっぱなしの繰り返しと、離した知らせを捨てる
+            }
+            bool ctrl = GetKeyState((int)Keys.ControlKey) < 0;
+            bool shift = GetKeyState((int)Keys.ShiftKey) < 0;
+            if (!isUp && ctrl && shift && IsTargetForeground() && _canHandle())
+            {
+                _swallowing = true;
+                _ui.BeginInvoke(_onHotKey);                     // 重い処理はフックの外で
+                return (IntPtr)1;                               // Excel には渡さない
+            }
+        }
+        return CallNextHookEx(_hook, nCode, wParam, lParam);
+    }
+
+    private bool IsTargetForeground()
+    {
+        var name = new StringBuilder(64);
+        GetClassName(GetForegroundWindow(), name, name.Capacity);
+        return name.ToString() == _windowClass;
+    }
+
+    public void Dispose()
+    {
+        if (_hook != IntPtr.Zero)
+        {
+            UnhookWindowsHookEx(_hook);
+            _hook = IntPtr.Zero;
+        }
+    }
+}
 ~~~
+
+`ThisAddIn.cs` では、起動時にフックを掛け、終了時に必ず外します。
+
+~~~csharp
+private Control _ui;
+private ThreadKeyHook _keyHook;
+
+private void ThisAddIn_Startup(object sender, System.EventArgs e)
+{
+    _ui = new Control();
+    _ui.CreateControl();
+    var _ = _ui.Handle;   // 画面のスレッドでハンドルを作っておく（BeginInvoke に使う）
+
+    _keyHook = new ThreadKeyHook(
+        _ui,
+        "XLMAIN",
+        // セルの編集中は Ready が false、新規ブックのボタンも押せなくなる
+        () => Application.Ready && Application.CommandBars.GetEnabledMso("FileNewDefault"),
+        () => MessageBox.Show("ここで入力欄を出す"));
+}
+
+private void ThisAddIn_Shutdown(object sender, System.EventArgs e)
+{
+    _keyHook?.Dispose();
+}
+~~~
+
+Excelのセルを選んだ状態で Ctrl+Shift+P を押し、メッセージが出れば成功です。セルの編集中や、VBEの窓が前面のときは何も起きず、キーはそのまま元の動きになります。
+
+`ThreadKeyHook` は、Excelの代わりに普通の WinForms の窓で、SendKeys で送ったキーに反応することを確かめました（2026年12月。Ctrl+Shift+P だけを止め、ほかの文字は入力欄に届きました）。
+
+表にすると、気をつける点は次の通りです。
 
 | 気をつける点 | やり方 |
 |---|---|
@@ -35,6 +161,17 @@ _hook = SetWindowsHookEx(2, _proc, IntPtr.Zero, GetCurrentThreadId());
 UI Automationで部品を調べると、**Excel標準の部品では `AutomationId` が <Term>idMso</Term> そのもの**（Bold、Paste、TabHomeなど）になっています。これを使うと、利用者がクリックした部品を、そのまま `ExecuteMso` で実行できる形で登録できます。
 
 - `AutomationElement.FromPoint` で、カーソルの下の部品が取れます。
+
+~~~csharp
+// 抜粋。参照に UIAutomationClient と UIAutomationTypes を足す。裏のスレッドで呼ぶ
+using System.Windows.Automation;
+
+var pos = System.Windows.Forms.Cursor.Position;
+AutomationElement el = AutomationElement.FromPoint(new System.Windows.Point(pos.X, pos.Y));
+string id = el.Current.AutomationId;   // 太字のボタンなら "Bold"
+string name = el.Current.Name;         // 画面に出ている名前（「太字」など）
+~~~
+
 - `CommandBars.GetLabelMso(id)` が例外にならなければidMsoとみなします。セルはidが `C8` のようになるので、ここで除けます。
 - 実行するときは、`GetEnabledMso` で押せる状態か確かめてから `ExecuteMso` を呼びます。
 - アドインが足したボタンはidが空です（後述の道筋で探します）。
@@ -88,11 +225,17 @@ Excelの窓全体から `FindFirst` すると、セルの表まで調べて何�
 
 ## つまずきどころ
 
-- **PostMessageで送ったキーではフックが動かない**：`WM_KEYDOWN` を `PostMessage` で送っても、`WH_KEYBOARD` のフックは呼ばれません。キーの横取りは実機で確かめ、自動の試しでは、フックの先の処理をVBAから直接呼んで確かめました。
+- **PostMessageで送ったキーではフックが動かない**：`WM_KEYDOWN` を `PostMessage` でExcelの窓へ送っても、`WH_KEYBOARD` のフックは呼ばれませんでした（この環境での確認）。キーの横取りは実際にキーを押すか、`SendKeys` のように入力として送る方法で確かめます。自動の試しで横取りの先の処理だけを確かめたいときは、その処理をVBAなどから直接呼びます。
 - **TabItemの中に例外になるものが混じる**：`SelectionItem` を `GetCurrentPattern` すると例外になるTabItemがあります。必ず `TryGetCurrentPattern` を使います。
 - **FromPointが別のプロセスの部品を返す**：試しのExcelがほかの窓に隠れていると、手前の別のアプリの部品が取れます。試す間だけ `SWP_NOACTIVATE` を付けてTopMostにします（前には出さない）。
 - **試しで本物の設定を壊さない**：試す前に設定ファイルを写しておき、終わったら戻します。
 - **透明の窓の写真が黒い**：`PrintWindow` で撮ると透明の色が黒く写りますが、実際の画面では透けています。
+
+## 使う場面／使わない場面
+
+- **使う場面**：アドインの機能を、マウスに持ち替えずにキー1つと言葉で呼び出したいとき。利用者が自分でExcel標準の機能を選んで登録できるようにしたいとき
+- **使わない場面**：VBAのマクロを呼ぶだけなら `Application.OnKey` で足ります。決まった数個の機能だけなら、リボンのボタンに Office 標準の「キーヒント」（Alt キーから順に押す呼び出し）を使う方が作りが軽く済みます
+- UI Automation の調べ方は、Office の画面の作りに頼っています。版の更新で名前や入れ子が変わることがあるので、登録した道筋が見つからないときの知らせ方も用意しておきます
 
 ## 関連記事
 

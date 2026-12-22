@@ -5,11 +5,19 @@ slug: "login-next-open-redirect-supabase-security-review"
 tags: ["Next.js", "Supabase", "RLS", "オープンリダイレクト", "セキュリティ", "security definer"]
 description: "ログイン後に ?next= へ戻す作りは、文字の形だけで確かめるとタブ文字などで外のサイトへ飛ばされます。URLとして読んで同じオリジンかで決める関数と、公開前のSupabase点検で実際に見つかったRLSやトリガーの穴をまとめます。"
 date: "2026-12-15"
+updated: "2026-12-23"
 ---
 
-ログインの後に `?next=/...` で元のページへ戻す作りはよく使います。この戻り先を文字の形だけで確かめていたところ、外のサイトへ飛ばされる穴がありました。いわゆる<Term>オープンリダイレクト</Term>です。
+ログインの後に `?next=/...` で元のページへ戻す作りはよく使います。この戻り先を「`/` で始まるか」のような文字の形だけで確かめていると、外のサイトへ飛ばされる穴が残ります。いわゆる<Term>オープンリダイレクト</Term>（自分のサイトのURLを入口にして、利用者を別のサイトへ送り出せてしまう穴）です。偽のログイン画面へ誘う詐欺に使われることがあります。
 
-この記事では、戻り先を安全に決める関数と、<Term>Next.js</Term>と<Term>Supabase</Term>のアプリを公開する前の点検で、実際に見つかった穴と直し方を紹介します。
+この記事では、戻り先を安全に決める関数と、<Term>Next.js</Term>と<Term>Supabase</Term>のアプリを公開する前の点検で見つかりやすい穴と直し方を紹介します。
+
+**この記事の前提**
+
+- 対象：Next.js（App Router）と Supabase でログインのあるアプリを作り、公開前に守りを点検したい人
+- 必要な知識：TypeScript、Supabase の <Term>RLS</Term>（行ごとに読み書きできる人を決める仕組み）の基本
+- 動かす場所：`safeNextPath` はサーバー側の<Term>Route Handler</Term>やサーバーの処理、SQL は Supabase の SQL Editor かマイグレーションのファイル
+- 確認した時期：2026年12月。`safeNextPath` とトリガーの動きは、Node.js と <Term>PGlite</Term>（ブラウザやNode.jsで動く小さなPostgreSQL）で確かめました
 
 ## 文字の形だけの確かめでは足りない
 
@@ -19,9 +27,16 @@ date: "2026-12-15"
 const ok = next.startsWith('/') && !next.startsWith('//') && !next.startsWith('/\\');
 ~~~
 
-これだと、`/` の直後にタブ文字を入れた `/(タブ)/evil.example` が通ります。クエリでは `%09` と書けば送れます。
+これだと、`/` の直後にタブ文字を入れた `/(タブ)/evil.example` が通ります。クエリでは `?next=/%09/evil.example` と書けば送れます（`%09` はタブ文字）。
 
-WHATWG の URL の決まりでは、URL を読むときにタブと改行を取り除きます。そのため `new URL(next, origin)` が `//evil.example` として読まれ、`https://evil.example/` に飛んでしまいます。
+ブラウザや Node.js が従う URL の決まり（WHATWG の URL Standard）では、URL を読むときにタブと改行を取り除きます。そのため `new URL(next, origin)` は `//evil.example` として読み、行き先は `https://evil.example/` になります。
+
+| 入力（`next`） | 文字の形の確かめ | `new URL(next, 'https://app.invalid')` の行き先 |
+|---|---|---|
+| `/dashboard` | 通る | `https://app.invalid/dashboard`（自分のサイト） |
+| `//evil.example` | 弾く | `https://evil.example/` |
+| `/(タブ)/evil.example` | **通ってしまう** | `https://evil.example/`（外のサイト） |
+| `/.//evil.example` | 通る | `https://app.invalid//evil.example`（そのまま返すと危ない形） |
 
 ## 解決策：URL として読み、同じオリジンかで決める
 
@@ -52,7 +67,7 @@ export function safeNextPath(next: string | null | undefined, fallback = '/dashb
 - 返すのは、読み直した `pathname`・`search`・`hash` だけです。元の文字列は返しません。
 - `/.//evil` のように、読み直すと `//evil` になる形があるので、最後にもう一度見ます。
 
-テストでは次の形を確かめます。
+テストでは次の形を確かめます。どれも Node.js で実際に通して、表の結果になることを確かめました（2026年12月）。
 
 | 入力 | 結果 |
 |---|---|
@@ -63,15 +78,68 @@ export function safeNextPath(next: string | null | undefined, fallback = '/dashb
 | `/.//x` | fallback |
 | `/a?b=1#c` | そのまま `/a?b=1#c` |
 
+### 使用例：ログインのコールバックで使う
+
+Supabase の案内にある形のコールバック（ログイン後に戻ってくる入口）で使う例です。`app/auth/callback/route.ts` に置き、上の関数は `lib/safe-next-path.ts` に保存しておきます。`createClient` は、Supabase の案内どおりに `lib/supabase/server.ts` に作ってあるサーバー用の関数です。
+
+~~~ts
+// app/auth/callback/route.ts
+import { NextResponse } from 'next/server';
+import { createClient } from '@/lib/supabase/server';
+import { safeNextPath } from '@/lib/safe-next-path';
+
+export async function GET(request: Request) {
+  const { searchParams, origin } = new URL(request.url);
+  const code = searchParams.get('code');
+  // 戻り先は必ず safeNextPath を通す。だめなら /dashboard
+  const next = safeNextPath(searchParams.get('next'));
+
+  if (code) {
+    const supabase = await createClient();
+    const { error } = await supabase.auth.exchangeCodeForSession(code);
+    if (!error) return NextResponse.redirect(`${origin}${next}`);
+  }
+  return NextResponse.redirect(`${origin}/login?error=auth`);
+}
+~~~
+
+`/auth/callback?code=...&next=/settings` で戻ってくれば `/settings` へ、`next=/%09/evil.example` なら `/dashboard` へ移れば成功です。`safeNextPath` は `/` 1つで始まるパスだけを返すので、`origin` の後ろにつないでも別のサイトにはなりません。ログイン画面のフォームや middleware で `next` を受け取る所があれば、そこも同じ関数に通します。
+
 ## Supabase の守りの点検で見つかった穴
 
-公開の前に<Term>RLS</Term>やトリガーを点検したところ、次の穴が見つかりました。どれも「動くけれど守れていない」ので、普通に使っているだけでは気づきません。
+公開の前に RLS やトリガー（行を書き込む前後に自動で動く関数）を点検したところ、ある Next.js と Supabase のアプリで次の穴が見つかりました。どれも「動くけれど守れていない」ので、普通に使っているだけでは気づきません。テーブル名や列名は説明用の例です。
 
 ### 1. 外部取り込みの鍵の列を利用者が書ける
 
 外部のデータを取り込むとき、行と取り込み元をつなぐ鍵の列（`import_key` など）を持つことがあります。この列を利用者が書けると、他人の鍵を先に自分の行に書いておき、他人の取り込みデータを自分の行に付けさせることができます。
 
-**直し方**：鍵の列は運営だけが書けるように、トリガーで止めます。
+**直し方**：鍵の列は運営だけが書けるように、トリガーで止めます。Supabase では、ログインした利用者の書き込みは `authenticated`、未ログインは `anon` という役割（ロール）で動くので、この2つからの書き込みだけを止めます。
+
+~~~sql
+-- records は取り込みデータを付ける表の例
+create or replace function public.guard_import_key()
+returns trigger
+language plpgsql
+security invoker   -- 既定。current_user を正しく見るため（4. を参照）
+as $$
+begin
+  if current_user in ('authenticated', 'anon') then
+    if tg_op = 'INSERT' and new.import_key is not null then
+      raise exception 'import_key は運営だけが設定できます';
+    elsif tg_op = 'UPDATE' and new.import_key is distinct from old.import_key then
+      raise exception 'import_key は運営だけが変更できます';
+    end if;
+  end if;
+  return new;
+end;
+$$;
+
+create trigger guard_import_key
+  before insert or update on public.records
+  for each row execute function public.guard_import_key();
+~~~
+
+PGlite で試すと、`authenticated` の役割で `import_key` を入れる・変える書き込みはエラーになり、ほかの列の更新や、運営側（`service_role` など）からの書き込みは通りました。`is distinct from` を使うのは、`<>` だと null との比べが null になり、if を素通りするためです。
 
 ### 2. 表示名の表を全員が一覧できる
 
@@ -98,7 +166,7 @@ create policy comments_select on public.comments
 
 「利用者が直接書き込んだか」を `current_user in ('authenticated', 'anon')` で見るトリガーがありました。このトリガー関数が security definer だと、`current_user` は関数の持ち主になります。そのため条件がいつも偽になり、利用者の書き込みも素通りしていました。
 
-**直し方**：current_user を見るトリガー関数は security invoker（既定）にします。
+**直し方**：current_user を見るトリガー関数は security invoker（既定）にします。PGlite で同じ条件の関数を security definer で作り、`authenticated` の役割で書き込むと、止まるはずの書き込みが通りました。invoker に変えると止まります。
 
 ### 5. 未ログイン向けの RPC が作った人の uuid を返している
 
@@ -108,18 +176,31 @@ create policy comments_select on public.comments
 
 ### 6. 応答ヘッダーで埋め込みと推測を止める
 
-Next.js の `next.config` の `headers()` に、次を足しました。
+Next.js の `next.config.ts` の `headers()` で、すべてのページの応答に次のヘッダーを付けます。
 
 ~~~ts
+// next.config.ts
+import type { NextConfig } from 'next';
+
 const securityHeaders = [
-  { key: 'X-Frame-Options', value: 'DENY' },
-  { key: 'Content-Security-Policy', value: "frame-ancestors 'none'" },
-  { key: 'X-Content-Type-Options', value: 'nosniff' },
-  { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },
+  { key: 'X-Frame-Options', value: 'DENY' },                          // 他のサイトの枠に入れさせない（古いブラウザー向け）
+  { key: 'Content-Security-Policy', value: "frame-ancestors 'none'" }, // 同じ意味の新しい書き方
+  { key: 'X-Content-Type-Options', value: 'nosniff' },                // ファイルの種類を推測させない
+  { key: 'Referrer-Policy', value: 'strict-origin-when-cross-origin' },// 外へ移るとき、URLのパスを渡さない
 ];
+
+const nextConfig: NextConfig = {
+  async headers() {
+    return [{ source: '/:path*', headers: securityHeaders }];
+  },
+};
+
+export default nextConfig;
 ~~~
 
-<Term>CSP</Term>の全体は、外部の埋め込みが決まってから足します。まずは他のサイトに枠で埋め込ませない `frame-ancestors` だけにしました。
+`npm run build` と `npm run start` の後、ブラウザーの開発者ツールの「ネットワーク」で、ページの応答ヘッダーに4つが付いていれば成功です。
+
+<Term>CSP</Term>の全体は、外部の埋め込みが決まってから足します。まずは他のサイトに枠で埋め込ませない `frame-ancestors` だけにする、という順番が始めやすいです。
 
 ## 点検の結果のまとめ方
 
@@ -136,6 +217,12 @@ const securityHeaders = [
 - 戻り先は「文字の形で弾く」より「URL として読んで、同じオリジンか」で決めます。URL の読み方は思っているより寛容です。
 - RLS の中で null は「見えない」になりますが、トリガーや plpgsql の if では素通りになることがあります。
 - security definer は便利ですが、`current_user` の意味が変わります。トリガーで使うときは特に注意します。
+
+## 使う場面／使わない場面
+
+- **使う場面**：ログインやサインアップの後に `?next=` や `?redirect=` で元のページへ戻す作り。公開前に RLS とトリガーをまとめて見直すとき
+- **使わない場面**：戻り先が外のサイトになりうる作り（別ドメインのアプリへ戻すなど）。この関数は同じオリジンしか通さないので、行き先を決まった一覧から選ぶ（許可リスト）形にします
+- 点検の6項目は、この記事のアプリで見つかった例です。すべての穴を網羅するものではないので、Supabase の公式の点検（Security Advisor）なども合わせて使います
 
 ## 関連記事
 

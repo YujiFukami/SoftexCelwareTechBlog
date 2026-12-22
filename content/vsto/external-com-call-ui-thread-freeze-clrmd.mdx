@@ -5,11 +5,19 @@ slug: "external-com-call-ui-thread-freeze-clrmd"
 tags: ["VSTO", "C#", "COM", "WinForms", "UIスレッド", "ClrMD"]
 description: "PowerShellなど別のプロセスからVSTOアドインのメソッドを呼ぶと、時々Excelごと固まることがあります。原因は呼び出しが画面のスレッドではなくRPCのスレッドで動くことでした。画面のスレッドへ渡す書き方と、ClrMDで止まった場所を調べる方法を説明します。"
 date: "2026-12-08"
+updated: "2026-12-23"
 ---
 
 <Term>VSTO</Term>アドインの試験で、PowerShellから `$xl.COMAddIns.Item('MyAddin').Object.Method()` を呼ぶと、ときどきExcelごと止まりました。Excelの中（VBAやリボン）から呼んだときは平気なので、「試しのときだけ固まる」ように見えます。
 
-この記事では、この原因と、画面のスレッドへ処理を渡す書き方、止まったExcelの中でどこが止まっているかを <Term>ClrMD</Term> で調べる方法を説明します。公開ツール「[階層化フォーム](/tools/kaiso)」の試験の中で見つけた問題です。
+この記事では、この原因と、画面のスレッドへ処理を渡す書き方、止まったExcelの中でどこが止まっているかを <Term>ClrMD</Term>（動いている .NET のプロセスの中を外から読むためのライブラリ）で調べる方法を説明します。公開ツール「[階層化フォーム](/tools/kaiso)」の試験の中で見つけた問題です。
+
+**この記事の前提**
+
+- 対象：C# の VSTO アドインに、外から呼べる入口（`RequestComAddInAutomationService`）を作り、PowerShell などから自動で試験している人
+- 必要なもの：Windows のデスクトップ版 Excel、Visual Studio と .NET Framework 4.x の VSTO アドインのプロジェクト。ClrMD の道具には .NET SDK（8 以降）
+- 動かす場所：入口のクラスはアドインの C#、止まった所を見る道具は別のコンソールアプリ
+- 確認した時期：2026年12月。止まり方の細かい仕組みには推定を含みます
 
 ## 原因：外からの呼び出しはRPCのスレッドで動く
 
@@ -20,29 +28,82 @@ date: "2026-12-08"
 | リボンのボタン、VBA（`Application.Run` など） | 画面のスレッド | 問題なし |
 | 別プロセスのPowerShellなど | RPCのスレッド | 待ち合いになり、止まることがある |
 
-RPCのスレッドの中で<Term>WinForms</Term>の窓に触ると（作り直し、`PerformLayout`、`GetWindowTextLength` など）、画面のスレッドとの間で待ち合いになって止まります。そのスレッドで窓を新しく作った場合は、メッセージを回す人がいないので、`Shown` イベントが来ない、窓が応答しない、といった症状も出ます。
+RPCのスレッド（別のプロセスからのCOMの呼び出しを受け取るために、Windowsが用意するスレッド）の中で<Term>WinForms</Term>の窓に触ると（作り直し、`PerformLayout`、`GetWindowTextLength` など）、画面のスレッドとの間で待ち合いになって止まることがあります。そのスレッドで窓を新しく作った場合は、メッセージを回す人がいないので、`Shown` イベントが来ない、窓が応答しない、といった症状も出ます。
+
+<figure>
+  <img src="/articles/vsto/external-com-call-ui-thread-freeze-clrmd/com-call-threads.png" alt="PowerShellからCOMで呼んだとき、Excelのプロセスの中でRPCのスレッドがメソッドを実行する図。上はRPCのスレッドから画面のスレッドの窓に触って互いに待って止まる例、下はInvokeで画面のスレッドに処理を渡し、結果をRPCのスレッドへ返す例" />
+  <figcaption>上はRPCのスレッドのまま窓に触る形、下は入口で画面のスレッドへ渡す形です。止まるまでの細かい順番には推定を含みます。</figcaption>
+</figure>
 
 ## 解決：画面のスレッドへInvokeで渡す
 
 アドインが起動したとき（画面のスレッドで動いているとき）に、見えない `Control` を1つ作っておきます。外から呼ばれる入口で、その `Control` の `Invoke` を使って画面のスレッドへ処理を渡します。
 
-~~~csharp
-private readonly Control _marshal;   // 画面のスレッドで作る
+次の `MyService.cs` をアドインのプロジェクトに足します。`TestActionCore` の中身は、自分の試験の処理に置き換えます。
 
-public MyService()
+~~~csharp
+using System;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Windows.Forms;
+
+// 外のプロセスから呼べるようにする入口の形（COM に見せるインターフェース）
+[ComVisible(true)]
+[InterfaceType(ComInterfaceType.InterfaceIsDual)]
+public interface IMyService
 {
-    _marshal = new Control();
-    _marshal.CreateControl();
-    var _ = _marshal.Handle;          // ハンドルをここで作っておく
+    string TestAction(string action, string a, string b, string c);
 }
 
-public string TestAction(string action, string a, string b, string c)
+[ComVisible(true)]
+[ClassInterface(ClassInterfaceType.None)]
+public class MyService : IMyService
 {
-    if (_marshal.InvokeRequired)
-        return (string)_marshal.Invoke(new Func<string>(() => TestActionCore(action, a, b, c)));
-    return TestActionCore(action, a, b, c);
+    private readonly Control _marshal;   // 画面のスレッドで作る
+
+    public MyService()
+    {
+        _marshal = new Control();
+        _marshal.CreateControl();
+        var _ = _marshal.Handle;          // ハンドルをここで作っておく
+    }
+
+    public string TestAction(string action, string a, string b, string c)
+    {
+        if (_marshal.InvokeRequired)
+            return (string)_marshal.Invoke(new Func<string>(() => TestActionCore(action, a, b, c)));
+        return TestActionCore(action, a, b, c);
+    }
+
+    private string TestActionCore(string action, string a, string b, string c)
+    {
+        // ここは必ず画面のスレッドで動く。窓を作ったり触ったりしてよい
+        return action + " on thread " + Thread.CurrentThread.ManagedThreadId;
+    }
 }
 ~~~
+
+`ThisAddIn.cs` では、外に見せるオブジェクトとしてこのクラスを返します。
+
+~~~csharp
+private MyService _service;
+
+protected override object RequestComAddInAutomationService()
+{
+    // アドインの読み込みのときに呼ばれる。ここで作れば _marshal は画面のスレッドで作られる
+    return _service ?? (_service = new MyService());
+}
+~~~
+
+PowerShell からは次のように呼びます。`MyAddin` はアドインのプロジェクト名（ProgID）に置き換えます。
+
+~~~powershell
+$xl  = [Runtime.InteropServices.Marshal]::GetActiveObject('Excel.Application')
+$svc = $xl.COMAddIns.Item('MyAddin').Object
+$svc.TestAction('ping', '', '', '')
+~~~
+
+`ping on thread 1` のように、画面のスレッドの番号（多くは1）が返れば成功です。渡す前の形では、ここがRPCのスレッドの別の番号になります。入口のクラスと `Invoke` の部分は、WinForms の小さな試しのアプリで、裏のスレッドから呼んだ処理が画面のスレッドで動くことを確かめました（2026年12月）。
 
 - `Handle` を最初に取っておくのが大事です。ハンドルが作られる前に別のスレッドから触ると、そのスレッドで作られてしまいます。
 - 裏の `Task`（ネットから取ってくる処理など）から画面へ戻すときも、同じ `_marshal.BeginInvoke` を使えます。
@@ -52,16 +113,39 @@ public string TestAction(string action, string a, string b, string c)
 
 ## 止まった所の見方：ClrMD
 
-止まったExcelの中で、管理コード（C#）がどこで止まっているかは、Microsoft.Diagnostics.Runtime（ClrMD 2.x）を使った小さなコンソールアプリで見られます。
+止まったExcelの中で、管理コード（C#）がどこで止まっているかは、Microsoft.Diagnostics.Runtime（ClrMD 2.x）を使った小さなコンソールアプリで見られます。Visual Studio のデバッガーを付けにくい試験の途中でも、プロセスIDだけで中を読めるのが利点です。
+
+新しいフォルダに次の2つのファイルを作ります。`TargetFramework` は、手元に入っている .NET の版に合わせます。
+
+~~~xml
+<!-- StackDump.csproj -->
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <PlatformTarget>x64</PlatformTarget>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="Microsoft.Diagnostics.Runtime" Version="2.*" />
+  </ItemGroup>
+</Project>
+~~~
 
 ~~~csharp
+// Program.cs
+using System;
 using Microsoft.Diagnostics.Runtime;
 
-using (var target = DataTarget.AttachToProcess(pid, suspend: false))
+// 使い方: StackDump <プロセスID>
+int pid = int.Parse(args[0]);
+using DataTarget target = DataTarget.AttachToProcess(pid, suspend: false);
+foreach (ClrInfo clr in target.ClrVersions)
 {
-    ClrRuntime runtime = target.ClrVersions[0].CreateRuntime();
+    using ClrRuntime runtime = clr.CreateRuntime();
+    Console.WriteLine($"CLR {clr.Version}");
     foreach (ClrThread t in runtime.Threads)
     {
+        if (!t.IsAlive) continue;
         Console.WriteLine($"--- Managed {t.ManagedThreadId} OS {t.OSThreadId:x} Finalizer={t.IsFinalizer}");
         foreach (ClrStackFrame f in t.EnumerateStackTrace())
             Console.WriteLine("  " + f);
@@ -69,15 +153,37 @@ using (var target = DataTarget.AttachToProcess(pid, suspend: false))
 }
 ~~~
 
-- どのスレッドが、どのメソッドで止まっているかが分かります。今回は、RPCのスレッドの中で窓の処理をしていたのが一目で分かりました。
+`dotnet run -- 12345` のように、止まったExcelのプロセスID（タスクマネージャーの「詳細」タブで分かります）を付けて実行します。次のように、スレッドごとに今いるメソッドが上から順に出れば成功です（WinForms の試しのアプリで出した例。2026年12月）。
+
+~~~text
+CLR 4.8.10011.0
+--- Managed 1 OS 7ddc Finalizer=False
+  [InlinedCallFrame] (System.Windows.Forms.UnsafeNativeMethods.WaitMessage)
+  ...
+  System.Windows.Forms.Application+ThreadContext.RunMessageLoop(Int32, System.Windows.Forms.ApplicationContext)
+--- Managed 3 OS 3194 Finalizer=False
+  [HelperMethodFrame] (System.Threading.Thread.SleepInternal)
+  ...
+~~~
+
+一番上の行が、そのスレッドが今止まっている所です。画面のスレッドは、普段は `WaitMessage`（メッセージ待ち）にいます。RPCのスレッドの一番上近くに自分のアドインの窓の処理が出ていれば、この記事の問題を疑います。
+
+- どのスレッドが、どのメソッドで止まっているかが分かります。この記事の問題では、RPCのスレッドの中で窓の処理をしていたのが一目で分かりました。
 - `suspend: false` なので、相手のExcelを止めずに見るだけです。それでも、使うのは自分で起動した試しのExcelだけにします。
-- Excelは64ビットのことが多いので、コンソールアプリも相手と同じビット数で動かします。
+- Excelは64ビットのことが多いので、コンソールアプリも相手と同じビット数で動かします（上の例は `PlatformTarget` を x64 にしています）。
+- コンソールアプリは .NET 8 以降で作っても、.NET Framework で動くExcelのアドインの中を読めます。
 
 ## つまずきどころ
 
 - **「時々だけ止まる」「Excelの中からなら平気」**：まず、呼ばれているスレッドを疑います。メソッドの最初で `Thread.CurrentThread.ManagedThreadId` を記録しておくと、画面のスレッドかどうかがすぐ分かります。
 - **見分け方**：窓のハンドルに `SendMessageTimeout(WM_GETTEXT, 1秒)` を送ると、Excelの窓は答えるのに、アドインの窓だけ答えない、という形で分かることもあります。
 - **試しの撮影でも同じ**：試験の撮影でアドインを呼ぶときも、同じ理由で画面のスレッドへ渡す必要があります。
+
+## 使う場面／使わない場面
+
+- **使う場面**：PowerShell や別のアプリなど、Excelの外からアドインのメソッドを呼ぶ作り。外から呼ばれる公開メソッドは、試験用かどうかに関係なく画面のスレッドへ渡します
+- **使わない場面**：リボンのボタンや VBA（`Application.Run`）からだけ呼ぶメソッドは、もともと画面のスレッドで動くので `Invoke` は要りません（`InvokeRequired` が false になり、そのまま動きます）
+- ClrMD は「止まった後に、どこで止まっているか」を見る道具です。止まる前の流れを追いたいときは、メソッドの入口でスレッドの番号を記録する方が早く分かります
 
 ## 関連記事
 

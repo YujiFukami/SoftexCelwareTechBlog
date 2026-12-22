@@ -5,11 +5,24 @@ slug: "vba-code-bad-good-highlight"
 tags: ["HyperFrames", "Excel VBA", "シンタックスハイライト", "JavaScript", "動画制作"]
 description: "技術解説動画でVBAのコードを何十枚も見せるとき、シーンごとに手で色付けすると手間がかかります。台本のJSONにコードを文字列で持たせ、組み立てスクリプトでVBE風に色分けしたHTMLへ変換し、悪い所と良い所に印を付ける方法を説明します。"
 date: "2026-11-11"
+updated: "2026-12-23"
 ---
 
 <Term>HyperFrames</Term>で<Term>VBA</Term>の技術解説動画を作ると、コードを何十枚も見せることになります。シーンごとにHTMLを手で色付けすると手間がかかり、後からの修正にも弱くなります。悪い所と良い所の印も、全体でそろえたいところです。
 
-そこで、台本のJSONにコードを文字列で持たせ、組み立てスクリプトで自動的に色分けしたHTMLへ変換しました。
+そこで、台本のJSONにコードを文字列で持たせ、組み立てスクリプト（台本からシーンのHTMLを作るNode.jsのスクリプト）で自動的に色分けしたHTMLへ変換します。
+
+**この記事の前提**
+
+- 対象：HyperFrames（HTMLで作った画面を動画に書き出すツール）などで、コードを見せる解説動画を作る人
+- 必要なもの：Node.js、またはブラウザ。色分けの関数は、外部のライブラリなしで動きます
+- 動かす場所：組み立てスクリプトの中。下の使用例は、HTMLファイルとしてChromeで開くだけでも試せます
+- 確認した時期：2026年11月〜12月
+
+<figure>
+  <img src="/articles/hyperframes/vba-code-bad-good-highlight/bad-good-highlight-result.png" alt="悪い例と良い例のVBAコードを上下に並べた画面。予約語が青、文字列が赤、コメントが緑で、悪い例の行には赤い波線、良い例の行には緑の帯が付いている" />
+  <figcaption>この記事の使用例をChromeで表示したところ。予約語は青、文字列は赤、コメントは緑。悪い所は波線、良い所は緑の帯で示します。</figcaption>
+</figure>
 
 ## 台本にコードを書く
 
@@ -26,11 +39,11 @@ date: "2026-11-11"
 - 印の後の半角空白1つは取り除き、それ以降の字下げは残す
 - 悪い例と良い例の行数が合計10行までなら上下に並べ、超える場合は差し替えて見せる
 
-組み立てスクリプトは、変換したHTMLをシーンのテンプレートの`{{CODE0}}`、`{{CODE1}}`に入れます。
+組み立てスクリプトは、変換したHTMLをシーンのテンプレートの`{{CODE0}}`、`{{CODE1}}`（コードを差し込む目印の文字列）に入れます。
 
 ## VBE風に色分けする関数
 
-コメント（文字列の外の`'`以降）を緑、`"..."`を赤、予約語を青にします。
+VBE（VBAの編集画面）の配色に合わせて、コメント（文字列の外の`'`以降）を緑、`"..."`を赤、予約語を青にします。
 
 ~~~js
 const KW_RE = /\b(Sub|End|Function|Dim|As|Long|String|Double|Variant|For|To|Next|If|Then|Else|Call|Exit|Do|Loop|Select|Case|GoTo|Public|Private|Set|With|Not|And|Or)\b/g;
@@ -55,17 +68,84 @@ function hlCode(t) {
 }
 ~~~
 
+`hlCode`は1行ずつ処理します。先に`'`の位置を探してコメントを切り分け、残りを`"`で区切ります。`split`に丸かっこ付きの正規表現を渡すと、区切りの文字列も結果に残るので、奇数番目が文字列、偶数番目がそれ以外になります。
+
 予約語の正規表現を`new RegExp("\b...")`のように文字列で書くと、`\b`がバックスペース文字になり一致しません。正規表現リテラルで書くか、文字列では`\\b`とします。
 
-フォントは`font-family: "Source Code Pro", "Noto Sans JP"`にしました。日本語の変数名も崩れません。28pxで、横1080pxに半角約55文字が入ります。
+この関数は、動画で見せる短いコード向けの簡易版です。`Rem`で始まるコメントや、行継続（行末の` _`）をまたぐ文字列は扱いません。予約語の一覧も、使うものだけを足していきます。
+
+フォントは`font-family: "Source Code Pro", "Noto Sans JP"`にしました。日本語の変数名も崩れません。28pxで、横1080pxの画面に、左右の余白を除いて半角約55文字が入ります。
+
+## 通して動かす例
+
+次のHTMLを`highlight.html`として保存し、Chromeで開くと、上の画像と同じ表示になります。`KW_RE`・`esc`・`hlCode`は上のコードをそのまま貼ります。`codeToHtml`は、行頭の印を読み取って、行ごとに印のクラスを付ける関数です。
+
+~~~html
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<style>
+  body { margin: 0; background: #1e1e1e; font-family: "Noto Sans JP", sans-serif; }
+  .box { margin: 24px; }
+  .label { font-size: 22px; font-weight: bold; margin: 0 0 6px; }
+  .label.bad { color: #ff8a80; }
+  .label.good { color: #9be59b; }
+  pre { margin: 0 0 24px; padding: 16px 20px; background: #fff; border-radius: 8px;
+        font: 28px/1.5 "Source Code Pro", Consolas, "Noto Sans JP", monospace; }
+  .ln { white-space: pre; }
+  .kw { color: #00008b; }           /* 予約語：青 */
+  .st { color: #a31515; }           /* 文字列：赤 */
+  .cm { color: #008000; }           /* コメント：緑 */
+  .mk-bad { text-decoration: underline wavy #e53935; text-underline-offset: 6px; }
+  .mk-good { background: rgba(76, 175, 80, 0.22); }
+</style>
+</head>
+<body>
+<div id="out"></div>
+<script>
+// ここに KW_RE、esc、hlCode を貼る
+
+// 行頭の ! は悪い所、+ は良い所。印の後の半角空白1つだけを取り除く
+function codeToHtml(code) {
+  return code.split("\n").map((line) => {
+    let cls = "ln";
+    if (line.startsWith("!")) { cls += " mk-bad"; line = line.slice(1).replace(/^ /, ""); }
+    else if (line.startsWith("+")) { cls += " mk-good"; line = line.slice(1).replace(/^ /, ""); }
+    return `<div class="${cls}">${hlCode(line)}</div>`;
+  }).join("");
+}
+
+// 台本のJSON（架空の例）
+const scene = {
+  codes: [
+    { label: "悪い例", kind: "bad", code: "Sub 転記()\n!     Range(\"A1\") = Range(\"B1\") ' 既定のプロパティ任せ\nEnd Sub" },
+    { label: "良い例", kind: "good", code: "Sub 転記()\n+     Range(\"A1\").Value = Range(\"B1\").Value ' 明示する\nEnd Sub" },
+  ],
+};
+
+document.getElementById("out").innerHTML = scene.codes.map((c) =>
+  `<div class="box"><p class="label ${c.kind}">${c.label}</p><pre>${codeToHtml(c.code)}</pre></div>`
+).join("");
+</script>
+</body>
+</html>
+~~~
+
+`Sub`と`End Sub`が青、`"A1"`が赤、`'`以降が緑になり、悪い例の2行目に波線、良い例の2行目に緑の帯が付けば成功です。印の`!`や`+`の後の空白を1つだけ取り除くので、2行目は4文字分の字下げが残ります。
 
 ## つまずきどころ
 
-- **選択子はシーンのid付きにする**：同じページに全シーンが載るので、`.hd em { ... }`のように書くと、他のシーンの見出しの色まで変わります
-- **置換は関数で行う**：`String.replace(a, b)`は、`b`の中の`$1`などを置換記号として扱います。コードを含む文字列は、`replace(a, () => b)`の形で置換します
+- **選択子はシーンのid付きにする**：同じページに全シーンが載るので、`.hd em { ... }`のように書くと、他のシーンの見出しの色まで変わります。`#scene-12 .hd em`のように、シーンの要素のidから書きます
+- **置換は関数で行う**：`String.replace(a, b)`は、`b`の中の`$1`や`$&`などを置換記号として扱います。コードを含む文字列は、`replace(a, () => b)`の形で置換します
 - **縦長の動画での折り返し**：`word-break: break-all`ではなく`overflow-wrap: anywhere`にすると、単語の途中で切れにくくなります
-- **読む時間を確保する**：`check`で「コードを読む時間が足りない」と指摘された場面だけ、ナレーションの後に1.5秒の間を足します
-- **場面ごとの印の切り替え**：`tl.set(el, { attr: { class: "ln mk-bad" } }, t)`で切り替えると、時間を戻したときに元に戻るので、静止画の書き出しでも正しく表示されます
+- **読む時間を確保する**：見返してコードを読み切れない場面だけ、ナレーションの後に1.5秒の間を足します
+- **場面ごとの印の切り替え**：途中で印を付け替えるときは、GSAP（HyperFramesで使うアニメーションのライブラリ）のタイムライン`tl`に`tl.set(el, { attr: { class: "ln mk-bad" } }, t)`で登録します。時間を戻したときに元に戻るので、静止画の書き出しでも正しく表示されます
+
+## 使う場面／使わない場面
+
+- **使う場面**：同じ言語のコードを、同じ見た目で何十枚も見せる動画。台本を直すだけで、すべてのシーンの色分けがそろいます
+- **使わない場面**：コードが1〜2枚だけの動画や、VBA以外の多くの言語を扱う動画。前者は手で色付けしたほうが早く、後者はPrism.jsやShikiなどの色分けライブラリを使うほうが正確です
 
 ## 関連記事
 

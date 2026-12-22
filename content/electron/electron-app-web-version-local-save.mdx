@@ -5,15 +5,23 @@ slug: "electron-app-web-version-local-save"
 tags: ["Electron", "File System Access API", "localStorage", "Vite", "ウェブ版", "静的サイト"]
 description: "Electron＋Viteで作ったアプリを、サーバーやデータベースなしでブラウザでも動かす方法です。保存・開くはFile System Access API、前回の続きはlocalStorage、PDFは印刷で作る、という置き換えと確かめ方が分かります。"
 date: "2026-12-08"
+updated: "2026-12-23"
 ---
 
-<Term>Electron</Term>で作ったCADアプリを、インストールなしでも試せるようにブラウザ版も用意しました。画面は Vite＋React なので `vite build` の結果をそのまま置けますが、ファイルの保存・開く・自動保存・PDF出力は preload の窓口に頼っていて、ブラウザにはありません。
+<Term>Electron</Term>で作ったアプリを、インストールなしでも試せるようにブラウザでも動かしたい、という場面があります。画面が Vite＋React なら `vite build` の結果をそのまま置けますが、ファイルの保存・開く・自動保存・PDF出力は、preload（Electron で画面とPCの機能をつなぐ窓口のスクリプト）に頼っていることが多く、ブラウザにはありません。
 
-この記事では、サーバーの処理もデータベースも使わずに、「保存は使う人のPCのファイル」「前回の作業は次に開いたときに戻せる」を実現したやり方をまとめます。
+この記事では、サーバーの処理もデータベースも使わずに、「保存は使う人のPCのファイル」「前回の作業は次に開いたときに戻せる」を実現するやり方を、CADアプリをブラウザ版にした例でまとめます。
+
+**この記事の前提**
+
+- 対象：Electron＋Vite（React など）で作ったアプリを、静的なファイルだけでブラウザでも動かしたい人
+- 必要なもの：Node.js、Vite。保存の画面（File System Access API）を使うには Chrome か Edge
+- 動かす場所：コードはアプリの画面側（renderer）のソースに書きます。確かめ方の節は Node.js の Playwright で動かします
+- 確認した時期：2026年12月。ブラウザごとの対応状況は変わるので、使う前に確かめてください
 
 ## 違いを1つのファイルに閉じ込める
 
-Electron とブラウザの違いは `src/platform.ts` だけに書きます。preload の窓口があればデスクトップ版、無ければウェブ版の実装を選びます。
+Electron とブラウザの違いは `src/platform.ts` だけに書きます。preload が `window.api` に窓口を置いていればデスクトップ版、無ければウェブ版の実装を選びます。次は、その選び分けの部分だけの抜粋です。`desktop()` と `web()` は、同じ形（`saveFile`、`openFile`、`autosave` など）の関数をまとめたオブジェクトを返します。
 
 ~~~ts
 export const platform: Platform =
@@ -34,7 +42,7 @@ export const isWeb = platform.kind === "web";
 
 ### 保存・開く
 
-Chrome と Edge では <Term>File System Access API</Term> を使います。
+Chrome と Edge では <Term>File System Access API</Term> を使います。次はウェブ版の `saveFile` の中心部分の抜粋で、`name` は候補のファイル名、`types` は選べるファイルの種類、`json` は保存する文字列、`lastHandle` は前回保存・オープンしたファイルの handle（ファイルを指す参照）です。
 
 ~~~ts
 const h = await window.showSaveFilePicker({
@@ -49,7 +57,7 @@ await ws.close();
 ~~~
 
 - キャンセルされたときの `AbortError` は null に変えて、エラー扱いしない
-- Firefox や Safari のように API が無いブラウザは、保存を `a` 要素の download、開くを `input type=file` にする
+- Firefox や Safari のように保存の画面の API が無いブラウザ（2026年12月時点）は、保存を `a` 要素の download、開くを `input type=file` にする。`"showSaveFilePicker" in window` で、使えるかどうかを見分けます
 
 ### 前回の続きは localStorage に
 
@@ -59,7 +67,7 @@ await ws.close();
 - `pagehide` のとき
 - `visibilitychange` で hidden になったとき
 
-起動時に読み、データがあれば画面の上に「前回の続きがあります（名前・部材の数・時刻）［続きを開く］［閉じる］」の帯を出します。`confirm()` の小窓は、ブラウザでは邪魔なのでやめました。続きを開いたあとは「未保存」の状態のままにし、ファイルに残すのは利用者の保存操作にします。
+起動時に読み、データがあれば画面の上に「前回の続きがあります（名前・部材の数・時刻）［続きを開く］［閉じる］」の帯を出します。`confirm()` の小窓は、開くたびに操作を止めてしまうので、ブラウザでは帯の方が向きます。続きを開いたあとは「未保存」の状態のままにし、ファイルに残すのは利用者の保存操作にします。localStorage はあくまで「うっかり閉じたときの保険」で、本当の保存先はファイルです。
 
 保存していない変更があるまま閉じようとしたら、`beforeunload` で `e.preventDefault()` を呼び、ブラウザの「このサイトを離れますか」を出します。
 
@@ -73,13 +81,13 @@ await ws.close();
 
 ## 手元で試すためのサーバー
 
-`file://` で開くと module の script が動きません。`127.0.0.1` だけで待つ小さな静的サーバーを `node:http` で作り、ビルド→サーバー起動→ブラウザを開く、を bat にまとめました。パスは `normalize` してから `startsWith(ROOT + sep)` で、公開フォルダの外に出ないことを確かめます。
+`vite build` の結果の `index.html` を `file://` で直接開くと、Chrome では module の script が読み込まれず、画面が出ません。`127.0.0.1` だけで待つ小さな静的サーバーを `node:http` で作り、ビルド→サーバー起動→ブラウザを開く、を bat にまとめておくと手軽です（`vite preview` でも代わりになります）。自作する場合、要求されたパスは `normalize` してから `startsWith(ROOT + sep)` で、公開フォルダの外に出ないことを確かめます。`../` を含むURLで、ほかのファイルを読まれないようにするためです。
 
 ## つまずきどころ
 
 - **`fetch('data:...')` が CSP で止まる**。`connect-src` が `'self'` だけだと、canvas の dataURL を fetch で Blob にできません。`atob` で自分でほどきます。
 - **`showSaveFilePicker` は https か localhost でしか使えない**。公開するなら GitHub Pages や Cloudflare Pages など https の置き場にします。
-- **localStorage はそのPCのそのブラウザだけ**。履歴の削除で消え、大きさも5MB程度までです。書き込みは try/catch で囲み、超えたら「書けなかった」だけにします。
+- **localStorage はそのPCのそのブラウザだけ**。履歴の削除で消え、大きさも多くのブラウザで1つのサイトあたり5MB程度までです。書き込みは try/catch で囲み、超えたら「書けなかった」だけにします。
 - **favicon の404がコンソールに出る**。`link rel="icon" href="data:,"` を入れておきます。
 - **公開時は開発サーバーの許可を外す**。CSP の `connect-src` に残った `ws://localhost:…` は消しておきます。
 
@@ -96,9 +104,14 @@ const ctx = await chromium.launchPersistentContext(profileDir, {
 ~~~
 
 - 同じプロファイルで閉じて開き直すと、「ブラウザを閉じて、また開いた」が試せる（localStorage が残る）
-- **`ctx.close()` だけでは `pagehide` が起きない**。`page.goto("about:blank")` で離れてから閉じる
+- **`ctx.close()` だけでは `pagehide` が起きなかった**（この環境、2026年12月）。`page.goto("about:blank")` で離れてから閉じる
 - 保存の画面は自動で押せないので、`ctx.addInitScript` で `window.showSaveFilePicker` を、書いた中身を覚える偽物に差し替える。差し替えを外せば、ダウンロードで保存する道も試せる（`page.waitForEvent("download")`）
 - 印刷は iframe の `window.print` を差し替えて、呼ばれたかを見る。PDFの中身は、同じHTMLを `page.pdf({ preferCSSPageSize: true, printBackground: true })` で作って確かめる
+
+## 使う場面／使わない場面
+
+- **使う場面**：1人で使うツールを、インストールなしで試してもらいたいとき。データを使う人のPCに置き、サーバーやアカウントを用意したくないとき
+- **使わない場面**：複数人で同じデータを編集する、別のPCで続きを開く、といった用途。localStorage もファイルもそのPCにしか無いので、その場合はサーバー側の保存（データベースやクラウドストレージ）を用意します。Firefox・Safari の利用者が多く、上書き保存の手軽さが大事な場合も、ダウンロード保存になる点を先に伝えておきます
 
 ## 関連記事
 

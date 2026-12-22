@@ -5,32 +5,41 @@ slug: "smartphone-operation-recording-narration-sync"
 tags: ["Chrome DevTools Protocol", "FFmpeg", "VOICEVOX", "画面録画", "使い方動画"]
 description: "Webアプリの使い方動画を、ナレーションの言葉に合わせてボタンを押しながら自動で録画する方法です。ヘッドレスChromeとCDPで撮影し、FFmpegで縦長動画に合成します。クリックが効かない、固定ヘッダーの下を押すなどのつまずきも整理します。"
 date: "2026-12-15"
+updated: "2026-12-23"
 ---
 
-スタッフ向けにWebアプリの使い方動画（縦長1080×1920、約2分20秒）を作りました。本物の画面（架空データ）を使い、「この言葉のときにこのボタンを押す」とナレーションに合わせたいところです。人が画面録画すると、言葉とのずれややり直しが多くなります。
+スマホで使うWebアプリの使い方動画（縦長1080×1920、2分ほど）を作るとき、本物の画面（架空データ）を使い、「この言葉のときにこのボタンを押す」とナレーションに合わせたいことがあります。人が画面録画すると、言葉とのずれややり直しが多くなります。
 
-そこで、台本の時刻どおりにプログラムで操作しながら録画する仕組みにしました。この記事では、その流れと、実際にはまったところを説明します。
+この記事では、台本の時刻どおりにプログラムで操作しながら録画する仕組みと、作るときにはまりやすいところを説明します。
+
+**この記事の前提**
+
+- 対象：Webアプリの操作動画を、ナレーションに合わせて何度でも撮り直せる形で作りたい人
+- 必要なもの：Node.js、Chrome、<Term>FFmpeg</Term>（動画を変換・合成するコマンド）、<Term>VOICEVOX</Term>（無料の音声合成ソフト）。下の使用例では、Chrome を動かすのに Playwright を使います
+- 動かす場所：手元のパソコンのターミナル。Chrome は画面を出さないヘッドレスで動かします
+- 確認した時期：2026年12月（Windows の Chrome）。クリックが効かない現象は、この環境での観察です
 
 ## 全体の流れ
 
 1. 原稿を `scenes.json` に書く。場面ごとに見出し、字幕 `t`、読み `say` を持つ。
 2. <Term>VOICEVOX</Term>で1文ずつ wav を作る。読みは耳で確認し、誤読は `say` で直す（例：「開けます」を「ひらけます」）。
 3. wav の長さから `timeline.json`（各文の開始秒、場面の長さ）を作る。
-4. 画面を出さないヘッドレスの<Term>Chrome</Term>で場面ごとに録画する。
-5. 背景と字幕を作り、<Term>FFmpeg</Term>で合成する。
+4. 画面を出さない<Term>ヘッドレス</Term>の<Term>Chrome</Term>で場面ごとに録画する。
+5. 背景と字幕を作り、FFmpeg で合成する。
 
 ## 撮影：画面写真を回し続け、台本の時刻に操作する
 
-録画には<Term>Chrome DevTools Protocol</Term>（CDP）を使います。`Page.captureScreenshot`（jpeg）を回し続け、各コマを撮った時刻を記録します。
+録画には<Term>Chrome DevTools Protocol</Term>（CDP。Chrome をプログラムから操作するための命令の集まり）を使います。`Page.captureScreenshot`（jpeg）を回し続け、各コマを撮った時刻を記録します。普通の画面録画と違い、コマの間隔は一定ではないので、撮った時刻から「このコマを何秒見せるか」を後で計算します。
 
-並行して台本を進め、「i 番目の文の開始から0.4秒後」まで待ってから、タップや選択、スクロールをします。
+並行して台本を進めます。台本の時刻は `timeline.json` の各文の開始秒（`T[i]`）で、「i 番目の文の開始から0.4秒後」まで待ってから、タップや選択、スクロールをします。言葉を聞いてから手が動く、という自然な間になります。
 
 ~~~js
+// 抜粋。h は自作の操作用の道具（時刻まで待つ at、要素を押す tap）
 await h.at(T[i] + 0.4);
 await h.tap('button[data-action="add"]');
 ~~~
 
-撮り終えたら、コマごとの表示時間を書いたリストを作り、FFmpeg の concat で mp4 にします。
+撮り終えたら、コマごとの表示時間を書いたリストを作り、FFmpeg の concat（一覧のファイルを順につなぐ読み込み方）で mp4 にします。
 
 ~~~text
 file 'f0001.jpg'
@@ -39,11 +48,96 @@ file 'f0002.jpg'
 duration 0.091
 ~~~
 
+### 使用例：撮影ループとクリックだけの最小の形
+
+次のスクリプトは、ここまでの撮影と、後で説明する「撮影を止めてからクリックする」仕組みだけを入れた最小の形です。題名を入れて「保存」を押す架空のメモ帳アプリ `app.html` を、スマホの幅で約3秒撮ります。`npm install playwright` をしたフォルダに `rec-demo.mjs` として保存し、`APP_URL` と台本の部分を自分のアプリに合わせて書き換えます。
+
+~~~js
+// node rec-demo.mjs → frames/ にコマの画像、frames/list.txt に表示時間の一覧
+import { chromium } from 'playwright';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { pathToFileURL } from 'node:url';
+
+const APP_URL = pathToFileURL('app.html').href; // 撮りたいアプリのURL
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+await mkdir('frames', { recursive: true });
+const browser = await chromium.launch({ channel: 'chrome' }); // 既定でヘッドレス
+const page = await browser.newPage();
+const cdp = await page.context().newCDPSession(page);
+const send = (method, params) => cdp.send(method, params);
+
+// スマホ幅：mobile は false のまま幅 390、細かさ 2.2 倍
+await send('Emulation.setDeviceMetricsOverride', { width: 390, height: 640, deviceScaleFactor: 2.2, mobile: false });
+await page.goto(APP_URL);
+
+// --- 撮影ループ ---
+const frames = [];        // { file, t }（t は撮った時刻 ms）
+let recording = true;
+let hold = false;         // true の間は新しい撮影を出さない
+let inflight = Promise.resolve();
+async function captureLoop() {
+  while (recording) {
+    if (hold) { await sleep(20); continue; }
+    inflight = send('Page.captureScreenshot', { format: 'jpeg', quality: 85 });
+    const r = await inflight;
+    const file = `f${String(frames.length + 1).padStart(4, '0')}.jpg`;
+    await writeFile(`frames/${file}`, Buffer.from(r.data, 'base64'));
+    frames.push({ file, t: performance.now() });
+  }
+}
+
+// --- クリック：撮影を止め、出ている撮影の完了を待ってから押す ---
+async function click(x, y) {
+  hold = true;
+  await inflight;
+  for (const type of ['mouseMoved', 'mousePressed', 'mouseReleased']) {
+    await send('Input.dispatchMouseEvent', { type, x, y, button: 'left', clickCount: 1 });
+  }
+  await sleep(40);
+  hold = false;
+}
+async function centerOf(sel) {
+  const b = await page.locator(sel).boundingBox();
+  return [b.x + b.width / 2, b.y + b.height / 2];
+}
+
+// --- 台本：開始からの秒数で操作する ---
+const t0 = performance.now();
+const at = (sec) => sleep(Math.max(0, t0 + sec * 1000 - performance.now()));
+const loop = captureLoop();
+await at(0.8); await page.fill('#title', '打ち合わせメモ');  // 入力は fill でよい
+await at(1.6); await click(...(await centerOf('#save')));
+await at(3.0);
+recording = false;
+await loop;
+await browser.close();
+
+// --- FFmpeg の concat 用の一覧（最後のコマは2回書く）---
+const lines = [];
+frames.forEach((f, i) => {
+  const next = frames[i + 1] ? frames[i + 1].t : f.t + 100;
+  lines.push(`file '${f.file}'`, `duration ${((next - f.t) / 1000).toFixed(3)}`);
+});
+lines.push(`file '${frames.at(-1).file}'`);
+await writeFile('frames/list.txt', lines.join('\n') + '\n');
+console.log(`${frames.length} コマを撮りました`);
+~~~
+
+`node rec-demo.mjs` を実行すると `frames/` にコマの画像（858×1408）と `list.txt` ができます。続けて次のコマンドで mp4 にし、動画の途中で一覧に行が増えれば成功です。
+
+~~~bash
+cd frames
+ffmpeg -f concat -i list.txt -vf "fps=30,format=yuv420p" ../demo.mp4
+~~~
+
+一覧の最後のコマを2回書いているのは、FFmpeg の concat が最後のコマの `duration` を使わないことがあるためです。
+
 ## スマホの画面幅の決め方
 
 スマホ幅は `mobile: false` のまま width を 390 にします。`mobile: true` にすると、meta viewport の無いページが 980px 幅で組まれてしまいます。
 
-`deviceScaleFactor: 2.2` にすると、858×1408 の細かい画像になり、縦長動画の中で拡大しても文字が読めます。
+`deviceScaleFactor: 2.2` にすると、858×1408 の細かい画像になり、縦長動画の中で拡大しても文字が読めます。CDP では `Emulation.setDeviceMetricsOverride` でこの3つ（幅・高さ・細かさ）と `mobile` を指定します。
 
 ## 合成：背景、字幕、音声を重ねる
 
@@ -63,14 +157,20 @@ duration 0.091
 
 ### 撮影中にクリックが効かない
 
-`captureScreenshot` を出している最中に `Input.dispatchMouseEvent` を送ると、イベントは届くのに効かないことがありました。モードが切り替わらない、行を押しても開かない、という症状です。
+`captureScreenshot` を出している最中に `Input.dispatchMouseEvent` を送ると、イベントは届くのに効かないことがありました。モードが切り替わらない、行を押しても開かない、という症状です（この環境での観察で、原因は確かめきれていません）。
 
 押す直前に撮影のループを止め、出ている撮影が終わるのを待ってからクリックします。終わったら撮影を再開します。
+
+<figure>
+  <img src="/articles/hyperframes/smartphone-operation-recording-narration-sync/capture-click-timing.png" alt="撮影ループとクリックの時間の流れの図。上は撮影の最中にクリックが重なり効かないことがある例、下は hold で撮影を止め、出ている撮影の完了を待ってから押し、40ミリ秒後に撮影を再開する例" />
+  <figcaption>上は撮影を止めずに押す形、下は止めて・待って・押して・再開する形です。コードの `hold` と `inflight` は、下の段の①②に当たります。</figcaption>
+</figure>
 
 ~~~js
 let hold = false;
 let inflight = Promise.resolve();
 
+// 抜粋（send・sleep・saveFrame は上の使用例を参照）
 // 撮影ループの側
 async function captureLoop() {
   while (recording) {
@@ -128,6 +228,14 @@ smooth のスクロール中に座標を取ると、古い座標になります�
 ~~~bash
 ffmpeg -i scene03.mp4 -vf "fps=1/1.2,scale=286:-1,tile=6x2" -frames:v 1 scene03-check.jpg
 ~~~
+
+この例では、1.2秒ごとに1コマを取り出し、横6×縦2の12コマを1枚に並べます。動画を最初から見直すより早く、押し間違いや画面の変わり忘れに気づけます。
+
+## 使う場面／使わない場面
+
+- **使う場面**：ナレーションの言葉とボタンを押すタイミングをそろえたい操作動画。文言を直すたびに撮り直しが要る動画
+- **使わない場面**：画面がほとんど変わらず、「押す前」と「押した後」の2枚で説明できる手順。画面写真から場面を組み立てる方法（[Webアプリの使い方動画を画面写真から場面ごとに自動生成する](/articles/hyperframes/webapp-howto-video-from-screenshots)）の方が作りも直しも軽く済みます
+- 本物のスマホでしか起きない動き（カメラ、通知、OSのダイアログ）は、この方法では撮れません
 
 ## 関連記事
 
