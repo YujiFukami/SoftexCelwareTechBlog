@@ -5,6 +5,7 @@ slug: "template-sheet-multi-page-pdf"
 tags: ["GAS", "Googleスプレッドシート", "PDF出力", "帳票", "テンプレート"]
 description: "Googleスプレッドシートの帳票テンプレートをページ数分コピーし、写真付き報告書や点検票を複数ページPDFとして出力するGAS実装パターンを解説します。"
 date: "2026-05-20"
+updated: "2026-12-23"
 ---
 
 ## はじめに
@@ -14,6 +15,18 @@ date: "2026-05-20"
 たとえば「1ページに写真6枚まで」「7枚目から2ページ目」「13枚目から3ページ目」のような帳票です。
 
 このとき、1枚のシートの下方向へ帳票レイアウトを継ぎ足していくより、原本のテンプレートシートをページ数分コピーし、`1シート = 1PDFページ` として出力するほうが扱いやすいです。
+
+**この記事の前提**
+
+- 対象：GASでスプレッドシートの帳票をPDFにしていて、件数に応じて2ページ、3ページと増やしたい人
+- 必要なもの：Googleアカウント、帳票の原本シート（この記事では `レポート` という名前）があるスプレッドシート、PDFを保存するGoogleドライブのフォルダ
+- 動かす場所：スプレッドシートの「拡張機能 → Apps Script」で開くエディタ（スプレッドシートに付いたスクリプト）。記事のコードはすべて同じ `コード.gs` に貼ります
+- 確認した時期：2026年12月。PDFを作る `/export` のURLとそのパラメータは、Googleが公式に説明していない仕様で、将来変わる可能性があります
+
+<figure>
+  <img src="/articles/gas/template-sheet-multi-page-pdf/multi-page-flow.png" alt="14件のデータを3枚の一時シートに分けて書き、一時シートだけを見える状態にして3ページのPDFにし、最後に表示を戻して一時シートを消す流れの図" />
+  <figcaption>1ページ6件の帳票で14件を出す例。原本は書き換えず、複製した一時シートだけをPDFにします。</figcaption>
+</figure>
 
 ## 使う場面
 
@@ -96,7 +109,9 @@ function buildOutputSheets_(ss, templateSheet, items) {
 
 `Math.floor(index / itemsPerPage)`で何ページ目かを決め、`index % itemsPerPage`でページ内の何枠目かを決めます。
 
-写真を入れる場合は、`slot.imageCell`へ<Term>IMAGE関数</Term>の数式を設定する、または別記事で紹介したDrive保存済み画像URLを使う形にします。
+`label1`〜`label3`は、1件分のデータが持つ3つの文字（番号、名前、日付など）です。データの形に合わせて名前を変えます。
+
+写真を入れる場合は、`slot.imageCell`へ<Term>IMAGE関数</Term>の数式を設定し、画像にはDriveに保存した画像のURLを使います。作り方は[GASでスマホ写真付きレポートをPDF出力する方法](/articles/gas/image-function-photo-pdf-report)で説明しています。`IMAGE`関数は、数式を入れた直後にPDFにすると画像の読み込みが間に合わないことがあるため、PDF出力の前に少し待ちます（同じ記事の「PDF出力前に反映待ちを入れる」）。
 
 ## 出力対象シートだけをPDF化する
 
@@ -122,7 +137,9 @@ function exportOutputSheetsToPdf_(ss, outputSheets, folder, fileName) {
 
 表示状態を変えたままエラーで止まると、利用者が見ているスプレッドシートの状態が崩れます。そのため、失敗時にも`restoreSheetVisibility_()`を呼ぶようにします。
 
-PDF出力自体は<Term>UrlFetchApp</Term>でスプレッドシートのPDFエクスポートURLへアクセスします。
+PDF出力自体は<Term>UrlFetchApp</Term>でスプレッドシートのPDFエクスポートURLへアクセスします。このURLでスプレッドシート全体を出すと、非表示のシートはPDFに入りません。この性質を使って、出したいシートだけを見える状態にしています。
+
+URLの各パラメータは、`size=A4`が用紙の大きさ、`portrait=true`が縦向き、`fitw=true`が幅をページに合わせる、`gridlines=false`が枠線（グリッド線）を出さない、`*_margin`が余白（単位はインチとされています）です。前提に書いたとおり公式の仕様ではないので、出力結果を見て確かめます。
 
 ```javascript
 function exportVisibleSheetsToPdf_(ss, folder, fileName) {
@@ -255,6 +272,34 @@ function createPdfReport_(items, folder, fileName) {
 
 `finally`で一時シート削除とロック解除を行うことで、途中でPDF出力に失敗しても後始末しやすくなります。
 
+## まとめて動かして確かめる
+
+ここまでの関数（`REPORT_CONFIG`、`buildOutputSheets_`、`exportOutputSheetsToPdf_`、`exportVisibleSheetsToPdf_`、`captureSheetVisibility_`、`showOnlySheets_`、`restoreSheetVisibility_`、`cleanupExistingOutputSheets_`、`cleanupOutputSheets_`、`createPdfReport_`）を同じ`コード.gs`に貼り、次の関数を足して実行します。架空のデータを14件作り、3ページのPDFにします。
+
+```javascript
+function testCreatePdfReport() {
+  // 架空のデータを14件作る（1ページ6件なので3ページになる）
+  const items = [];
+  for (let i = 1; i <= 14; i++) {
+    items.push({
+      label1: 'No.' + i,
+      label2: 'サンプル項目' + i,
+      label3: '2026/12/01',
+    });
+  }
+
+  const folder = DriveApp.getRootFolder(); // マイドライブの一番上に保存する
+  const pdf = createPdfReport_(items, folder, '複数ページ帳票_テスト.pdf');
+  Logger.log(pdf.getUrl());
+}
+```
+
+先に、`レポート`という名前のシートに帳票の枠を作っておきます。`REPORT_CONFIG.slots`で指定したセル（B3〜B5、D3〜D5など）に文字が入るので、罫線を引き、1ページに収まるように列の幅と行の高さを整えます。
+
+初回はスプレッドシート、ドライブ、外部への接続の許可を求められるので、承認します。実行ログにPDFのURLが出て、マイドライブに「複数ページ帳票_テスト.pdf」ができ、開くと3ページで、3ページ目には13件目と14件目だけが入っていれば成功です。実行後、スプレッドシートには`レポート_出力_`で始まるシートが残らず、シートの表示・非表示も実行前と同じに戻ります。
+
+この流れ（14件を3枚に振り分け、一時シートだけを見える状態にして出力し、表示を戻して一時シートを消す）は、GASの代わりの模擬オブジェクトで確かめた内容です（2026年12月）。実際のGoogleドライブへの出力は、上の手順でご自身の環境で確かめてください。
+
 ## 注意点
 
 - 原本シートはテンプレートなので直接書き換えない
@@ -263,6 +308,12 @@ function createPdfReport_(items, folder, fileName) {
 - PDF出力に失敗しても表示状態を戻すため、`try/catch/finally`で復元処理を書く
 - 前回失敗時に残った一時シートを処理開始時に削除する
 - 各コピーシートが1ページに収まるよう、原本シート側の印刷見た目を整える
+- 処理の間は、同じスプレッドシートを開いている人にも、シートが消えたり一時シートが現れたりして見える
+
+## 使う場面・使わない場面
+
+- **使う場面**：1ページの形が決まっている帳票を、件数に応じて数ページ〜数十ページのPDFにしたいとき
+- **使わない場面**：ページの区切りが内容によって変わる長い表（明細が何行続くか決まらない一覧など）は、1枚のシートにまとめて、範囲を指定してPDFにする方が簡単です。何百ページにもなる場合は、シートの複製や実行時間の上限（1回6分）に当たりやすくなるため、何回かに分けて出力します
 
 ## 関連記事
 

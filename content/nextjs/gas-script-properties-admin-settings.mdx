@@ -5,15 +5,24 @@ slug: "gas-script-properties-admin-settings"
 tags: ["Next.js", "Google Apps Script", "スクリプトプロパティ", "管理画面", "設定管理"]
 description: "料金や通知時刻をコードへ埋め込まず、GASスクリプトプロパティを保存元にしてNext.js管理画面から安全に更新する設計を解説します。"
 date: "2026-06-11"
+updated: "2026-12-23"
 ---
 
 ## はじめに
 
 料金、予約締切、リマインド通知の時刻などは、運用開始後も変更される設定値です。これらをコードへ直接書くと、値を変えるたびに開発者による修正や再デプロイが必要になります。
 
-この記事では、<Term>Google Apps Script</Term>の<Term>スクリプトプロパティ</Term>を設定値の保存元にし、<Term>Next.js</Term>の管理画面から読み書きする方法を紹介します。
+この記事では、<Term>Google Apps Script</Term>の<Term>スクリプトプロパティ</Term>を設定値の保存元にし、<Term>Next.js</Term>の管理画面から読み書きする方法を紹介します。読むと、GAS側の読み書き関数、Next.jsの管理画面と更新用API、通知時刻を変えてもトリガーを作り直さずに済む書き方までが分かります。
 
 設定値を1か所で管理することで、公開画面、管理画面、メールやLINEなどの通知処理で、同じ値を参照できるようになります。
+
+**この記事の前提**
+
+- 対象：Next.jsとGASで小さな予約アプリなどを作っていて、料金や通知時刻を管理者が画面から変えられるようにしたい人
+- 必要なもの：Next.js（App Router）、Googleアカウント、Webアプリとしてデプロイした Apps Script のプロジェクト
+- 動かす場所：`getSettings_` などの `.gs` のコードは Apps Script のプロジェクト、`lib/gas.ts`・画面・`app/api/admin/settings/route.ts` は Next.js のプロジェクトに置きます
+- コードについて：設定まわりの抜粋です。GASを呼ぶ共通関数 `callGas` と `doPost` の全体は[Next.jsとGASスプレッドシートDBで予約アプリを作る構成](/articles/nextjs/nextjs-gas-spreadsheet-booking-app)の形を前提にしています。管理者の認証の中身は、使っている仕組みに合わせて書き換えてください
+- 確認した時期：2026年12月
 
 ## 課題
 
@@ -25,11 +34,11 @@ date: "2026-06-11"
 - 公開画面と通知文面で、料金や時刻の表示がずれる
 - 入力できる値の範囲を利用者へ分かりやすく案内しにくい
 
-設定値をどこへ保存し、誰が、どの画面から変更するかを決める必要があります。
+たとえば、予約画面のコードに「30分1,000円」、通知メールの文面に「30分1,200円」と別々に書いてあると、片方だけ直し忘れたときに案内がずれます。設定値をどこへ保存し、誰が、どの画面から変更するかを決める必要があります。
 
 ## 解決方針
 
-設定値はGASのスクリプトプロパティへ保存し、GASに取得・更新用の処理を用意します。Next.js側には管理画面と<Term>Route Handler</Term>を作り、認証済みの管理者だけが設定を変更できるようにします。
+設定値はGASのスクリプトプロパティ（Apps Script のプロジェクトごとに、文字列の値を名前付きで保存できる場所）へ保存し、GASに取得・更新用の処理を用意します。Next.js側には管理画面と<Term>Route Handler</Term>（`app/api/.../route.ts` に書くサーバー側のAPI）を作り、認証済みの管理者だけが設定を変更できるようにします。
 
 ```text
 管理者
@@ -44,7 +53,7 @@ GAS Web API
   ↑ 同じ設定値を参照
 ```
 
-この構成では、GASのスクリプトプロパティを設定値の**唯一の正しい保存元**として扱います。
+この構成では、GASのスクリプトプロパティを設定値の**唯一の正しい保存元**として扱います。ほかの場所に同じ値を書き写さず、必要なときに毎回ここから読みます。
 
 ## GAS側で設定を読み書きする
 
@@ -64,6 +73,8 @@ function getSettings_() {
   }
 }
 ```
+
+返すのは、画面に出してよい設定だけです。同じスクリプトプロパティに接続用のトークンなどの秘密の値を入れていても、この関数がキーを1つずつ選んで返すので、管理画面や公開画面へ漏れません。`getProperties()` で全部まとめて返す書き方は避けます。
 
 更新時は、保存前に値を検証します。
 
@@ -95,7 +106,7 @@ function setSettings_(data) {
 }
 ```
 
-GAS Web APIの処理分岐へ、設定取得と更新を追加します。
+GAS Web APIの `doPost` の処理分岐へ、設定取得と更新を追加します。次は `switch` の部分だけの抜粋です。トークンの確認、`jsonResponse` 関数、例外をJSONで返す `try`〜`catch` は、前提に挙げた記事の `doPost` と同じものを使います。
 
 ```javascript
 switch (request.action) {
@@ -106,19 +117,39 @@ switch (request.action) {
       ok: true,
       result: setSettings_(request.data || {}),
     })
+  default:
+    return jsonResponse({ ok: false, error: "未対応の操作です" })
 }
 ```
 
+`setSettings_` が入力の誤りで `throw` した場合は、`doPost` の `catch` が `{ ok: false, error: "30分料金は正の数で入力してください" }` のようなJSONにして返します。
+
+貼ったあとは、次の関数をエディタ上部の関数の選択欄で選んで一度実行すると、保存と読み出しを確かめられます（名前の末尾に `_` が付いた関数は、この欄に出てきません）。実行ログに `{ pricePer30Min: 1200, reminderHour: 9 }` と出れば成功です。
+
+```javascript
+function testSettings() {
+  console.log(setSettings_({ pricePer30Min: 1200, reminderHour: 9 }))
+}
+```
+
+保存された値は、プロジェクトの設定画面（歯車のアイコン）の「スクリプト プロパティ」でも確認できます。試したあとは、本来の値に戻しておきます。
+
 ## Next.jsから設定を取得する
 
-GASとの通信はサーバー専用モジュールへ集約します。ブラウザからGASを直接呼ばず、接続用トークンを公開しない構成にします。
+GASとの通信はサーバー専用モジュールへ集約します。ブラウザからGASを直接呼ばず、接続用トークンを公開しない構成にします。`callGas` は前提に挙げた記事のもの（GASのURLへトークン付きでPOSTし、`result` を取り出す関数）と同じファイルに置きます。
 
 ```typescript
+// lib/gas.ts（callGas の定義は省略）
 import "server-only"
 
 export type AppSettings = {
   pricePer30Min: number
   reminderHour: number
+}
+
+export const DEFAULT_SETTINGS: AppSettings = {
+  pricePer30Min: 1000,
+  reminderHour: 18,
 }
 
 export function getSettings() {
@@ -127,7 +158,7 @@ export function getSettings() {
   })
 }
 
-export function updateSettings(input: AppSettings) {
+export function updateSettings(input: Partial<AppSettings>) {
   return callGas<AppSettings>({
     action: "setSettings",
     data: input,
@@ -138,11 +169,10 @@ export function updateSettings(input: AppSettings) {
 公開画面では<Term>Server Component</Term>から取得し、必要なコンポーネントへ値を渡します。
 
 ```tsx
+import { DEFAULT_SETTINGS, getSettings } from "@/lib/gas"
+
 export default async function BookingPage() {
-  const settings = await getSettings().catch(() => ({
-    pricePer30Min: 1000,
-    reminderHour: 18,
-  }))
+  const settings = await getSettings().catch(() => DEFAULT_SETTINGS)
 
   return (
     <BookingForm pricePer30Min={settings.pricePer30Min} />
@@ -150,7 +180,7 @@ export default async function BookingPage() {
 }
 ```
 
-通信失敗時のフォールバック値を用意する場合は、通常時の初期値と一致させてください。複数箇所へ同じ初期値を書く場合は、共通定数として管理します。
+通信に失敗したときの代わりの値（フォールバック値）は、GAS側の初期値（`"1000"` と `"18"`）と一致させてください。ここでは `DEFAULT_SETTINGS` という共通定数にまとめ、画面ごとに数字を書かないようにしています。
 
 ## 管理画面から更新する
 
@@ -159,7 +189,8 @@ export default async function BookingPage() {
 ```tsx
 "use client"
 
-import { useState } from "react"
+import { useState, type FormEvent } from "react"
+import type { AppSettings } from "@/lib/gas"
 
 export function SettingsForm({
   initialSettings,
@@ -167,23 +198,32 @@ export function SettingsForm({
   initialSettings: AppSettings
 }) {
   const [settings, setSettings] = useState(initialSettings)
+  const [message, setMessage] = useState("")
 
-  async function saveSettings() {
+  async function saveSettings(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    setMessage("保存しています…")
+
     const response = await fetch("/api/admin/settings", {
       method: "PUT",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(settings),
     })
+    const data = await response.json().catch(() => null)
 
-    if (!response.ok) {
-      throw new Error("設定を保存できませんでした")
+    if (!response.ok || !data?.ok) {
+      setMessage(data?.error ?? "設定を保存できませんでした")
+      return
     }
+
+    setSettings(data.settings)
+    setMessage("保存しました")
   }
 
   return (
-    <form action={saveSettings}>
+    <form onSubmit={saveSettings}>
       <label>
-        30分料金
+        30分料金（円）
         <input
           type="number"
           min="1"
@@ -197,35 +237,93 @@ export function SettingsForm({
         />
       </label>
 
+      <label>
+        通知時刻（0〜23時）
+        <input
+          type="number"
+          min="0"
+          max="23"
+          value={settings.reminderHour}
+          onChange={(event) =>
+            setSettings({
+              ...settings,
+              reminderHour: Number(event.target.value),
+            })
+          }
+        />
+      </label>
+
       <button type="submit">設定を保存</button>
+      <p>{message}</p>
     </form>
   )
 }
 ```
 
+`import type` で型だけを読み込んでいるので、`server-only` を付けた `lib/gas.ts` をクライアントコンポーネントから参照してもビルドエラーにはなりません（型はビルド時に消えます）。保存に成功したら、GASが返した保存後の値で画面を更新します。
+
 Route Handlerでは、認証確認、入力検証、GASへの更新、関連ページの再検証を行います。
 
 ```typescript
+// app/api/admin/settings/route.ts
 import { revalidatePath } from "next/cache"
 import { NextResponse } from "next/server"
 import { updateSettings } from "@/lib/gas"
+import { isAdminRequest } from "@/lib/auth" // 自分の認証の仕組みに置き換える
 
 export async function PUT(request: Request) {
-  const input = await request.json()
-  const settings = await updateSettings(input)
+  if (!(await isAdminRequest(request))) {
+    return NextResponse.json(
+      { ok: false, error: "権限がありません" },
+      { status: 401 },
+    )
+  }
 
-  revalidatePath("/")
-  revalidatePath("/booking")
+  const input = await request.json().catch(() => null)
+  const price = Number(input?.pricePer30Min)
+  const hour = Number(input?.reminderHour)
 
-  return NextResponse.json({ ok: true, settings })
+  if (!Number.isInteger(price) || price <= 0) {
+    return NextResponse.json(
+      { ok: false, error: "30分料金は1以上の整数で入力してください" },
+      { status: 400 },
+    )
+  }
+  if (!Number.isInteger(hour) || hour < 0 || hour > 23) {
+    return NextResponse.json(
+      { ok: false, error: "通知時刻は0から23で入力してください" },
+      { status: 400 },
+    )
+  }
+
+  try {
+    const settings = await updateSettings({
+      pricePer30Min: price,
+      reminderHour: hour,
+    })
+
+    revalidatePath("/")
+    revalidatePath("/booking")
+
+    return NextResponse.json({ ok: true, settings })
+  } catch (error) {
+    return NextResponse.json(
+      { ok: false, error: error instanceof Error ? error.message : "保存に失敗しました" },
+      { status: 500 },
+    )
+  }
 }
 ```
 
-実際には、このRoute Handlerへ管理者認証を必ず設定してください。
+`isAdminRequest` は、使っている認証の仕組み（ログイン中のセッションに管理者の印があるかなど）を確かめる関数として、自分で用意します。ここを省くと、URLを知っている人なら誰でも料金を書き換えられてしまいます。
+
+受け取った値は、画面の `min`・`max` があっても、ここで改めて確かめます。ブラウザの入力制限は、開発者ツールや直接のリクエストで簡単に外せるためです。GAS側の `setSettings_` でも同じ確認をしているので、仮にNext.jsを通らずに呼ばれても不正な値は保存されません。
+
+`revalidatePath` は、ページを静的に作ったり取得結果をキャッシュしたりしている場合に、古い表示を捨てるための呼び出しです。`callGas` が `cache: "no-store"` で毎回取りに行く場合は効果がありませんが、ほかの取得方法と混ぜたときの備えとして入れておいても害はありません。
 
 ## 通知時刻を運用中に変更する
 
-通知時刻を変えるたびに時間主導トリガーを登録し直すと、運用が複雑になります。毎時実行するトリガーを用意し、現在時刻が設定値と一致するときだけ通知する方法があります。
+GASで決まった時刻に処理を動かすには、時間主導トリガー（指定した間隔や時刻に関数を自動で実行する設定）を使います。通知時刻を変えるたびにトリガーを登録し直すと、運用が複雑になります。そこで、毎時実行するトリガーを1つだけ用意し、現在時刻が設定値と一致するときだけ通知する方法があります。
 
 ```javascript
 function sendReminderByConfiguredHour() {
@@ -236,26 +334,36 @@ function sendReminderByConfiguredHour() {
 
   if (currentHour !== settings.reminderHour) return
 
-  sendBookingReminders_()
+  sendBookingReminders_() // 実際に通知を送る自分の関数
+}
+
+// 最初に一度だけ手で実行し、毎時のトリガーを作る
+function setupHourlyTrigger() {
+  ScriptApp.newTrigger("sendReminderByConfiguredHour")
+    .timeBased()
+    .everyHours(1)
+    .create()
 }
 ```
 
-これにより、管理画面で通知時刻を変更したあと、トリガーを作り直さずに新しい時刻を反映できます。
+`setupHourlyTrigger` を一度だけ実行すると、エディタ左の「トリガー」（時計のアイコン）に `sendReminderByConfiguredHour` が1時間ごとで登録されます。何度も実行すると同じトリガーが重なり、通知が二重に届く原因になるので注意します。
+
+これにより、管理画面で通知時刻を18から9に変えたあと、トリガーを作り直さなくても、次の日の9時台の実行から新しい時刻で通知されます。毎時のトリガーは「その1時間のどこか」で動く仕組みのため、9時ちょうどではなく9時台のどこかで送られる点は、利用者への案内でも「9時ごろ」としておくと安全です。
 
 ## 注意点
 
 - スクリプトプロパティへAPIキーや内部設定を保存できても、管理画面へ秘密情報を表示しない
 - 設定更新用のRoute Handlerには管理者認証を必ず設定する
-- ブラウザ側の検証だけでなく、GAS側でも値を検証する
+- ブラウザ側の検証だけでなく、Route HandlerとGAS側でも値を検証する
 - 初期値とフォールバック値を複数箇所で食い違わせない
 - 設定値の変更履歴が必要なら、別途監査ログを残す
 - 複雑な設定や大量の設定を扱う場合は、専用テーブルやデータベースも検討する
 
-## 再利用判断
+## 使う場面・使わない場面
 
 この構成は、料金、通知時刻、予約締切、表示メッセージなど、**件数が少なく、管理者がときどき変更する設定値**に向いています。
 
-一方、利用者ごとに異なる設定、大量の検索対象、複雑な履歴管理が必要な場合は、スクリプトプロパティではなくデータベースへ保存するほうが適しています。
+一方、利用者ごとに異なる設定、大量の検索対象、複雑な履歴管理が必要な場合は、スクリプトプロパティではなくデータベースへ保存するほうが適しています。スクリプトプロパティには1つの値や全体の容量に上限があり、検索や履歴の機能もありません。また、開発者しか触らない値（APIのURLなど）は、管理画面に出さずにスクリプトプロパティや環境変数へ直接置くほうが安全です。
 
 ## 関連記事
 
@@ -270,4 +378,4 @@ function sendReminderByConfiguredHour() {
 
 変更される設定値をGASのスクリプトプロパティへ集約し、Next.jsの管理画面から更新できるようにすると、コードを触らずに運用を調整できます。
 
-公開画面、メール、通知処理が同じ設定値を参照する構成にし、管理画面とGASの両方で入力を検証することが、設定の食い違いや誤操作を防ぐポイントです。
+公開画面、メール、通知処理が同じ設定値を参照する構成にし、管理画面・Route Handler・GASのそれぞれで入力を検証することが、設定の食い違いや誤操作を防ぐポイントです。

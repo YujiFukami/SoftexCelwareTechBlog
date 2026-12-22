@@ -5,15 +5,21 @@ slug: "binary-search-yen-reverse-calculation"
 tags: ["バニラJS", "二分探索", "料金計算", "逆算", "端数処理"]
 description: "手数料や消費税の端数処理がある料金計算で、予算内最大額や目標手取り以上の最小額を1円単位で探索する方法です。"
 date: "2026-05-29"
+updated: "2026-12-23"
 ---
 
 ## はじめに
 
-手数料や消費税に<Term>端数処理</Term>がある場合、単純に「予算 ÷ 1.055」のように割り算で逆算すると、1円ずれることがあります。
+「購入者の支払いを12,000円以内に収めたい。見積額はいくらにできるか」のように、結果の金額から元の金額を逆算したい場面があります。手数料や消費税に<Term>端数処理</Term>がある場合、「予算 ÷ (1 + 手数料率)」のような割り算で逆算すると、1円ずれることがあります。
 
-実務用の見積ツールでは、条件を満たす最大額または最小額を、整数円単位で探す方が安全です。
+この記事では、本計算の関数に見積額を何度か入れて試し、条件を満たす最大額（または最小額）を<Term>二分探索</Term>で1円単位まで絞る方法を紹介します。[ココナラ見積・手取り・予算逆算ツール](/tools/coconala-fee-calculator)で使っている逆算パターンです。
 
-この記事では、[ココナラ見積・手取り・予算逆算ツール](/tools/coconala-fee-calculator)で使った<Term>二分探索</Term>による逆算パターンを整理します。
+**この記事の前提**
+
+- 対象：見積・料金計算ツールで、予算や目標手取りから金額を逆算したい人
+- 必要な知識：JavaScript の関数と `while` ループ
+- 動かす場所：ブラウザの JavaScript、または Node.js（下の完全な例は `node` で実行します）
+- 確認した時期：2026年12月（記事中の料率はすべて説明用の架空の値です）
 
 ## 使う場面
 
@@ -21,6 +27,17 @@ date: "2026-05-29"
 - 目標手取り額から必要見積額を逆算する
 - 税率、手数料率、四捨五入、切り上げ、切り捨てが絡む料金計算
 - 単純な数式変形では正確な整数円に戻しにくい場合
+
+## 割り算だと1円ずれる例
+
+消費税10%、購入者の手数料5%、どちらも1円未満切り捨て、という架空の条件で、予算12,000円から見積額を逆算してみます。
+
+| 逆算の方法 | 見積額 | 購入者の支払額 |
+|---|---|---|
+| 割り算（12,000 ÷ 1.1 ÷ 1.05 を切り捨て） | 10,389円 | 11,998円 |
+| 二分探索（本計算で1円ずつ確かめる） | 10,390円 | 12,000円 |
+
+割り算の答えでも予算には収まりますが、あと1円高くできるのを見逃しています。消費税と手数料をそれぞれ切り捨てるため、計算の途中で失われた端数を、割り算では戻せないからです。条件によっては、逆に予算を1円超える答えになることもあります。
 
 ## 考え方
 
@@ -50,7 +67,9 @@ function calcFromBudget(buyerBudget, options) {
 }
 ```
 
-ここでは、予算内に収まる最大の見積額を探しています。
+ここでは、予算内に収まる最大の見積額を探しています。`calcFromEstimate` は、見積額から支払額や手取りを出す本計算の関数です（中身は下の完全な例にあります）。
+
+範囲を毎回半分にするので、予算が1,000万円でも、試す回数は24回ほどで済みます。
 
 ## 手取りから逆算する場合
 
@@ -80,11 +99,97 @@ function calcFromNet(targetNet, options) {
 }
 ```
 
-重要なのは、逆算用に別の近似式を作らず、本計算関数をそのまま使って判定することです。
+`right` は探す範囲の上限です。ここでは「目標手取りの3倍か1万円の大きい方」としています。手数料が手取りの3分の2を超えるような料率では、この上限でも足りなくなるため、料率に合わせて決めてください。
+
+重要なのは、逆算用に別の近似式を作らず、本計算関数をそのまま使って判定することです。そうすれば、端数処理の規則を変えても、逆算の結果は自動で本計算と食い違わなくなります。
+
+## そのまま動く完全な例
+
+次の内容を `reverse.js` という名前で保存し、同じフォルダで `node reverse.js` を実行します。料率は説明用の架空の値です。
+
+```javascript
+// reverse.js — 見積額の計算と、予算・手取りからの逆算（料率は説明用の架空の値）
+function roundByMode(value, mode) {
+  if (mode === "ceil") return Math.ceil(value);
+  if (mode === "round") return Math.round(value);
+  return Math.floor(value); // 既定は切り捨て
+}
+
+// 本計算：見積額から、購入者の支払額と出品者の手取りを出す
+function calcFromEstimate(estimateAmount, options) {
+  const taxAmount = options.taxMode === "taxable"
+    ? roundByMode(estimateAmount * options.taxRate, options.roundingMode)
+    : 0;
+  const feeBaseAmount = estimateAmount + taxAmount;
+  const buyerFee = roundByMode(feeBaseAmount * options.buyerFeeRate, options.roundingMode);
+  const sellerFee = roundByMode(feeBaseAmount * options.sellerFeeRate, options.roundingMode);
+  return {
+    estimateAmount,
+    buyerTotal: feeBaseAmount + buyerFee,
+    sellerNet: feeBaseAmount - sellerFee,
+  };
+}
+
+// 予算内に収まる最大の見積額
+function calcFromBudget(buyerBudget, options) {
+  let left = 0;
+  let right = buyerBudget;
+  let answer = 0;
+  while (left <= right) {
+    const mid = Math.floor((left + right) / 2);
+    if (calcFromEstimate(mid, options).buyerTotal <= buyerBudget) {
+      answer = mid;
+      left = mid + 1;
+    } else {
+      right = mid - 1;
+    }
+  }
+  return calcFromEstimate(answer, options);
+}
+
+// 手取りが目標以上になる最小の見積額
+function calcFromNet(targetNet, options) {
+  let left = 0;
+  let right = Math.max(targetNet * 3, 10000);
+  let answer = right;
+  while (left <= right) {
+    const mid = Math.floor((left + right) / 2);
+    if (calcFromEstimate(mid, options).sellerNet >= targetNet) {
+      answer = mid;
+      right = mid - 1;
+    } else {
+      left = mid + 1;
+    }
+  }
+  return calcFromEstimate(answer, options);
+}
+
+const options = {
+  taxMode: "taxable",
+  taxRate: 0.1,       // 消費税 10%
+  buyerFeeRate: 0.05, // 購入者の手数料 5%（架空）
+  sellerFeeRate: 0.2, // 出品者の手数料 20%（架空）
+  roundingMode: "floor",
+};
+
+// 割り算だけの逆算（比べるため）
+const naive = Math.floor(12000 / (1.1 * 1.05));
+console.log("割り算:", calcFromEstimate(naive, options));
+console.log("二分探索:", calcFromBudget(12000, options));
+console.log("手取り8000円以上:", calcFromNet(8000, options));
+```
+
+次のように表示されれば成功です（Node.js で確認）。割り算の答えより二分探索の答えが1円高く、それでも支払額がちょうど予算の12,000円に収まっています。手取りの逆算では、手取りがちょうど8,000円になる最小の見積額9,090円が見つかっています。
+
+```text
+割り算: { estimateAmount: 10389, buyerTotal: 11998, sellerNet: 9142 }
+二分探索: { estimateAmount: 10390, buyerTotal: 12000, sellerNet: 9144 }
+手取り8000円以上: { estimateAmount: 9090, buyerTotal: 10498, sellerNet: 8000 }
+```
 
 ## 純粋関数と相性がよい
 
-このパターンは、計算ロジックが<Term>純粋関数</Term>として分離されているほど扱いやすくなります。
+このパターンは、計算ロジックが<Term>純粋関数</Term>（同じ入力なら必ず同じ結果を返し、画面などを書き換えない関数）として分離されているほど扱いやすくなります。二分探索の中で本計算を何十回呼んでも、画面がちらついたり、途中の値が表示されたりしないからです。
 
 詳しくは、[計算ロジックを純粋関数に分離する設計](/articles/vanillajs/pure-function-calculation-logic)で整理しています。
 
@@ -92,14 +197,21 @@ function calcFromNet(targetNet, options) {
 
 - 探索対象は円単位の整数にする
 - 端数処理を含んだ本計算関数を使って判定する
-- 目標手取りから逆算する場合は、十分な上限を確保する
-- 金額が極端に大きい場合は、JavaScriptの安全な整数範囲に注意する
+- 二分探索が正しく動くのは、「見積額を1円上げたとき、支払額や手取りが下がらない」計算に限られます。端数処理を何段も重ねると、まれにこれが崩れることがあります。心配なら、小さな範囲で1円ずつ全部試した結果と見比べて確かめます
+- 目標手取りから逆算する場合は、十分な上限を確保する。上の `calcFromNet` は、上限まで探しても目標に届かないときも上限の金額を返すので、結果の `sellerNet` が目標以上かを呼び出し側で確かめると安全です
+- 予算が小さすぎて0円でも収まらない料金体系（固定の手数料があるなど）では、`calcFromBudget` は0円の結果を返します。結果の `buyerTotal` が予算以内かも確かめます
+- 金額が極端に大きい場合は、JavaScriptの安全な整数範囲（`Number.MAX_SAFE_INTEGER`、約9,000兆）に注意する
 
 ## 実例
 
 [ココナラ見積・手取り・予算逆算ツール](/tools/coconala-fee-calculator)では、購入者支払上限から最大見積額を逆算し、目標手取りから必要見積額を逆算しています。
 
 公開アプリは[こちら](https://coconala-fee-calculator.vercel.app/)、ソースは[GitHub](https://github.com/YujiFukami/coconala-fee-calculator)で確認できます。
+
+## 使いどころ
+
+- **向く場面**：端数処理が途中に何度も入り、式を逆に解くと1円ずれる料金計算。本計算の関数がすでにあり、それを信頼したいとき
+- **向かない場面**：端数処理がなく、割り算で正確に戻せる計算（割り算の方が手軽です）。見積額を上げると結果が下がることがある計算（段階料金で区切りをまたぐと安くなる、など）は、二分探索では正しい答えが出ないため、範囲内を1円ずつ全部試す方法を使います
 
 ## まとめ
 

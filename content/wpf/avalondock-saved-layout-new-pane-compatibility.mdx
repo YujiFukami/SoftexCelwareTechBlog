@@ -5,13 +5,23 @@ slug: "avalondock-saved-layout-new-pane-compatibility"
 tags: ["WPF", "AvalonDock", "XmlLayoutSerializer", "レイアウト保存", "互換性"]
 description: "AvalonDock の保存済み layout.xml がある環境で、アプリ更新により追加した新ペインが表示されない問題を避けるための補完パターンを解説します。"
 date: "2026-05-20"
+updated: "2026-12-23"
 ---
 
 ## はじめに
 
-<Term>AvalonDock</Term> のレイアウトを `XmlLayoutSerializer` で保存しているアプリでは、ユーザーごとの `layout.xml` が次回起動時に復元されます。これは便利ですが、アプリの更新で XAML に新しい `LayoutDocument` や `LayoutAnchorable` を追加したときに、古い保存済みレイアウトへその `ContentId` が含まれていないため、新ペインが画面に出ないことがあります。
+<Term>AvalonDock</Term> のレイアウトを `XmlLayoutSerializer` で保存しているアプリでは、ユーザーごとの `layout.xml` が次回起動時に復元されます。これは便利ですが、アプリの更新で XAML に新しい `LayoutDocument`（文書用のタブ）や `LayoutAnchorable`（ツール用のペイン）を追加したときに、古い保存済みレイアウトへその `ContentId` が含まれていないため、新ペインが画面に出ないことがあります。
 
 ユーザーに「レイアウトを初期化してください」と案内すれば復旧できますが、せっかく調整した配置が失われます。更新時に追加したペインだけを補完できるようにしておくと、既存ユーザーの作業環境を壊さずに機能追加できます。
+
+**この記事の前提**
+
+- 対象：WPF と AvalonDock で作ったアプリに、レイアウト保存を入れたまま新しいペインを追加したい人
+- 必要なもの：NuGet パッケージ `Dirkster.AvalonDock` の 4.x（名前空間 `AvalonDock`）。旧 Xceed 版では名前空間が異なります
+- 動かす場所：`DockingManager`（この記事では `x:Name="DockManager"`）を置いた画面のコードビハインド（`.xaml.cs`）に書き、画面の `Loaded` などから `LoadLayout()` を呼びます
+- 確認した時期：2026年12月。`Dirkster.AvalonDock` 4.72.1 と .NET 11 の WPF で、古いレイアウトを読み込んだ後に補完が効くことを確かめた内容です
+
+レイアウトの保存・復元そのものは、[AvalonDock のレイアウトを XmlLayoutSerializer で保存・復元する](/articles/wpf/avalondock-layout-serializer)で説明しています。
 
 ## こんな場面で使えます
 
@@ -20,27 +30,56 @@ date: "2026-05-20"
 - アプリ更新後に「新機能のタブが見えない」という問い合わせを減らしたい
 - レイアウト初期化を最終手段にしたい
 
+## なぜ新ペインが消えるのか
+
+復元では、XAML で作った今のレイアウトが、`layout.xml` に書かれた配置で丸ごと置き換わります。たとえば次のようになります。
+
+| | 版1で保存した `layout.xml` | 版2の XAML | 復元後の画面 |
+|---|---|---|---|
+| コード（`code`） | あり | あり | 表示される |
+| 関係マップ（`relation-map`） | なし（版1には無かった） | あり | **表示されない** |
+
+`layout.xml` に無いペインは、XAML に書いてあっても復元後のレイアウトには入りません。そこで、復元が終わった後に「あるはずの `ContentId`」を確かめ、足りないものだけを足します。
+
 ## 実装パターン
 
 復元処理の後に、期待する `ContentId` が現在のレイアウト上に存在するか確認します。見つからない場合は、既存の `LayoutDocumentPane` へ新しい `LayoutDocument` を追加します。
 
 ```csharp
 using System;
+using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Windows;
+using System.Xml;
 using AvalonDock.Layout;
+using AvalonDock.Layout.Serialization;
+
+// 保存先の例（アプリごとに決める）
+private static readonly string LayoutPath = Path.Combine(
+    Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+    "MyApp",
+    "layout.xml");
 
 public void LoadLayout()
 {
-    try
+    if (File.Exists(LayoutPath))
     {
-        LayoutPersistence.Load(DockManager);
-    }
-    catch
-    {
-        // 壊れた layout.xml では初期レイアウトで起動する
+        try
+        {
+            var serializer = new XmlLayoutSerializer(DockManager);
+            using (var reader = XmlReader.Create(LayoutPath))
+            {
+                serializer.Deserialize(reader);
+            }
+        }
+        catch
+        {
+            // 壊れた layout.xml では初期レイアウトで起動する
+        }
     }
 
+    // 復元できた・できないにかかわらず、最後に補完する
     EnsureExpectedPanesVisible();
 }
 
@@ -68,7 +107,7 @@ private void EnsureExpectedPanesVisible()
 
 private static void EnsureDocument(
     LayoutDocumentPane targetPane,
-    System.Collections.Generic.IReadOnlyCollection<LayoutDocument> documents,
+    IReadOnlyCollection<LayoutDocument> documents,
     string contentId,
     string title,
     UIElement content)
@@ -98,26 +137,49 @@ XAML 側の `ContentId` と、補完処理で使う `contentId` は必ず一致�
 </dock:LayoutDocument>
 ```
 
-## Hidden領域も確認する
+`RelationshipMapHost` は、XAML で作った関係マップの中身です。復元でペインの入れ物は消えても、`x:Name` で名前を付けた中身はフィールドとして残っているので、新しい `LayoutDocument` にそのまま入れ直せます。
 
-`LayoutAnchorable` の場合、復元後に `Hidden` 領域へ入っていることがあります。その場合は新規追加ではなく `Show()` で戻します。
+古いレイアウト（関係マップを含まない `layout.xml`）を読み込んでから `EnsureExpectedPanesVisible()` を呼ぶと、ドキュメントの一覧が `code` だけから `code, relation-map` に増え、関係マップのタブが表示されれば成功です。
+
+## ツール用のペイン（LayoutAnchorable）の場合
+
+ツール用のペイン（`LayoutAnchorable`）には、もう1つの状態があります。ユーザーが閉じたペインは、削除されずに「隠れたペイン」（`Layout.Hidden`）として `layout.xml` に保存されます。この場合は新しく足すのではなく、`Show()` で表示に戻します。
+
+次の `EnsureAnchorable` は、隠れていれば戻し、どこにも無ければ足します。同じクラスに書き、`EnsureExpectedPanesVisible()` の中から呼びます。`"diagnostic-log"` と `DiagnosticLogHost` は、ツール用のペインを追加した場合の例です。
 
 ```csharp
-var hidden = DockManager.Layout.Hidden?
-    .OfType<LayoutAnchorable>()
-    .FirstOrDefault(a => string.Equals(
-        a.ContentId,
-        "relation-map",
-        StringComparison.Ordinal));
-
-if (hidden != null)
+private void EnsureAnchorable(string contentId, string title, object content)
 {
-    hidden.Show();
-    return;
+    // Descendents() は、隠れたペイン（Layout.Hidden）も含めて探す
+    var existing = DockManager.Layout.Descendents()
+        .OfType<LayoutAnchorable>()
+        .FirstOrDefault(a => string.Equals(a.ContentId, contentId, StringComparison.Ordinal));
+
+    if (existing != null)
+    {
+        if (existing.IsHidden) existing.Show();
+        return;
+    }
+
+    var pane = DockManager.Layout.Descendents()
+        .OfType<LayoutAnchorablePane>()
+        .FirstOrDefault();
+
+    if (pane == null) return;
+
+    pane.Children.Add(new LayoutAnchorable
+    {
+        ContentId = contentId,
+        Title = title,
+        Content = content,
+    });
 }
+
+// 呼び出し例（EnsureExpectedPanesVisible の中に足す）
+// EnsureAnchorable("diagnostic-log", "診断ログ", DiagnosticLogHost);
 ```
 
-ドキュメント型のペイン、アンカー型のペインで復帰方法が違うため、実際の画面構成に合わせて補完処理を分けます。
+ここで隠れたペインまで戻すのは、「アプリの更新で追加した、必ず見せたいペイン」に限ります。ユーザーが自分で閉じたペインを毎回戻すと、閉じても次の起動でまた出てくることになります。
 
 ## 設計のポイント
 
@@ -128,7 +190,7 @@ if (hidden != null)
 ## 注意点・ハマりポイント
 
 - `ContentId` は保存済み XML との互換キーなので、安易に変更しない
-- 新ペインを追加したら、XAML だけでなく補完リストにも追加する
+- 新ペインを追加したら、XAML だけでなく補完処理にも追加する
 - `Layout.Descendents()` を使うには `AvalonDock.Layout` の using が必要
 - `LayoutDocument` と `LayoutAnchorable` では復帰方法を分ける
 - 補完処理の失敗でアプリ起動を止めない
@@ -137,6 +199,11 @@ if (hidden != null)
 ## 実際の活用事例
 
 コードビューアや解析ツールで、新しい「関係マップ」「検索結果」「診断ログ」ペインを追加する場面に向いています。古い `layout.xml` を持つユーザーでも、アプリ更新後に追加ペインが自然に見えるため、更新後の問い合わせを減らせます。
+
+## 使う場面・使わない場面
+
+- **使う場面**：配置をユーザーごとに保存していて、更新でペインを1つ2つ足すとき
+- **使わない場面**：画面構成を大きく作り直す更新では、古い配置を生かすより、保存ファイルの名前（例：`layout.v2.xml`）を変えて初期レイアウトから始めてもらう方が分かりやすいことがあります。ペインを後からコードで作る作りなら、復元時の `LayoutSerializationCallback` で中身を返す方法も検討します
 
 ## 関連記事
 

@@ -5,6 +5,7 @@ slug: "css-grid-minmax-max-width"
 tags: ["Next.js", "CSS Grid", "レスポンシブデザイン", "予約UI", "minmax"]
 description: "CSS Gridのminmaxで列の最小幅を守りながら均等に伸縮させ、コンテナのmax-widthで広い画面の最大幅を制御する方法を解説します。"
 date: "2026-06-11"
+updated: "2026-12-23"
 ---
 
 ## はじめに
@@ -14,6 +15,13 @@ date: "2026-06-11"
 この記事では、<Term>Next.js</Term>と<Term>CSS Grid</Term>で作った週単位の予約グリッドを例に、`minmax()`と`max-width`を組み合わせて、**狭い画面では縮み、広い画面では一定幅で止まるレイアウト**を実装する方法を紹介します。
 
 この方法は、[30分コマの週グリッド予約UI](/articles/nextjs/weekly-booking-grid-30-minute-slots)を、端末幅に合わせて見やすくするために利用できます。
+
+**この記事の前提**
+
+- 対象：日付×時刻の表や時間割のように、列数が決まっているUIを、スマートフォンでもPCでも見やすくしたい人
+- 必要なもの：Next.js（App Router）と Tailwind CSS。CSSの考え方自体は、ReactやNext.jsを使わない普通のHTMLでも同じです
+- 動かす場所：後半のコードは、Next.js のプロジェクトの `app/grid-demo/page.tsx` に貼ると、そのまま表示を試せます
+- 確認した時期：2026年12月。数値は、この記事の例（時刻列48px、日付列38〜72px）で計算したものです
 
 ## 課題
 
@@ -43,70 +51,104 @@ date: "2026-06-11"
 
 グリッドだけでなく、週移動ナビ、凡例、補足表示も同じ最大幅のコンテナへ入れると、左右の端がそろいます。
 
+<figure>
+  <a href="/articles/nextjs/css-grid-minmax-max-width/width-compare.png" target="_blank" rel="noreferrer">
+    <img src="/articles/nextjs/css-grid-minmax-max-width/width-compare.png" alt="画面幅1000px・392px・280pxで、minmaxとmax-widthを使った予約グリッドの列幅がどう変わるかを比べた図" />
+  </a>
+  <figcaption>広い画面では max-width で頭打ちにし、スマートフォンでは均等に縮め、極端に狭い画面では最小幅で止めて横スクロールにします。</figcaption>
+</figure>
+
 ## 実装例
 
-最初に、時刻列、日付列の最小幅、日付列の最大幅を定数として定義します。
+次のコードは、架空の1週間と4つの時間帯を並べただけの、そのまま動く最小の例です。Next.js のプロジェクトに `app/grid-demo/page.tsx` として保存し、`npm run dev` のあと `http://localhost:3000/grid-demo` を開きます。ブラウザの幅を広げたり縮めたりして、グリッドが552pxで止まり、狭くすると列が縮み、さらに狭くすると横スクロールになれば成功です。
 
 ```tsx
+// app/grid-demo/page.tsx
+import { Fragment } from "react"
+
 const TIME_COLUMN_PX = 48
+const DAY_COUNT = 7
 const DAY_COLUMN_MIN_PX = 38
 const DAY_COLUMN_MAX_PX = 72
 
 const GRID_COLUMNS =
-  `${TIME_COLUMN_PX}px repeat(7, minmax(${DAY_COLUMN_MIN_PX}px, 1fr))`
+  `${TIME_COLUMN_PX}px repeat(${DAY_COUNT}, minmax(${DAY_COLUMN_MIN_PX}px, 1fr))`
 
 const GRID_MAX_WIDTH =
-  TIME_COLUMN_PX + 7 * DAY_COLUMN_MAX_PX
-```
+  TIME_COLUMN_PX + DAY_COUNT * DAY_COLUMN_MAX_PX // 552
 
-`GRID_MAX_WIDTH`は、時刻列と7日分の日付列が最大幅になったときの合計です。列数を変える可能性がある場合は、日数も定数へ切り出します。
+// 架空の1週間（実際は表示中の週の日付から作る）
+const days = ["7(月)", "8(火)", "9(水)", "10(木)", "11(金)", "12(土)", "13(日)"]
+  .map((label, i) => ({ key: `day-${i}`, label }))
 
-次に、ナビから凡例までを同じ最大幅のコンテナへまとめます。
+// 0時からの分（600 = 10:00）
+const timeRows = [600, 630, 660, 690]
 
-```tsx
-<div style={{ maxWidth: GRID_MAX_WIDTH }}>
-  <div className="mb-3 flex items-center justify-between">
-    <button type="button">前の週</button>
-    <p>6月8日 - 6月14日</p>
-    <button type="button">次の週</button>
-  </div>
+function formatMinutes(minutes: number) {
+  const h = Math.floor(minutes / 60)
+  const m = String(minutes % 60).padStart(2, "0")
+  return `${h}:${m}`
+}
 
-  <div className="overflow-x-auto">
-    <div
-      className="grid w-full rounded-lg border"
-      style={{
-        gridTemplateColumns: GRID_COLUMNS,
-        maxWidth: GRID_MAX_WIDTH,
-      }}
-    >
-      <div className="sticky left-0 z-20 bg-white">時刻</div>
-      {days.map((day) => (
-        <div key={day.key}>{day.label}</div>
-      ))}
+export default function GridDemoPage() {
+  return (
+    <main className="p-4">
+      {/* ナビ・グリッド・凡例を同じ最大幅のコンテナに入れる */}
+      <div style={{ maxWidth: GRID_MAX_WIDTH }}>
+        <div className="mb-3 flex items-center justify-between text-sm">
+          <button type="button">前の週</button>
+          <p>12月7日 - 12月13日</p>
+          <button type="button">次の週</button>
+        </div>
 
-      {timeRows.map((minutes) => (
-        <React.Fragment key={minutes}>
-          <div className="sticky left-0 z-10 bg-white">
-            {formatMinutes(minutes)}
+        <div className="overflow-x-auto">
+          <div
+            className="grid w-full rounded-lg border text-xs"
+            style={{
+              gridTemplateColumns: GRID_COLUMNS,
+              maxWidth: GRID_MAX_WIDTH,
+            }}
+          >
+            <div className="sticky left-0 z-20 bg-white p-1">時刻</div>
+            {days.map((day) => (
+              <div key={day.key} className="p-1 text-center">
+                {day.label}
+              </div>
+            ))}
+
+            {timeRows.map((minutes) => (
+              <Fragment key={minutes}>
+                <div className="sticky left-0 z-10 bg-white p-1">
+                  {formatMinutes(minutes)}
+                </div>
+                {days.map((day) => (
+                  <button
+                    key={`${day.key}-${minutes}`}
+                    type="button"
+                    className="h-9 border-l border-t"
+                  >
+                    ○
+                  </button>
+                ))}
+              </Fragment>
+            ))}
           </div>
-          {days.map((day) => (
-            <SlotButton
-              key={`${day.key}-${minutes}`}
-              cell={cellAt(day.key, minutes)}
-            />
-          ))}
-        </React.Fragment>
-      ))}
-    </div>
-  </div>
+        </div>
 
-  <div className="mt-3 flex flex-wrap gap-3">
-    <span>空き</span>
-    <span>予約済み</span>
-    <span>選択中</span>
-  </div>
-</div>
+        <div className="mt-3 flex flex-wrap gap-3 text-sm">
+          <span>○ 空き</span>
+          <span>× 予約済み</span>
+          <span>選択中</span>
+        </div>
+      </div>
+    </main>
+  )
+}
 ```
+
+`GRID_MAX_WIDTH`は、時刻列と7日分の日付列が最大幅になったときの合計（48 + 7 × 72 = 552px）です。日数も `DAY_COUNT` に切り出しているので、5日表示などに変えるときは1か所を直せば列の指定と最大幅の両方が変わります。
+
+実際の予約画面では、`○` の部分を空き状況に応じたボタン部品に、`days` と `timeRows` を表示中の週と営業時間から作った配列に置き換えます。
 
 ## minmaxとmax-widthの役割
 
@@ -132,11 +174,13 @@ max-width: 552px; /* 48 + 7 × 72 */
 
 ### 一般的なスマートフォン
 
-たとえば表示幅が392pxなら、時刻列48pxを引いた残り344pxを7列で分けます。1列は約49pxになり、最小幅38pxを守りながら全体を画面内へ収められます。
+たとえばグリッドに使える幅が392pxなら、時刻列48pxを引いた残り344pxを7列で分けます。1列は約49pxになり、最小幅38pxを守りながら全体を画面内へ収められます。
 
 ### 極端に狭い画面
 
-日付列は最小幅38pxで止まります。合計幅が画面へ収まらない場合だけ、`overflow-x-auto`による横スクロールが有効になります。
+日付列は最小幅38pxで止まります。このとき全体は 48 + 7 × 38 = 314px になり、それより狭い画面では、はみ出した分だけ`overflow-x-auto`による横スクロールが有効になります。時刻列は `sticky` で左に固定されているので、横にスクロールしても時刻が見えたままになります。
+
+実際には、ページの左右の余白（例の `p-4` なら左右16pxずつ）の分だけ、グリッドに使える幅は画面幅より狭くなります。
 
 ## 注意点
 
@@ -145,9 +189,9 @@ max-width: 552px; /* 48 + 7 × 72 */
 - 日付列の最小幅は、曜日や操作ボタンが読める幅を実機で確認する
 - `maxWidth`の計算値と、列の最大幅として想定する値を一致させる
 - 横スクロールを完全に禁止せず、極端に狭い画面の逃げ道として残す
-- 1行分の時刻セルと日付セルは、<Term>React</Term>の `Fragment` で連続して配置する
+- 1行分の時刻セルと日付セルは、<Term>React</Term>の `Fragment` で連続して配置する（`div` で囲むと、その `div` が1つのセルとして扱われ、列がずれる）
 
-## 再利用判断
+## 使う場面・使わない場面
 
 この方法は、日付表、時間割、座席表、工程表など、**列数は決まっているが画面幅に応じて列幅を調整したいUI**へ再利用できます。
 

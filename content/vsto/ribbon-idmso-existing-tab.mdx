@@ -5,6 +5,7 @@ slug: "ribbon-idmso-existing-tab"
 tags: ["VSTO", "Ribbon XML", "idMso", "Excelアドイン", "Office開発"]
 description: "VSTOアドインのリボンボタンを新規タブではなく、開発タブや数式タブなど既存Officeタブへ追加するidMsoの使い方を紹介します。"
 date: "2026-05-21"
+updated: "2026-12-23"
 ---
 
 ## はじめに
@@ -13,7 +14,14 @@ date: "2026-05-21"
 
 機能が1つか2つだけなら、新しいタブを増やすより、既存の「開発」「数式」「データ」などのタブへ自分のグループを追加した方が自然です。
 
-この記事では、<Term>Ribbon XML</Term>で`id`を使った専用タブから、<Term>idMso</Term>を使った既存タブ追加へ切り替える方法を紹介します。
+この記事では、<Term>Ribbon XML</Term>で`id`を使った専用タブから、<Term>idMso</Term>（Office が最初から持っているタブやボタンに付いている名前）を使った既存タブ追加へ切り替える方法を紹介します。
+
+**この記事の前提**
+
+- 対象：VSTO の Excel アドインで、リボンにボタンを出している人
+- 必要なもの：Visual Studio と、VSTO の Excel アドインのプロジェクト。リボンは「リボン (XML)」の項目で作っていること（ドラッグで作る「リボン (ビジュアル デザイナー)」の場合は、タブの `ControlIdType` を `Office` にし、`OfficeId` にタブの名前を入れると同じことができます）
+- 書き換える場所：プロジェクト内のリボンの XML ファイル（例：`Ribbon1.xml`）
+- 確認した時期：2026年12月（Microsoft 365 の Excel）
 
 ## 使う場面
 
@@ -30,6 +38,48 @@ date: "2026-05-21"
 
 グループやボタン、`onAction`のコールバックはそのまま使えます。
 
+`id` は「自分で新しく作るもの」の名前、`idMso` は「Office に最初からあるもの」の名前です。`<tab id="...">` と書くと新しいタブができ、`<tab idMso="TabDeveloper">` と書くと既存の「開発」タブを指します。その中に書いた `<group id="...">` は、自分のグループとして既存タブの右端に追加されます。
+
+## XML全体の例
+
+上の before / after はタブの部分だけの抜粋です。XML ファイル全体は、次のような形になります。ここでは「数式」タブに「サンプル」グループを追加しています。
+
+```xml
+<?xml version="1.0" encoding="UTF-8"?>
+<customUI xmlns="http://schemas.microsoft.com/office/2009/07/customui" onLoad="Ribbon_Load">
+  <ribbon>
+    <tabs>
+      <tab idMso="TabFormulas">
+        <group id="sampleGroup" label="サンプル">
+          <button id="btnHello"
+                  label="あいさつ"
+                  size="large"
+                  imageMso="HappyFace"
+                  onAction="OnHello" />
+        </group>
+      </tab>
+    </tabs>
+  </ribbon>
+</customUI>
+```
+
+C# 側は、Visual Studio の「リボン (XML)」の項目が作るクラスに、ボタンを押したときのメソッドを足すだけです。
+
+```csharp
+// Ribbon1.cs（Visual Studio が作ったクラスに OnHello を足したもの。抜粋）
+public void Ribbon_Load(Office.IRibbonUI ribbonUI)
+{
+    this.ribbon = ribbonUI;
+}
+
+public void OnHello(Office.IRibbonControl control)
+{
+    System.Windows.Forms.MessageBox.Show("こんにちは");
+}
+```
+
+ビルドしてデバッグ実行すると、Excel の「数式」タブの右端に「サンプル」グループと「あいさつ」ボタンが出ます。押してメッセージが出れば成功です。
+
 ## 主なidMso
 
 | idMso | タブ |
@@ -42,7 +92,7 @@ date: "2026-05-21"
 | `TabView` | 表示 |
 | `TabDeveloper` | 開発 |
 
-開発タブは環境によって非表示の場合があります。常に見せたい機能なら、`TabFormulas`や`TabData`などの常設タブを選ぶ方が安全です。
+開発タブは、Excel の初期状態では表示されていません（「ファイル → オプション → リボンのユーザー設定」で「開発」にチェックを入れると出ます）。利用者がオンにしていないと、追加したボタンも見えないことがあります。常に見せたい機能なら、`TabFormulas`や`TabData`などの常設タブを選ぶ方が安全です。
 
 ## 実装時の注意点
 
@@ -50,7 +100,7 @@ date: "2026-05-21"
 - <Term>IRibbonExtensibility</Term>の`GetCustomUI`でXML文字列を返します。
 - `onAction`のメソッドは`void Method(Office.IRibbonControl control)`の形にします。
 - リボンXMLを変更しただけでは、インストール済みアドインにすぐ反映されない場合があります。再発行・再インストールを確認します。
-- 既存タブ内での位置を指定したい場合は、`insertAfterMso`なども検討します。
+- 既存タブ内での位置を指定したい場合は、`<group>` に `insertAfterMso` や `insertBeforeMso` を付け、既存グループの idMso を指定します。既存グループの idMso は、Microsoft が公開している「Office Fluent ユーザー インターフェイス コントロール識別子」の一覧で調べられます。
 
 ## このテクニックを使っているアプリ
 
@@ -58,6 +108,11 @@ date: "2026-05-21"
 
 - [配布・インストールページ](https://yujifukami.github.io/IKI-Kaiso-VSTO/)
 - [ソースリポジトリ](https://github.com/YujiFukami/IKI-Kaiso-VSTO)
+
+## 使いどころ
+
+- **向く場面**：ボタンが数個までの小さなアドインで、機能の意味が既存タブ（数式・データなど）と近いとき
+- **向かない場面**：ボタンが多く、グループが何個にもなるアドイン（既存タブが横に長くなり、かえって探しにくくなります。専用タブの方が向きます）。どのタブに置くか利用者ごとに意見が分かれる機能も、専用タブにして利用者に「リボンのユーザー設定」で並べ替えてもらう方が無難です
 
 ## まとめ
 

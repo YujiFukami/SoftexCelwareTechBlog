@@ -1,21 +1,40 @@
-// projectName / moduleNameで対象VBComponentを特定したあと:
-var code = comp.CodeModule;
-var pane = code.CodePane;
+using System;
+using System.Runtime.InteropServices;
+using VBIDE = Microsoft.Vbe.Interop;
 
-// 1. VBE本体を前面化する。
-_vbe.MainWindow.Visible = true;
-pane.Show();
-
-// 2. 範囲選択せず、開始行1列目へカーソルを置く。
-//    範囲選択すると、VBEが選択末尾基準でスクロールすることがある。
-pane.SetSelection(startLine, 1, startLine, 1);
-
-// 3. 開始行を画面トップに固定する。
-try
+public static class VbeJump
 {
-    pane.TopLine = startLine;
-}
-catch
-{
-    // TopLineを設定できない状態では無視する。
+    // projectName の moduleName の startLine 行目を、VBE の画面上端に表示する
+    public static bool JumpTo(VBIDE.VBE vbe, string projectName, string moduleName, int startLine)
+    {
+        foreach (VBIDE.VBProject project in vbe.VBProjects)
+        {
+            if (project.Name != projectName) continue;
+
+            // パスワードで保護されたプロジェクトは中を読めないのでスキップする
+            if (project.Protection == VBIDE.vbext_ProjectProtection.vbext_pp_locked) return false;
+
+            VBIDE.VBComponent comp;
+            try { comp = project.VBComponents.Item(moduleName); }
+            catch (Exception) { return false; } // そのモジュールがない（IndexOutOfRangeException になる）
+
+            var code = comp.CodeModule;
+            if (startLine < 1 || startLine > code.CountOfLines) return false;
+            var pane = code.CodePane;
+
+            // 1. VBE本体を表示し、対象のコード画面を前に出す
+            vbe.MainWindow.Visible = true;
+            pane.Show();
+
+            // 2. 範囲選択せず、開始行の1列目へカーソルだけを置く
+            pane.SetSelection(startLine, 1, startLine, 1);
+
+            // 3. 開始行を画面の一番上にする
+            try { pane.TopLine = startLine; }
+            catch (COMException) { } // 設定できない状態なら、カーソル位置だけで済ませる
+
+            return true;
+        }
+        return false;
+    }
 }

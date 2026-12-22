@@ -5,15 +5,21 @@ slug: "clickable-calculation-cell-detail"
 tags: ["バニラJS", "計算表", "モーダル", "学習UI", "スプライン補間"]
 description: "行列や係数表のセルに、一般式、代入値、計算結果、説明を持たせ、クリックで詳細を確認できるUIパターンです。"
 date: "2026-05-29"
+updated: "2026-12-23"
 ---
 
 ## はじめに
 
-計算表では、セルに表示されている数値だけを見ても、なぜその値になったのか分からないことがあります。
+計算表では、セルに表示されている数値だけを見ても、なぜその値になったのか分からないことがあります。たとえば<Term>スプライン補間</Term>の係数行列に「12」と出ていても、どの式に何を代入した結果なのかは、表からは読み取れません。
 
-学習用のWebアプリでは、数値の裏側にある一般式、代入した値、計算結果を確認できると、理解しやすくなります。
+学習用のWebアプリでは、数値の裏側にある一般式、代入した値、計算結果を確認できると、理解しやすくなります。この記事では、行列や係数表のセルをクリックすると、その値の式と代入値を小さな窓（モーダル）に表示するUIパターンを、そのまま動く例付きで紹介します。
 
-この記事では、行列や係数表のセルをクリックすると詳細を表示するUIパターンを整理します。
+**この記事の前提**
+
+- 対象：計算過程を見せたい学習用・確認用のWebアプリを、フレームワークなしの JavaScript で作っている人
+- 必要な知識：HTML と JavaScript の基本（`document.createElement`・`addEventListener`）
+- 動かす場所：ブラウザ。下の完全な例は HTML ファイル1つで、ダブルクリックで開けば動きます
+- 確認した時期：2026年12月（デスクトップ版の Chrome で確認）
 
 ## 使う場面
 
@@ -36,7 +42,7 @@ const cell = {
 };
 ```
 
-この情報をセルの`data-*`属性に埋め込むか、セルIDから別の詳細データを参照する形にします。
+この情報をセルの`data-*`属性（`data-formula="..."` のように、HTML の要素に自由に付けられる属性）に埋め込むか、セルIDから別の詳細データを参照する形にします。
 
 小規模なアプリなら`data-*`属性で十分です。
 情報量が多い場合は、セルごとにIDを持たせ、詳細データをオブジェクトで管理すると扱いやすくなります。
@@ -74,7 +80,104 @@ table.addEventListener("click", (event) => {
 });
 ```
 
+`table` や `detailFormula` などは、表やモーダルの中の要素です。表全体に1つだけクリックの処理を付け、`closest()` でクリックされたセルを探しているので、セルが何百個あっても処理は1つで済みます。
+
 これだけでも、表はコンパクトなまま、必要なセルだけ詳しく確認できます。
+
+## そのまま動く完全な例
+
+次の内容を `cell-detail.html` という名前で保存し、ブラウザで開きます。表の値と式は説明用の例です。
+
+```html
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>計算表のセル詳細</title>
+<style>
+  table { border-collapse: collapse; }
+  td { border: 1px solid #999; padding: 6px 12px; text-align: right; }
+  .calculation-cell { cursor: pointer; background: #eef6ff; }
+  .calculation-cell:hover { background: #d6eaff; }
+  #modal { position: fixed; inset: 0; background: rgba(0,0,0,.4); display: grid; place-items: center; }
+  #modal[hidden] { display: none; }
+  #modal .box { background: #fff; padding: 16px 24px; border-radius: 8px; min-width: 280px; }
+</style>
+</head>
+<body>
+<table id="table"><tbody></tbody></table>
+
+<div id="modal" hidden>
+  <div class="box">
+    <h3 id="detailTitle"></h3>
+    <p>一般式：<span id="detailFormula"></span></p>
+    <p>代入：<span id="detailSubstituted"></span></p>
+    <p>結果：<span id="detailResult"></span></p>
+    <p id="detailNote"></p>
+    <button id="closeButton">閉じる</button>
+  </div>
+</div>
+
+<script>
+// 表に出すデータ（値は説明用の例）
+const rows = [
+  [
+    { value: 12, formula: "6 * h_k", substituted: "6 * 2", result: "12", note: "区間幅 h_k を代入した係数です。" },
+    { value: 4, formula: "2 * h_k", substituted: "2 * 2", result: "4", note: "隣の区間との係数です。" },
+  ],
+  [
+    { value: 4, formula: "2 * h_k", substituted: "2 * 2", result: "4", note: "対角の外側は左右で同じ値になります。" },
+    { value: 18, formula: "6 * h_k", substituted: "6 * 3", result: "18", note: "次の区間幅 h_k = 3 を代入しました。" },
+  ],
+];
+
+function createCalculationCell(cell) {
+  const td = document.createElement("td");
+  td.textContent = cell.value;
+  td.className = "calculation-cell";
+  td.dataset.formula = cell.formula;
+  td.dataset.substituted = cell.substituted;
+  td.dataset.result = cell.result;
+  td.dataset.note = cell.note;
+  return td;
+}
+
+const table = document.getElementById("table");
+const modal = document.getElementById("modal");
+const detailTitle = document.getElementById("detailTitle");
+const detailFormula = document.getElementById("detailFormula");
+const detailSubstituted = document.getElementById("detailSubstituted");
+const detailResult = document.getElementById("detailResult");
+const detailNote = document.getElementById("detailNote");
+
+const tbody = table.querySelector("tbody");
+for (const row of rows) {
+  const tr = document.createElement("tr");
+  for (const cell of row) tr.appendChild(createCalculationCell(cell));
+  tbody.appendChild(tr);
+}
+
+table.addEventListener("click", (event) => {
+  const cell = event.target.closest(".calculation-cell");
+  if (!cell) return;
+
+  detailTitle.textContent = "セルの計算詳細";
+  detailFormula.textContent = cell.dataset.formula;
+  detailSubstituted.textContent = cell.dataset.substituted;
+  detailResult.textContent = cell.dataset.result;
+  detailNote.textContent = cell.dataset.note;
+  modal.hidden = false;
+});
+
+document.getElementById("closeButton").addEventListener("click", () => {
+  modal.hidden = true;
+});
+</script>
+</body>
+</html>
+```
+
+開くと、2行2列の表が出ます。セルをクリックすると、画面の中央に「一般式：6 * h_k」「代入：6 * 3」「結果：18」のような詳細が出れば成功です。「閉じる」で表に戻ります。
 
 ## どこに表示するか
 
@@ -103,7 +206,16 @@ table.addEventListener("click", (event) => {
 学習や確認に必要な式、代入値、説明だけに絞る方が読みやすくなります。
 
 また、HTMLとして文字列を直接埋め込む場合は、ユーザー入力をそのまま表示しないように注意します。
-入力値を含めるなら、`textContent`で出すか、HTMLエスケープを行います。
+入力値を含めるなら、`textContent`で出すか、HTMLエスケープを行います。上の例はすべて `textContent` で表示しているので、式に `<` などの記号が入っていてもそのまま文字として出ます。
+
+モーダルに CSS で `display: grid` などを指定すると、`hidden` 属性を付けても消えなくなります。`hidden` はブラウザ標準の `display: none` で隠す仕組みで、自分で書いた `display` の指定の方が優先されるためです。上の例のように `#modal[hidden] { display: none; }` を足しておきます。
+
+`data-*` 属性に入れた値は、あとから読むとすべて文字列になります。数値として計算に使うなら、`Number(cell.dataset.result)` のように変換します。
+
+## 使いどころ
+
+- **向く場面**：表の数値が式から作られていて、利用者が「この値はどこから来たか」を1つずつ確かめたいとき
+- **向かない場面**：全部のセルの途中式を同時に見比べたいとき（表の横に列を足すか、途中式の表を別に出す方が早く読めます）。タッチ操作が中心の画面で、セルが小さく押しにくいときは、行ごとに展開する方式の方が向きます
 
 ## まとめ
 

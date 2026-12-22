@@ -5,13 +5,21 @@ slug: "canvas-draggable-card-bezier-arrow"
 tags: ["WPF", "Canvas", "PathGeometry", "Bezier", "ドラッグ"]
 description: "WPF Canvas 上にカード型ノードを配置し、ドラッグ移動と Bezier 矢印の再描画で簡易的な関係図を作る実装パターンを解説します。"
 date: "2026-05-20"
+updated: "2026-12-23"
 ---
 
 ## はじめに
 
 モジュール関係図、依存関係グラフ、状態遷移図のように、カード状のノードを自由に配置し、ノード間を矢印で結びたい場面があります。大規模な自動レイアウトが必要なら専用ライブラリを検討しますが、数十から数百程度のノードを手で調整する用途なら、<Term>WPF</Term> の <Term>Canvas</Term> と `Path` だけでも実用的な画面を作れます。
 
-この記事では、カードをドラッグできるようにし、カード位置に合わせて `BezierSegment` の矢印を再描画する最小パターンをまとめます。
+この記事では、カードをドラッグできるようにし、カード位置に合わせて `BezierSegment`（2つの制御点で曲がり方を決める、なめらかな曲線）の線を描き直す最小パターンをまとめます。最後に、そのまま貼って動かせるサンプル一式も載せます。
+
+**この記事の前提**
+
+- 対象：WPF で、カードを手で動かせる簡単な関係図や依存関係ビューを作りたい人
+- 必要なもの：Visual Studio（または .NET SDK）と WPF のプロジェクト。外部ライブラリは使いません
+- 動かす場所：`GraphMapView` クラスを1つのファイルにまとめ、メインウィンドウの中身として置きます
+- 確認した時期：2026年12月。.NET 11 の WPF でビルドし、カードと線の表示、描き直しの回数を確かめた内容です
 
 ## こんな場面で使えます
 
@@ -22,7 +30,7 @@ date: "2026-05-20"
 
 ## 基本構成
 
-`ScrollViewer` の中に大きめの <Term>Canvas</Term> を置きます。カードは `Canvas.Left` と `Canvas.Top` で配置し、矢印は `PathGeometry` で描きます。
+`ScrollViewer` の中に大きめの <Term>Canvas</Term> を置きます。カードは `Canvas.Left` と `Canvas.Top` で配置し、線は `PathGeometry` で描きます。
 
 ```csharp
 using System;
@@ -33,6 +41,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Shapes;
+using System.Windows.Threading;
 
 public sealed class GraphMapView : UserControl
 {
@@ -63,14 +72,15 @@ public sealed class GraphMapView : UserControl
 
         _canvas.MouseMove += OnCanvasMouseMove;
         _canvas.MouseLeftButtonUp += (_, __) => EndDrag();
-        _canvas.LayoutUpdated += (_, __) => ScheduleRedrawArrows();
     }
 }
 ```
 
+`NodeModel` はノード1つ分のデータです。この記事では名前だけを持つ小さなクラスにしています（完全なサンプルに載せています）。
+
 ## カードを配置する
 
-カードは `UserControl` として作り、`Canvas.Left` と `Canvas.Top` を設定します。矢印より前面に出すため、`Panel.ZIndex` を高めにします。
+カードは `UserControl` として作り、`Canvas.Left` と `Canvas.Top` を設定します。線より前面に出すため、`Panel.ZIndex` を高めにします。
 
 ```csharp
 public void Load(
@@ -88,8 +98,11 @@ public void Load(
         var card = BuildCard(node);
         card.MouseLeftButtonDown += (_, e) => StartDrag(card, e);
 
-        Canvas.SetLeft(card, 40 + (index % 4) * 320);
-        Canvas.SetTop(card, 40 + (index / 4) * 220);
+        // 大きさが決まった時（初回の表示を含む）に線を描き直す
+        card.SizeChanged += (_, __) => ScheduleRedrawArrows();
+
+        Canvas.SetLeft(card, 40 + (index % 3) * 300);
+        Canvas.SetTop(card, 40 + (index / 3) * 180);
         Panel.SetZIndex(card, 2);
 
         _canvas.Children.Add(card);
@@ -101,9 +114,11 @@ public void Load(
 }
 ```
 
+初期配置は「1行に3枚、横300・縦180ずつずらす」という単純な並べ方です。保存した位置がある場合は、ここで `Canvas.SetLeft` と `Canvas.SetTop` にその値を入れます。
+
 ## ドラッグ移動を実装する
 
-ドラッグ中はマウスをキャプチャし、カード外へカーソルが出ても移動を継続できるようにします。
+ドラッグ中はマウスをキャプチャ（マウスの動きを、カーソルがどこにあってもそのカードが受け取る状態）し、カード外へカーソルが出ても移動を続けられるようにします。
 
 ```csharp
 private void StartDrag(UserControl card, MouseButtonEventArgs e)
@@ -145,6 +160,8 @@ private void EndDrag()
 }
 ```
 
+カードがマウスをキャプチャしていても、`MouseMove` と `MouseLeftButtonUp` はカードから親の Canvas へ伝わる（バブルする）ため、Canvas 側のイベントで受け取れます。
+
 ## Bezier矢印を描く
 
 カードの左右どちらを接続点にするかを決め、2つの制御点を使ってなめらかな S 字の線を作ります。
@@ -159,7 +176,7 @@ private void ScheduleRedrawArrows()
     {
         _redrawPending = false;
         RedrawArrows();
-    }), System.Windows.Threading.DispatcherPriority.Background);
+    }), DispatcherPriority.Background);
 }
 
 private void RedrawArrows()
@@ -220,30 +237,152 @@ private void DrawArrow(UserControl source, UserControl target)
 
 private static Rect GetCanvasRect(FrameworkElement element)
 {
+    double left = Canvas.GetLeft(element);
+    double top = Canvas.GetTop(element);
+
     return new Rect(
-        Canvas.GetLeft(element),
-        Canvas.GetTop(element),
+        double.IsNaN(left) ? 0 : left,
+        double.IsNaN(top) ? 0 : top,
         element.ActualWidth,
         element.ActualHeight);
 }
 ```
 
-矢印の三角形まで描く場合は、終点へ向かうベクトルを正規化し、その垂直方向を使って三角形を作ります。
+`p0` が始点、`p1` が終点です。制御点 `c1`・`c2` を始点と終点からそれぞれ横へ `offset` だけずらすと、カードの横から水平に出て、水平に入る曲線になります。カードどうしが離れているほど `offset` が大きくなり（40〜160の範囲）、ゆるやかなカーブになります。
+
+このコードが描くのは線だけです。先端に三角形を付けたい場合は、終点へ向かう向き（`p1 - c2`）を長さ1にそろえ、その向きと直角の向きを使って3つの頂点を求め、`Polygon` などで描き足します。
+
+## 完全なサンプル
+
+ここまでの部品を1つにまとめたものです。新しい WPF アプリのプロジェクト（名前空間 `MyApp`）に `GraphMapView.cs` を追加して貼り付けます。
+
+```csharp
+// GraphMapView.cs
+using System;
+using System.Collections.Generic;
+using System.Linq;
+using System.Windows;
+using System.Windows.Controls;
+using System.Windows.Input;
+using System.Windows.Media;
+using System.Windows.Shapes;
+using System.Windows.Threading;
+
+namespace MyApp
+{
+    public sealed class NodeModel
+    {
+        public NodeModel(string name) => Name = name;
+        public string Name { get; }
+    }
+
+    public sealed class GraphMapView : UserControl
+    {
+        private readonly Canvas _canvas;
+        private readonly Dictionary<NodeModel, UserControl> _nodeCards = new();
+        private readonly List<(NodeModel Source, NodeModel Target)> _edges = new();
+
+        private UserControl _draggingCard;
+        private Point _dragStart;
+        private Point _cardStart;
+        private bool _redrawPending;
+
+        public GraphMapView()
+        {
+            _canvas = new Canvas { Width = 4000, Height = 3000, Background = Brushes.Transparent };
+
+            Content = new ScrollViewer
+            {
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                Content = _canvas,
+            };
+
+            _canvas.MouseMove += OnCanvasMouseMove;
+            _canvas.MouseLeftButtonUp += (_, __) => EndDrag();
+        }
+
+        // 「カードを配置する」の Load をここに貼る
+
+        private static UserControl BuildCard(NodeModel node)
+        {
+            return new UserControl
+            {
+                Width = 180,
+                Cursor = Cursors.SizeAll,
+                Content = new Border
+                {
+                    Background = Brushes.White,
+                    BorderBrush = Brushes.SteelBlue,
+                    BorderThickness = new Thickness(1.5),
+                    CornerRadius = new CornerRadius(6),
+                    Padding = new Thickness(12, 8, 12, 8),
+                    Child = new TextBlock { Text = node.Name, FontSize = 14 },
+                },
+            };
+        }
+
+        // 「ドラッグ移動を実装する」の StartDrag、OnCanvasMouseMove、EndDrag をここに貼る
+        // 「Bezier矢印を描く」の ScheduleRedrawArrows、RedrawArrows、DrawArrow、GetCanvasRect をここに貼る
+    }
+}
+```
+
+コメントの3か所には、上の節のメソッドをそのまま貼ります。メインウィンドウの中身に `GraphMapView` を置き、架空のノードと線を渡します。`MainWindow.xaml.cs` のコンストラクターを次のようにします（XAML 側の `Grid` などは消しておきます）。
+
+```csharp
+// MainWindow.xaml.cs
+using System.Windows;
+
+namespace MyApp
+{
+    public partial class MainWindow : Window
+    {
+        public MainWindow()
+        {
+            InitializeComponent();
+            Width = 1000;
+            Height = 600;
+
+            var view = new GraphMapView();
+            Content = view;
+
+            var orders = new NodeModel("受注データ");
+            var stock = new NodeModel("在庫の引き当て");
+            var shipping = new NodeModel("出荷指示");
+            var invoice = new NodeModel("請求書の作成");
+
+            view.Load(
+                new[] { orders, stock, shipping, invoice },
+                new[] { (orders, stock), (stock, shipping), (orders, invoice) });
+        }
+    }
+}
+```
+
+起動すると、上の段に3枚、下の段に1枚のカードが並び、赤い線でつながります。カードをドラッグすると、線が追いかけて描き直されれば成功です。
 
 ## 設計のポイント
 
-`ActualWidth` と `ActualHeight` は、初回レイアウトが終わるまで 0 のことがあります。そのため `LayoutUpdated` 後に再描画し、さらに `_redrawPending` で 1 回にまとめます。`LayoutUpdated` は頻繁に発火するため、毎回すぐに全矢印を描き直すと重くなります。
+`ActualWidth` と `ActualHeight` は、初回レイアウトが終わるまで 0 のことがあります。そのため、各カードの `SizeChanged`（大きさが決まった・変わった時に起きるイベント）で描き直しを予約します。予約は `_redrawPending` で1回にまとめ、`DispatcherPriority.Background`（画面の描画などが済んだ後に回す優先度）で実行します。ドラッグ中にマウスが何度動いても、描き直しは画面の更新1回ごとにまとまります。
 
-矢印の `IsHitTestVisible` は `false` にしておくと、線の上にあるカードのクリックやドラッグを邪魔しません。
+Canvas の `LayoutUpdated` で描き直す方法は避けます。線（`Path`）を消して足すとレイアウトがやり直され、そのたびに `LayoutUpdated` が起きるため、描き直しが止まらなくなります。この環境（.NET 11 の WPF、2026年12月）では、何も操作していない状態でも1秒に約3,000回の描き直しが続きました。`SizeChanged` に変えると、表示の直後に数回描いた後は、操作するまで0回でした。
+
+線の `IsHitTestVisible` は `false` にしておくと、線がカードの上を通っても、カードのクリックやドラッグを邪魔しません。
 
 ## 注意点・ハマりポイント
 
 - ドラッグ中は `CaptureMouse()` と `ReleaseMouseCapture()` を対で使う
-- `Canvas.GetLeft()` が `NaN` の場合を考慮する
-- 矢印はカードより低い `ZIndex` にする
-- `LayoutUpdated` は多発するため再描画をデバウンスする
-- ノード数が数百を超える場合は、差分再描画や別方式を検討する
+- `Canvas.GetLeft()` が `NaN`（位置を設定していない）の場合を考慮する
+- 線はカードより低い `ZIndex` にする
+- 描き直しは `_redrawPending` で1回にまとめる。Canvas の `LayoutUpdated` からは呼ばない
+- この作りは、動かすたびに全部の線を作り直す。ノードが数百を超えて重くなったら、動かしたカードに関わる線だけ描き直す方法を検討する
 - 位置を永続化する場合は `Canvas.Left` と `Canvas.Top` を保存する
+
+## 使う場面・使わない場面
+
+- **使う場面**：ノードが数十〜数百で、人が手で並べる関係図。外部ライブラリを入れずに、画面の一部として小さく作りたいとき
+- **使わない場面**：自動で見やすく並べる（自動レイアウト）必要があるときや、ノードが数千あるとき。この場合は MSAGL などのグラフ描画ライブラリを検討します
 
 ## 関連記事
 
@@ -253,4 +392,4 @@ private static Rect GetCanvasRect(FrameworkElement element)
 
 ## まとめ
 
-<Term>WPF</Term> の <Term>Canvas</Term> と `PathGeometry` を使えば、軽量なカード型関係図を作れます。カード位置の管理、マウスキャプチャ、矢印再描画のタイミングを分けておくと、専用グラフライブラリを使わなくても保守しやすいビューになります。
+<Term>WPF</Term> の <Term>Canvas</Term> と `PathGeometry` を使えば、軽量なカード型関係図を作れます。カード位置の管理、マウスキャプチャ、線を描き直すタイミングを分けておくと、専用グラフライブラリを使わなくても保守しやすいビューになります。描き直しのきっかけには、`LayoutUpdated` ではなくカードの `SizeChanged` とドラッグ操作を使います。

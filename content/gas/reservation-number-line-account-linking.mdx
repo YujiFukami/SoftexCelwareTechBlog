@@ -5,15 +5,23 @@ slug: "reservation-number-line-account-linking"
 tags: ["GAS", "LINE", "予約管理", "Webhook", "Messaging API"]
 description: "LIFFやLINEログインを使わず、利用者が予約番号をトークへ送信することで予約データとLINE userIdを紐づける軽量な連携方法を解説します。"
 date: "2026-06-11"
+updated: "2026-12-23"
 ---
 
 予約管理アプリから利用者本人のLINEへ通知するには、予約データとLINEの `userId` を紐づける必要があります。
 
-本格的なLINEログインやLIFFを導入する方法もありますが、小規模な予約システムでは実装と運用が重くなることがあります。そこで、最初の連携だけ利用者に予約番号を送ってもらう軽量な方法を使います。
+本格的なLINEログインやLIFF（LINEアプリの中で開くWebページの仕組み）を導入する方法もありますが、小規模な予約システムでは実装と運用が重くなることがあります。そこで、最初の連携だけ利用者に予約番号を送ってもらう軽量な方法を使います。この記事では、受け取った予約番号で予約を探し、`userId` を保存して返信するまでのGASのコードと、安全に使うための注意点をまとめます。
+
+**この記事の前提**
+
+- 対象：GASとGoogleスプレッドシートで予約を管理していて、予約した人へLINEでも通知したい人
+- 必要なもの：LINE公式アカウントと Messaging API のチャネル（チャネルアクセストークン）、Webアプリとしてデプロイした Apps Script のプロジェクト
+- 動かす場所：コードはすべて Apps Script のプロジェクトに置きます。LINEからの受信（`doPost`）の振り分けは[GASのdoPostをLINE WebhookとアプリAPIで分岐する](/articles/gas/gas-dopost-line-webhook-app-routing)の形を前提にしています
+- 確認した時期：2026年12月。予約番号や `userId` などの値はすべて架空の例です
 
 ## 課題
 
-LINE公式アカウントを友だち追加してもらっただけでは、届いた `userId` が予約表のどの利用者なのか判断できません。
+LINE公式アカウントを友だち追加してもらっただけでは、届いた `userId`（LINEがアカウントごとに割り当てる `U` で始まる識別子。名前やメールアドレスは分かりません）が予約表のどの利用者なのか判断できません。
 
 一方、予約完了時には、予約管理アプリ側で予約番号を発行できます。その予約番号をLINEのトークへ送ってもらえば、Webhookで受信した `userId` と予約レコードを紐づけられます。
 
@@ -30,9 +38,18 @@ LINE公式アカウントを友だち追加してもらっただけでは、届�
 
 この方法は、初回だけ利用者の操作が必要ですが、会員登録機能を作らずに始められます。
 
+たとえば予約完了画面に `R-20261207-K7Q2M` と出ていれば、利用者はそれをコピーしてLINEのトークに送るだけです。GASは届いた文字列で予約表を探し、その予約の行に `userId` を書き込み、「LINE通知の連携が完了しました。」と返信します。
+
 ## Webhook処理の実装例
 
+予約番号を受け取ったときの処理です。前提に挙げた記事の `doPost` は、テキストのメッセージを `handleLineTextMessage_(replyToken, userId, text)` へ渡すので、その中から呼び出します。その記事の動作確認用に仮の `handleLineTextMessage_` を貼っている場合は、同じ名前の関数が2つにならないよう、仮のほうを消してください。
+
 ```javascript
+// doPost の振り分けから呼ばれる入口
+function handleLineTextMessage_(replyToken, userId, text) {
+  handleLineLinkMessage_(replyToken, userId, text);
+}
+
 function handleLineLinkMessage_(replyToken, userId, text) {
   var reservationNo = String(text || '').trim().toUpperCase();
 
@@ -72,7 +89,54 @@ function handleLineLinkMessage_(replyToken, userId, text) {
 }
 ```
 
-予約番号の形式を最初に確認し、該当する予約があるかを検索します。すでに別の `userId` と連携済みの場合は上書きせず、横取りを防ぎます。
+予約番号の形式を最初に確認し、該当する予約があるかを検索します。すでに別の `userId` と連携済みの場合は上書きせず、横取りを防ぎます。形式のチェック（`R-` ＋日付8桁＋英数字5文字）は、[GASをLINE Webhookに使うときの構成上の制約](/articles/gas/gas-line-webhook-constraints)の「推測困難な予約番号の例」にある `makeReservationNo_` が作る番号に合わせています。
+
+### 予約表を読み書きする補助関数
+
+`listRecords_` と `updateRecord_` は、スプレッドシートの1行目を見出しとして、行を `{ 見出し: 値 }` の形で読み書きする関数です。すでに同じ役割の関数がある場合は、それを使ってください。ない場合の最小の例を載せます。
+
+```javascript
+// 自分のスプレッドシートのIDに書き換える（下のIDは架空の例）
+var SPREADSHEET_ID = '1AbCdEfGhIjKlMnOpQrStUvWxYz0123456789abcd';
+
+function getSheet_(name) {
+  return SpreadsheetApp.openById(SPREADSHEET_ID).getSheetByName(name);
+}
+
+function listRecords_(sheetName) {
+  var values = getSheet_(sheetName).getDataRange().getValues();
+  var headers = values.shift();
+
+  return values.map(function (row) {
+    var item = {};
+    headers.forEach(function (header, i) {
+      item[header] = row[i];
+    });
+    return item;
+  });
+}
+
+function updateRecord_(sheetName, id, patch) {
+  var sheet = getSheet_(sheetName);
+  var values = sheet.getDataRange().getValues();
+  var headers = values[0];
+  var idCol = headers.indexOf('id');
+
+  for (var r = 1; r < values.length; r++) {
+    if (String(values[r][idCol]) === String(id)) {
+      Object.keys(patch).forEach(function (key) {
+        var col = headers.indexOf(key);
+        if (col >= 0) sheet.getRange(r + 1, col + 1).setValue(patch[key]);
+      });
+      return;
+    }
+  }
+
+  throw new Error('予約が見つかりません: ' + id);
+}
+```
+
+`reservations` シートの1行目には、少なくとも `id`・`reservationNo`・`email` と、後の「保存する列」の表にある列名を並べておきます。
 
 ## 即時返信はreply、後日の通知はpush
 
@@ -84,7 +148,7 @@ function replyLine_(replyToken, text) {
     .getScriptProperties()
     .getProperty('LINE_CHANNEL_TOKEN');
 
-  UrlFetchApp.fetch(
+  var response = UrlFetchApp.fetch(
     'https://api.line.me/v2/bot/message/reply',
     {
       method: 'post',
@@ -97,6 +161,8 @@ function replyLine_(replyToken, text) {
       muteHttpExceptions: true
     }
   );
+
+  console.log('LINE reply: ' + response.getResponseCode() + ' ' + response.getContentText());
 }
 
 function pushLineToUser_(userId, text) {
@@ -104,7 +170,7 @@ function pushLineToUser_(userId, text) {
     .getScriptProperties()
     .getProperty('LINE_CHANNEL_TOKEN');
 
-  UrlFetchApp.fetch(
+  var response = UrlFetchApp.fetch(
     'https://api.line.me/v2/bot/message/push',
     {
       method: 'post',
@@ -117,10 +183,30 @@ function pushLineToUser_(userId, text) {
       muteHttpExceptions: true
     }
   );
+
+  console.log('LINE push: ' + response.getResponseCode() + ' ' + response.getContentText());
 }
 ```
 
-送信には<Term>UrlFetchApp</Term>を使います。チャネルアクセストークンはコードへ直書きせず、スクリプトプロパティへ保存します。送信結果のステータスコードと本文もログへ残すと、通知失敗を確認しやすくなります。
+送信には<Term>UrlFetchApp</Term>を使います。チャネルアクセストークンはコードへ直書きせず、<Term>スクリプトプロパティ</Term>（プロジェクトの設定画面で保存できる値）に `LINE_CHANNEL_TOKEN` という名前で保存します。`muteHttpExceptions: true` を付けると送信に失敗しても例外にならないため、上のように送信結果のステータスコードと本文をログへ残しておくと、通知失敗を確認しやすくなります。成功なら `200` です。
+
+`replyToken` は、受け取ったイベントへ1回だけ、短い時間のうちに使える返信用の値です。後日の通知には使えないため、`pushLineToUser_` で保存した `userId` 宛てに送ります。なお、push で送るメッセージは、LINE公式アカウントの料金プランで決まる送信数に数えられます（reply は数えられません）。
+
+### LINEを使わずに動作を確かめる
+
+`reservations` シートに、`id` が `1`、`reservationNo` が `R-20261207-K7Q2M` の行を1つ作ってから、次の関数をエディタで実行します。
+
+```javascript
+function testLinkByReservationNo() {
+  handleLineLinkMessage_(
+    'dummy-reply-token',
+    'U0123456789abcdef0123456789abcdef', // 架空の userId
+    ' r-20261207-k7q2m '                 // 前後の空白と小文字は直して扱う
+  );
+}
+```
+
+その行の `lineUserId` に架空の `userId` が、`lineLinkStatus` に「連携済み」が入れば成功です。返信は架空の `replyToken` なので、ログには `LINE reply: 400` と失敗が出ますが、この確認では問題ありません。
 
 ## 2回目以降の連携を軽くする
 
@@ -142,14 +228,18 @@ function findLineUserByEmail_(email) {
       );
     })
     .sort(function (a, b) {
-      return String(b.lineLinkedAt).localeCompare(
-        String(a.lineLinkedAt)
+      // 新しく連携したものを先頭にする（日時は数値にして比べる）
+      return (
+        new Date(b.lineLinkedAt).getTime() -
+        new Date(a.lineLinkedAt).getTime()
       );
     });
 
   return linked.length > 0 ? linked[0].lineUserId : '';
 }
 ```
+
+日時を `String()` で文字列にして比べると、スプレッドシートから読んだ日付は `Mon Dec 07 2026 ...` のような形になり、曜日の順に並んでしまいます。そのため、`getTime()` で数値にして比べています。
 
 メールアドレスだけでの自動継承が適切かは、サービスの性質によって異なります。共有メールアドレスや入力間違いが想定される場合は、再確認の手順を入れます。
 
@@ -168,6 +258,14 @@ function findLineUserByEmail_(email) {
 
 ## 注意点
 
+予約番号は、予約完了画面やメールに表示される値です。つまり、その画面やメールを見た人なら、本人より先にLINEへ送って連携できてしまいます。上の「横取り防止」は、連携した後の上書きを防ぐだけです。気になる場合は、次のような対策を足します。
+
+- 連携を受け付ける期間を、予約から24時間などに限る
+- 連携したら、予約時のメールアドレスへ「LINEと連携されました」と知らせ、心当たりがなければ連絡してもらう
+- 予約番号とは別に、使い捨ての連携コードを発行する（[予約管理アプリからLINEで顧客へ通知する仕組み](/articles/design-philosophy/booking-app-line-notification-idea)の考え方）
+
+そのほかの注意点です。
+
 - 予約番号は連番ではなく、推測困難な値にします
 - 連携済みの予約番号を別の `userId` で上書きしません
 - LINE通知の停止・連携解除方法を用意します
@@ -177,7 +275,7 @@ function findLineUserByEmail_(email) {
 
 [GASをLINE Webhookに使うときの構成上の制約](/articles/gas/gas-line-webhook-constraints)では、署名検証やリダイレクトを含む判断ポイントを整理しています。
 
-## 再利用判断
+## 使う場面・使わない場面
 
 予約番号、受付番号、申込番号など、利用者だけが確認できる照合キーがある小規模システムで再利用できます。重要な契約、決済、機密情報を扱う場合は、この軽量方式だけに頼らず、正式な認証方法を採用してください。
 

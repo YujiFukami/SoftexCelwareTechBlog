@@ -5,6 +5,7 @@ slug: "matrix-condition-coloring"
 tags: ["バニラJS", "行列", "UI設計", "色分け", "スプライン補間"]
 description: "条件式、係数行列、右辺ベクトルの対応関係を色でそろえ、数値計算の構造を追いやすくするUI設計パターンです。"
 date: "2026-05-29"
+updated: "2026-12-23"
 ---
 
 ## はじめに
@@ -15,12 +16,29 @@ date: "2026-05-29"
 
 この記事では、条件式カード、行列の行、右辺ベクトルを同じ色で対応させるUI設計を整理します。
 
+**この記事の前提**
+
+- 対象：数値計算の途中経過（連立方程式の係数行列など）を、Web画面で学ぶ人に見せたい人
+- 必要なもの：ブラウザ（Chrome など）とテキストエディタ。ライブラリは使いません
+- 動かす場所：後半の「そのまま動く例」は、HTMLファイルとして保存し、ブラウザで開きます
+- 確認した時期：2026年12月、Windows 版 Chrome
+
+<figure>
+  <img src="/articles/vanillajs/matrix-condition-coloring/before-after.png" alt="同じ係数行列を、色分けなしと、通過条件・連続条件・境界条件ごとに色分けした場合で並べて比べた図" />
+  <figcaption>同じ8行の係数行列でも、条件の種類ごとに色をそろえると、どの行がどのまとまりかをひと目で追えます。</figcaption>
+</figure>
+
 ## 使う場面
 
 - 数値計算の係数行列をWeb画面で説明したい
 - 条件式と行列の対応を初心者にも伝えたい
 - 行列の一部だけをハイライトして、なぜその値になるかを説明したい
 - <Term>Chart.js</Term>や表形式UIと一緒に、計算結果を見せたい
+
+向かない場面もあります。
+
+- 行列が数十行を超える：色の帯ばかりになって区別がつきにくくなります。条件の種類で行を絞り込む、折りたたむなどの方が向いています
+- 条件の種類が5〜6を超える：見分けやすい色が足りなくなります。大きく分類してから色を付けます
 
 ## 色分けする対象
 
@@ -61,7 +79,7 @@ const conditionStyles = {
 };
 ```
 
-行列データには、各行がどの条件に由来するかを持たせます。
+行列データには、各行がどの条件に由来するかを持たせます（ここの数字は、データの形を示すための仮の値です。実際の計算に合った値は、後の「そのまま動く例」で使います）。
 
 ```javascript
 const matrixRows = [
@@ -87,6 +105,101 @@ function renderMatrixRow(row) {
 ```
 
 この形にしておくと、閉曲線補間で周期条件が追加された場合も、`periodic` のスタイルを足すだけで拡張できます。
+
+## そのまま動く例
+
+ここまでの部品をまとめた、そのまま動くHTMLです。3つの点 (0,0)、(1,1)、(2,0) を通る3次スプライン（両端の2階微分を0にする「自然境界」）の連立方程式を、8行の係数行列として表示します。
+
+1. 下のコードを `matrix-coloring.html` という名前で保存します（文字コードは UTF-8）
+2. ファイルをダブルクリックして、ブラウザで開きます
+3. 行列が通過条件（青）・連続条件（緑）・境界条件（オレンジ）で色分けされ、上に凡例が出れば成功です。チェックを外すと色が消え、上の比べの図の左側と同じ見た目になります
+
+```html
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<title>係数行列の色分け</title>
+<style>
+  body { font-family: sans-serif; margin: 24px; color: #1f2937; }
+  table { border-collapse: collapse; font-family: monospace; }
+  th, td { padding: 4px 10px; text-align: right; border-bottom: 1px solid #e5e7eb; }
+  th { color: #6b7280; font-weight: normal; }
+  td.label, th.label { text-align: left; font-family: sans-serif; }
+  td.eq { text-align: left; font-family: sans-serif; }
+  td.rhs, th.rhs { border-left: 2px solid #9ca3af; }
+  .legend span { display: inline-block; margin-right: 12px; padding: 2px 8px; border-radius: 4px; }
+</style>
+</head>
+<body>
+  <label><input type="checkbox" id="toggle" checked> 条件ごとに色分けする</label>
+  <p class="legend" id="legend"></p>
+  <table>
+    <thead id="head"></thead>
+    <tbody id="body"></tbody>
+  </table>
+
+<script>
+// 条件の種類ごとの色とラベル（色の定義はここ1か所だけ）
+const conditionStyles = {
+  pass:     { label: "通過条件", color: "#2563eb", background: "rgba(37, 99, 235, 0.12)" },
+  smooth:   { label: "連続条件", color: "#059669", background: "rgba(5, 150, 105, 0.12)" },
+  boundary: { label: "境界条件", color: "#d97706", background: "rgba(217, 119, 6, 0.12)" },
+};
+
+// 点 (0,0) (1,1) (2,0) を通る3次スプライン（自然境界）の連立方程式
+// 区間0：S0(x) = a0 + b0x + c0x² + d0x³、区間1：S1(x) = a1 + b1x + c1x² + d1x³
+const unknowns = ["a0", "b0", "c0", "d0", "a1", "b1", "c1", "d1"];
+const matrixRows = [
+  { type: "pass",     eq: "S0(0) = 0",         values: [1, 0, 0, 0, 0, 0, 0, 0],    rhs: 0 },
+  { type: "pass",     eq: "S0(1) = 1",         values: [1, 1, 1, 1, 0, 0, 0, 0],    rhs: 1 },
+  { type: "pass",     eq: "S1(1) = 1",         values: [0, 0, 0, 0, 1, 1, 1, 1],    rhs: 1 },
+  { type: "pass",     eq: "S1(2) = 0",         values: [0, 0, 0, 0, 1, 2, 4, 8],    rhs: 0 },
+  { type: "smooth",   eq: "S0′(1) = S1′(1)",   values: [0, 1, 2, 3, 0, -1, -2, -3], rhs: 0 },
+  { type: "smooth",   eq: "S0″(1) = S1″(1)",   values: [0, 0, 2, 6, 0, 0, -2, -6],  rhs: 0 },
+  { type: "boundary", eq: "S0″(0) = 0",        values: [0, 0, 2, 0, 0, 0, 0, 0],    rhs: 0 },
+  { type: "boundary", eq: "S1″(2) = 0",        values: [0, 0, 0, 0, 0, 0, 2, 12],   rhs: 0 },
+];
+
+function renderMatrixRow(row, colored) {
+  const style = conditionStyles[row.type];
+  const rowStyle = colored
+    ? `background:${style.background}; border-left:4px solid ${style.color}`
+    : "border-left:4px solid transparent";
+  const labelStyle = colored ? `color:${style.color}; font-weight:bold` : "";
+  return `
+    <tr style="${rowStyle}">
+      <td class="label" style="${labelStyle}">${style.label}</td>
+      <td class="eq">${row.eq}</td>
+      ${row.values.map((value) => `<td>${value}</td>`).join("")}
+      <td class="rhs">${row.rhs}</td>
+    </tr>`;
+}
+
+function render() {
+  const colored = document.getElementById("toggle").checked;
+  document.getElementById("head").innerHTML = `
+    <tr><th class="label">種類</th><th class="label">条件式</th>
+    ${unknowns.map((u) => `<th>${u}</th>`).join("")}<th class="rhs">右辺</th></tr>`;
+  document.getElementById("body").innerHTML =
+    matrixRows.map((row) => renderMatrixRow(row, colored)).join("");
+  document.getElementById("legend").innerHTML = colored
+    ? Object.values(conditionStyles)
+        .map((s) => `<span style="background:${s.background}; color:${s.color}">${s.label}</span>`)
+        .join("")
+    : "";
+}
+
+document.getElementById("toggle").addEventListener("change", render);
+render();
+</script>
+</body>
+</html>
+```
+
+行ごとに「種類」の列を必ず表示しているので、色分けを消しても、色が見分けにくい環境でも意味は伝わります。
+
+同じ色分けを、条件の数が変わる実際の計算で使った例は[スプライン補間学習計算ツール](/tools/spline-study)で確かめられます。
 
 ## 動的な色の扱い
 
