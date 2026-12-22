@@ -5,13 +5,21 @@ slug: "gas-night-business-day-bulk-upsert"
 tags: ["GAS", "Google Apps Script", "Googleスプレッドシート", "深夜営業", "営業日", "upsert", "LockService"]
 description: "深夜営業を扱うGAS業務アプリで、営業日と実時刻を分けて保存し、24時超え時刻を扱いながら、大量行をMap索引とバッチ書き込みでupsertする実装方針をまとめます。"
 date: "2026-09-03"
+updated: "2026-12-23"
 ---
 
 深夜営業を扱う<Term>Google Apps Script</Term>アプリでは、「日付」と「時刻」を素直に保存すると、集計や採番がずれやすくなります。
 
-たとえば、営業日は9月1日でも、実際の発生時刻は9月2日1時40分というケースがあります。これを単純に9月2日のデータとして保存すると、営業日別集計、伝票番号、部別集計が全部ずれます。
+たとえば、営業日は9月1日でも、実際の発生時刻は9月2日1時40分というケースがあります。これを単純に9月2日のデータとして保存すると、営業日ごとの集計も、日付入りの番号（伝票番号など）も、1日ずれてしまいます。
 
-さらに、外部データを数百行まとめて取り込む場合、毎行`getRange()`と`setValue()`を繰り返すと遅くなります。この記事では、深夜営業の営業日設計と、大量行upsertを<Term>Googleスプレッドシート</Term>で安定させる方法をまとめます。
+さらに、外部データを数百行まとめて取り込む場合、毎行`getRange()`と`setValue()`を繰り返すと遅くなります。この記事では、深夜営業の営業日設計と、大量行のupsert（キーが一致する行は上書きし、なければ追加する書き込み）を<Term>Googleスプレッドシート</Term>で安定させる方法をまとめます。
+
+**この記事の前提**
+
+- 対象：日付をまたいで営業する店舗やシフト業務のデータを、GASでスプレッドシートに記録・集計する人
+- 必要なもの：Googleアカウントと、編集できるスプレッドシート
+- 動かす場所：スプレッドシートの「拡張機能 → Apps Script」で開くエディタ（V8ランタイム）。時刻の計算は日本時間（Asia/Tokyo）を前提にしています
+- 確認した時期：2026年12月。日付と時刻の計算部分はNode.js上で、シートの動きを真似た仮の部品を使って確かめました。シートでの実行結果は、お使いのファイルで確かめてください
 
 ## 営業日と発生日時は別の列にする
 
@@ -25,9 +33,14 @@ date: "2026-09-03"
 
 営業日を主キーや検索キーに使い、発生日時は時系列確認用として持たせます。これにより、深夜1時のデータを前営業日の枠に残せます。
 
+<figure>
+  <img src="/articles/gas/gas-night-business-day-bulk-upsert/business-day-timeline.png" alt="締め時刻が33時（翌朝9時）の場合に、9月1日9時から9月2日9時までが営業日9月1日になり、9月2日1時40分の発生が営業日9月1日の25時40分として扱われることを示した時間軸の図" />
+  <figcaption>締め時刻が33:00（翌朝9時）なら、9月2日1時40分の発生は「営業日9月1日の25:40」になります。</figcaption>
+</figure>
+
 ## 24時超え設定は表示値で読む
 
-<Term>Googleスプレッドシート</Term>で`24:00`や`33:00`のような値を設定セルに置く場合、`getValue()`で読むと日付型に変換され、`0:00`や`9:00`のように見えることがあります。
+<Term>Googleスプレッドシート</Term>で`24:00`や`33:00`のような値を設定セルに置くと、セルの中身は「1899年12月30日からの経過時間」を表す日時として保存されることがあります。`getValue()`で読むとDate型になり、時と分だけを取り出すと`0:00`や`9:00`になってしまいます。
 
 深夜営業の区切り時刻は、表示された文字列として読む方が安全です。
 
@@ -47,25 +60,28 @@ function timeTextToMinutes_(text) {
 }
 ```
 
-`1:40`、`25:40`、`2540`のような入力を許可する場合も、内部では分に統一します。
+`1:40`、`25:40`、`2540`のような入力を許可する場合も、内部では分に統一します。たとえば`33:00`は1980分、`2540`は1540分（25時40分）になります。
+
+`getDisplayValue()`は見えている文字をそのまま返すので、セルの表示形式が`33:00:00`のように秒付きだと、この正規表現では読めません。設定セルは表示形式を「書式なしテキスト」にしておくか、正規表現を秒付きにも対応させてください。
 
 ## 営業日は締め時刻から逆算する
 
-2部終了が`33:00`、つまり翌9時なら、営業日の切り替え時刻は9時です。実時刻がその時刻より前なら、前日を営業日として扱います。
+営業の締めが`33:00`、つまり翌朝9時なら、営業日の切り替え時刻は9時です。実時刻がその時刻より前なら、前日を営業日として扱います。
+
+この判定は、発生日時から「24時を超えた分」（この例では9時間）を引いてから日付を取ると、1行で書けます。9月2日1時40分から9時間引くと9月1日16時40分なので、営業日は9月1日です。
 
 ```js
+const TZ = 'Asia/Tokyo';
+
 function toBusinessDate_(occurredAt, closeMinutes) {
-  const cutoffMinutes = closeMinutes % 1440;
-  const minutesOfDay = occurredAt.getHours() * 60 + occurredAt.getMinutes();
-  const businessDate = new Date(occurredAt);
-
-  if (minutesOfDay < cutoffMinutes) {
-    businessDate.setDate(businessDate.getDate() - 1);
-  }
-
-  return Utilities.formatDate(businessDate, 'Asia/Tokyo', 'yyyy-MM-dd');
+  // 締めが24時を超えるときだけ、翌日の締め時刻までを前日の営業日に入れる
+  const cutoffMinutes = closeMinutes > 1440 ? closeMinutes - 1440 : 0;
+  const shifted = new Date(occurredAt.getTime() - cutoffMinutes * 60000);
+  return Utilities.formatDate(shifted, TZ, 'yyyy-MM-dd');
 }
 ```
+
+締めが`23:00`のように日をまたがない場合は、ずらす量を0にして、実日付をそのまま営業日にします。`getHours()`を使う書き方は、スクリプトのタイムゾーン設定（`appsscript.json`の`timeZone`）が日本時間でないとずれるため、ここでは使っていません。
 
 表示側では、翌日未明の時刻を24時超えとして戻します。
 
@@ -78,6 +94,8 @@ function formatBusinessTime_(occurredAt, businessDateText) {
   return `${hours}:${String(minutes).padStart(2, '0')}`;
 }
 ```
+
+`formatBusinessTime_(9月2日1時40分, '2026-09-01')`は`25:40`を返します。
 
 この設計にすると、保存データは実時刻で正確に追え、業務画面では`25:40`のような表記もできます。
 
@@ -116,7 +134,9 @@ function buildKey_(row, keyColumns) {
 }
 ```
 
-キーの連結にはカンマよりタブを使う方が安全です。案件名や住所などにはカンマが入りやすいためです。
+キーの連結にはカンマよりタブを使う方が安全です。商品名や住所などにはカンマが入りやすいためです。
+
+同じキーの行がシートに2行以上あるときは、後ろの行の番号が残ります。重複行がある古いシートでは、先に重複を片付けてから使ってください。
 
 ## 日付キーは必ず正規化する
 
@@ -131,7 +151,9 @@ function normalizeKeyValue_(value) {
 }
 ```
 
-この正規化をしないと、同じデータを2回取り込んだときに、2回目も追加扱いになり、重複行が増えます。
+この正規化をしないと、同じデータを2回取り込んだときに、2回目も追加扱いになり、重複行が増えます。スプレッドシートは`2026-09-01`という文字を書き込むと自動で日付に変えるため、「書いたときは文字、読むとDate」という食い違いが普通に起きます。
+
+なお、この関数が揃えるのはDate型と`yyyy-MM-dd`の文字だけです。`2026/09/01`のような区切り違いの文字が混ざる場合は、取り込み前に形を揃えてください。
 
 ## 更新行は連続範囲にまとめてsetValuesする
 
@@ -162,7 +184,7 @@ function flushGroup_(sheet, group) {
 }
 ```
 
-追加行は末尾にまとめて挿入します。必要なら事前に行数を増やしてから1回で書き込みます。
+追加行は末尾にまとめて書き込みます。シートの行数（最大行）が足りないと`getRange()`が範囲外エラーになるので、先に`insertRowsAfter()`で行を増やしてから1回で書き込みます（後の完全な例に入れています）。
 
 ## 二重実行はLockServiceで止める
 
@@ -183,7 +205,103 @@ function importRows_(rows) {
 }
 ```
 
-さらに、外部から同じリクエストが再送される可能性がある場合は、requestId単位の処理済み記録も持たせます。
+`waitLock()`は30秒待っても鍵が取れないと例外を投げます。その場合は書き込まずに失敗として返るので、呼び出し側で再実行してください。
+
+さらに、外部から同じリクエストが再送される可能性がある場合は、リクエストごとのID（requestId）を受け取り、処理済みのIDを記録しておく仕組みも持たせます。
+
+## 完全な使用例
+
+ここまでの部品をつなげて、シートへの取り込みまで動く形にした例です。上の`readSettingTime_`、`timeTextToMinutes_`、`toBusinessDate_`、`formatBusinessTime_`、`buildSaleId_`、`buildRowIndex_`、`buildKey_`、`normalizeKeyValue_`、`writeGroupedUpdates_`、`flushGroup_`、`importRows_`と、次のコードを同じApps Scriptプロジェクトに貼ります。値はすべて架空です。
+
+```js
+const SHEET_NAME = '売上';
+const HEADER = ['営業日', '取引ID', '発生日時', '表示時刻', '金額'];
+const KEY_COLUMNS = [0, 1]; // 営業日＋取引ID（0始まりの列番号）
+
+function upsertRows_(rows) {
+  const sheet = SpreadsheetApp.getActive().getSheetByName(SHEET_NAME);
+  const width = HEADER.length;
+  const lastRow = sheet.getLastRow();
+  const existing = lastRow >= 2
+    ? sheet.getRange(2, 1, lastRow - 1, width).getValues()
+    : [];
+  const index = buildRowIndex_(existing, KEY_COLUMNS);
+
+  // 入力の中で同じキーが重なったら、後のものを使う
+  const incoming = new Map();
+  rows.forEach((row) => incoming.set(buildKey_(row, KEY_COLUMNS), row));
+
+  const updates = [];
+  const appends = [];
+  incoming.forEach((row, key) => {
+    const rowNumber = index.get(key);
+    if (rowNumber) {
+      updates.push({ rowNumber, values: row });
+    } else {
+      appends.push(row);
+    }
+  });
+
+  writeGroupedUpdates_(sheet, updates);
+
+  if (appends.length) {
+    const startRow = lastRow + 1;
+    const needRows = startRow + appends.length - 1;
+    if (sheet.getMaxRows() < needRows) {
+      sheet.insertRowsAfter(sheet.getMaxRows(), needRows - sheet.getMaxRows());
+    }
+    sheet.getRange(startRow, 1, appends.length, width).setValues(appends);
+  }
+
+  return { added: appends.length, updated: updates.length };
+}
+
+// 最初に1回だけ実行する：見出しと設定セルを作る
+function setupSampleSheets() {
+  const ss = SpreadsheetApp.getActive();
+  const sheet = ss.getSheetByName(SHEET_NAME) || ss.insertSheet(SHEET_NAME);
+  sheet.getRange(1, 1, 1, HEADER.length).setValues([HEADER]);
+  sheet.getRange('D:D').setNumberFormat('@'); // 「25:40」を時刻に変換させず文字のまま置く
+
+  const setting = ss.getSheetByName('設定') || ss.insertSheet('設定');
+  setting.getRange('B1').setNumberFormat('@');
+  setting.getRange('A1:B1').setValues([['締め時刻', '33:00']]);
+}
+
+function sampleImport() {
+  const setting = SpreadsheetApp.getActive().getSheetByName('設定');
+  const closeMinutes = timeTextToMinutes_(readSettingTime_(setting.getRange('B1')));
+
+  const inputs = [
+    { occurredAt: new Date('2026-09-01T21:15:00+09:00'), sequence: 1, amount: 4800 },
+    { occurredAt: new Date('2026-09-02T01:40:00+09:00'), sequence: 2, amount: 3200 },
+    { occurredAt: new Date('2026-09-02T10:05:00+09:00'), sequence: 1, amount: 1500 }
+  ];
+
+  const rows = inputs.map((item) => {
+    const businessDate = toBusinessDate_(item.occurredAt, closeMinutes);
+    return [
+      businessDate,
+      buildSaleId_(businessDate, item.sequence),
+      item.occurredAt,
+      formatBusinessTime_(item.occurredAt, businessDate),
+      item.amount
+    ];
+  });
+
+  console.log(JSON.stringify(importRows_(rows)));
+}
+```
+
+動かし方は次の通りです。
+
+1. `setupSampleSheets`を選んで実行します（初回は権限の承認画面が出ます）。「売上」と「設定」のシートができます
+2. `sampleImport`を実行します。実行ログに`{"added":3,"updated":0}`と出て、「売上」シートに3行が入れば成功です。2行目の取引は9月2日1時40分の発生ですが、営業日`2026-09-01`、取引ID`20260901-0002`、表示時刻`25:40`になります
+3. もう一度`sampleImport`を実行します。ログが`{"added":0,"updated":3}`になり、行が増えなければ、キーの正規化が効いています
+
+連番（`sequence`）は、ここでは入力に直接書いています。実際には、営業日ごとの最大番号をシートから読んで次の番号を決めます。採番の安全な作り方は関連記事の「日付プレフィックス付き連番ID」を参照してください。
+
+この例は、一致した行を毎回すべて上書きします。値が変わらない行の書き込みも省きたい場合は、既存の行と比べて違うものだけを`updates`に入れます。
 
 ## 検証は同じデータを2回流す
 
@@ -194,7 +312,7 @@ upsertの検証は、1回成功しただけでは足りません。必ず同じ�
 | 回数 | 期待結果 |
 | --- | --- |
 | 1回目 | 新規追加または既存更新が行われる |
-| 2回目 | 追加0件、必要な更新のみ |
+| 2回目 | 追加0件（更新は、値が変わった行だけ、または一致した行の上書きだけ） |
 
 2回目に追加が発生する場合、キー正規化、日付型、空白、全角半角、改行のどれかが揺れています。
 
@@ -210,6 +328,12 @@ upsertの検証は、1回成功しただけでは足りません。必ず同じ�
 - 更新は連続範囲ごとにまとめて`setValues()`する
 - 同時実行はLockServiceで守る
 - 検証は同じデータを2回流し、2回目に追加が出ないことを見る
+
+**使う場面と、向かない場面**
+
+- 使う場面：日をまたぐ営業やシフトの記録を、数百〜数千行の規模でスプレッドシートにまとめて取り込むとき
+- 向かない場面：数万行を超える、または同時に何人も書き込むような規模。スプレッドシートの読み書きとロック待ちが重くなるため、データベース（Cloud SQL や BigQuery など）を検討します
+- 締め時刻が日によって変わる場合は、`closeMinutes`を固定値にせず、日付ごとの設定表から読む形に広げます
 
 この形にしておくと、深夜をまたぐ現場データでも、集計、検索、採番、再取込が崩れにくくなります。
 

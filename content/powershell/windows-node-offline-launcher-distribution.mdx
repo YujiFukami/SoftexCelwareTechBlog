@@ -5,13 +5,21 @@ slug: "windows-node-offline-launcher-distribution"
 tags: ["PowerShell", "bat", "Node.js", "Windows", "オフライン配布", "ローカルサーバー", "ZIP"]
 description: "Node製ローカルWebアプリを、管理者権限やインターネットなしのWindows PCへ配布するために、bat/ps1ランチャー、PowerShellの戻り値対策、Node同梱、ZIP検証をまとめます。"
 date: "2026-09-03"
+updated: "2026-12-23"
 ---
 
 <Term>Node.js</Term>製のローカルWebアプリを、現場スタッフや顧客PCで動かしてもらう場合、`npm install`や`npm start`を打ってもらう前提は現実的ではありません。
 
 さらに、配布先PCがインターネットにつながっていない、管理者権限がない、Node.jsが入っていない、という条件もあります。
 
-この記事では、Node製ローカルアプリをWindowsで配布するときの、bat/ps1ランチャー、<Term>PowerShell</Term>の戻り値の罠、Node本体同梱、ZIP配布の検証方法をまとめます。
+この記事では、Node製ローカルアプリをWindowsで配布するときの、bat/ps1ランチャー（ダブルクリックでアプリを起動するための小さなスクリプト）、<Term>PowerShell</Term>の戻り値の罠、Node本体同梱、ZIP配布の検証方法をまとめます。
+
+**この記事の前提**
+
+- 対象：自作のNode.js製Webアプリ（ブラウザで開くローカルサーバー型）を、開発者ではない人のWindows PCへ配る人
+- 必要なもの：Windows 10/11に標準で入っているWindows PowerShell 5.1。配布先にNode.jsやインターネット接続、管理者権限は不要という前提です
+- 動かす場所：`.bat`と`.ps1`は配布フォルダの中に置き、利用者が`.bat`をダブルクリックして動かします
+- 確認した時期：2026年12月。起動スクリプトの完全な例は、Windows 11でPATHからNode.jsを外した状態で、同梱した`node.exe`で起動できることを確かめました
 
 ## 配布物はダブルクリック起動にする
 
@@ -35,13 +43,14 @@ batはASCII、CRLF改行にします。ps1は日本語メッセージを出す�
 
 ## サーバーは専用ウィンドウで起動する
 
-ランチャーと同じウィンドウでサーバーを動かすと、ブラウザを開く処理がブロックされます。サーバーは別ウィンドウに出し、タイトルに止め方を書きます。
+ランチャーと同じウィンドウでサーバーを動かすと、サーバーが動いている間はそこで処理が止まり、ブラウザを開く処理まで進みません。サーバーは別ウィンドウに出し、タイトルに止め方を書きます。
 
 ```powershell
+# $ProjectRoot は配布フォルダ、$NodeExe は後で出てくる Get-NodeExe で決めた node.exe のパス
 $inner = @"
 `$Host.UI.RawUI.WindowTitle = 'ローカルサーバー（このウィンドウを閉じると停止します）'
-Set-Location '$ProjectRoot'
-node src/index.js
+Set-Location -LiteralPath '$ProjectRoot'
+& '$NodeExe' src/index.js
 Write-Host ''
 Write-Host 'サーバーが停止しました。このウィンドウは閉じてかまいません。'
 "@
@@ -51,6 +60,8 @@ Start-Process -FilePath 'powershell.exe' `
 ```
 
 `-NoExit`を付けると、サーバーが即終了してもウィンドウが残り、エラーを読めます。配布先では「一瞬で閉じたので原因不明」が一番困ります。
+
+ここで`node`とだけ書くと、PATHにあるNode.jsを探します。Node.jsが入っていない配布先PCでは見つからないので、後で説明する同梱の`node.exe`をフルパスで指定します。また、`$inner`の中ではパスを`'...'`で囲んでいるため、フォルダ名に`'`が入っていると壊れます。完全な例では`'`を`''`に置き換えてから埋め込んでいます。
 
 ## ポート応答を待ってからブラウザを開く
 
@@ -82,6 +93,8 @@ for ($i = 0; $i -lt 60; $i++) {
 }
 ```
 
+`TcpClient`は、指定したポートにつながるかを試すための.NETの部品です。0.3秒以内につながれば「サーバーが待ち受けている」と判断します。0.5秒おきに最大60回、つまり最大30秒待ちます。
+
 同じ関数で二重起動も検出できます。すでにポートが開いているなら、新しくサーバーを起動せずブラウザだけ開きます。
 
 ## PowerShell関数の戻り値に出力を混ぜない
@@ -98,7 +111,7 @@ function Invoke-Npm {
 $code = Invoke-Npm @('install')
 ```
 
-この`$code`は`0`ではなく、npmの出力行と終了コードを含む配列になることがあります。その結果、成功しているのに失敗判定になることがあります。
+この`$code`は`0`ではなく、npmの出力行と終了コードを含む配列になることがあります（例：`'added 120 packages'`、`''`、`0`のような配列）。その結果、成功しているのに失敗判定になることがあります。
 
 外部コマンドの表示は`Out-Host`へ流し、戻り値には終了コードだけを残します。
 
@@ -121,7 +134,7 @@ function Invoke-Npm {
 
 ## オフライン配布ではNode本体を同梱する
 
-`node_modules`だけをZIPに入れても、配布先のNode.jsバージョンが違うとネイティブモジュールが動かないことがあります。`better-sqlite3`、`sharp`、`canvas`のような<Term>Node.js モジュール</Term>は、NodeのABIバージョンに依存するためです。
+`node_modules`だけをZIPに入れても、配布先のNode.jsバージョンが違うとネイティブモジュール（C++で書かれ、Node.jsの版ごとにビルドされる部品）が動かないことがあります。`better-sqlite3`、`sharp`、`canvas`のような<Term>Node.js モジュール</Term>は、NodeのABIバージョンに依存するためです。
 
 配布先でNode.jsをインストールさせないなら、`node.exe`本体も同梱します。
 
@@ -159,6 +172,93 @@ $node = Get-NodeExe
 & $node 'src/db/seed.js' '--force' | Out-Host
 ```
 
+## 起動スクリプトの完全な例
+
+ここまでの部品をまとめた`scripts\start.ps1`です。配布フォルダの構成は、上の「配布ZIP」の図の通り（`node\node.exe`、`src\index.js`、`scripts\start.ps1`、起動用の`.bat`）を想定しています。ポート番号の`3000`は、アプリに合わせて変えてください。
+
+```powershell
+$ErrorActionPreference = 'Stop'
+$ProjectRoot = Split-Path -Parent $PSScriptRoot   # scripts フォルダの1つ上
+$Port = 3000
+$Url = "http://127.0.0.1:$Port/"
+
+function Get-NodeExe {
+  $bundled = Join-Path $ProjectRoot 'node\node.exe'
+  if (Test-Path $bundled) { return $bundled }
+
+  $found = Get-Command node -ErrorAction SilentlyContinue
+  if ($null -ne $found) { return $found.Source }
+
+  return $null
+}
+
+function Test-PortOpen {
+  param([int]$Port)
+
+  $client = New-Object System.Net.Sockets.TcpClient
+  try {
+    $async = $client.BeginConnect('127.0.0.1', $Port, $null, $null)
+    $waited = $async.AsyncWaitHandle.WaitOne(300)
+    if ($waited -and $client.Connected) {
+      $client.EndConnect($async)
+      return $true
+    }
+    return $false
+  } catch {
+    return $false
+  } finally {
+    $client.Close()
+  }
+}
+
+# すでに動いていれば、ブラウザだけ開く（二重起動を防ぐ）
+if (Test-PortOpen -Port $Port) {
+  Write-Host '[OK] サーバーはすでに起動しています。'
+  Start-Process $Url
+  exit 0
+}
+
+$NodeExe = Get-NodeExe
+if ($null -eq $NodeExe) {
+  Write-Host '[NG] Node.js が見つかりません。配布フォルダの node\node.exe を確認してください。'
+  Read-Host 'Enter キーで閉じます'
+  exit 1
+}
+Write-Host "[OK] Node.js $(& $NodeExe --version)（$NodeExe）"
+
+# 単一引用符を含むパスでも壊れないように '' へ置き換える
+$rootQ = $ProjectRoot.Replace("'", "''")
+$nodeQ = $NodeExe.Replace("'", "''")
+$inner = @"
+`$Host.UI.RawUI.WindowTitle = 'ローカルサーバー（このウィンドウを閉じると停止します）'
+Set-Location -LiteralPath '$rootQ'
+& '$nodeQ' src/index.js
+Write-Host ''
+Write-Host 'サーバーが停止しました。このウィンドウは閉じてかまいません。'
+"@
+
+Start-Process -FilePath 'powershell.exe' `
+  -ArgumentList '-NoProfile', '-ExecutionPolicy', 'Bypass', '-NoExit', '-Command', $inner
+
+$ready = $false
+for ($i = 0; $i -lt 60; $i++) {
+  Start-Sleep -Milliseconds 500
+  if (Test-PortOpen -Port $Port) { $ready = $true; break }
+}
+
+if ($ready) {
+  Write-Host '[OK] サーバーが起動しました。'
+  Start-Process $Url
+} else {
+  Write-Host '[NG] 30秒待ってもサーバーが応答しません。サーバーのウィンドウに出たエラーを確認してください。'
+  Read-Host 'Enter キーで閉じます'
+}
+```
+
+`.bat`は最初に示した1行の形のまま、`scripts\start.ps1`を呼びます。ps1は日本語を含むので、UTF-8（BOM付き）で保存します。
+
+動かすと、`[OK] Node.js v20.15.0（…\node\node.exe）`のように同梱版のパスが表示され、別ウィンドウでサーバーが起動し、続けて`[OK] サーバーが起動しました。`と出てブラウザが開けば成功です。もう一度`.bat`をダブルクリックすると、`[OK] サーバーはすでに起動しています。`と出て、ブラウザだけが開きます。
+
 ## ZIP化は.NETのZipFileを使う
 
 `node_modules`はファイル数が多いため、PowerShellの`Compress-Archive`では極端に遅くなることがあります。配布ZIP作成では.NETの`ZipFile`を使うと安定します。
@@ -186,7 +286,7 @@ Add-Type -AssemblyName System.IO.Compression.FileSystem
 | 機内モードにする | npmやCDNへの依存を検出する |
 | `git archive`相当で展開する | Download ZIP時の改行コード問題を確認する |
 
-Node.jsをPATHから外す例です。
+Node.jsをPATHから外す例です。PATHの中で`nodejs`を含むフォルダを除いています。nvmやVoltaなどでNode.jsを入れている場合はフォルダ名が違うので、実行後に`Get-Command node`で見つからないことを確かめてください。
 
 ```powershell
 $env:PATH = ($env:PATH -split ';' | Where-Object { $_ -notmatch 'nodejs' }) -join ';'
@@ -196,7 +296,7 @@ Start-Process -FilePath "$dir\起動.bat" -WorkingDirectory $dir -Wait
 期待する表示は、同梱版Nodeを使っていること、サーバーが起動したこと、ブラウザが開けることです。
 
 ```text
-[OK] Node.js v20.15.0（同梱版を使用。インストール不要）
+[OK] Node.js v20.15.0（…\node\node.exe）
 [OK] サーバーが起動しました。
 ```
 
@@ -222,6 +322,12 @@ Node製ローカルアプリをWindowsで配布するときは、アプリ本体
 - オフライン配布ではNode本体とnode_modulesを同梱する
 - npm依存を起動経路から外す
 - ZIP展開後、Nodeなし、ネットなしで検証する
+
+**使う場面と、向かない場面**
+
+- 使う場面：数台〜数十台のPCに、社内ツールや納品物のローカルWebアプリを配り、利用者にコマンド操作をさせたくないとき
+- 向かない場面：常に最新版へ自動更新したい、または多数のPCへ一斉に配るとき。インストーラー（MSIなど）や、Electronのような自動更新の仕組みを持つ形のほうが管理しやすくなります
+- 社内の管理ポリシーで、スクリプトの実行や未署名の`node.exe`の実行が禁止されているPCでは動きません。配布前に情報システム担当に確認してください
 
 ここまで確認しておくと、「開発PCでは動いたのに、現場PCでは動かない」という事故を大きく減らせます。
 

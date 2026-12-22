@@ -10,7 +10,9 @@ Public Sub SwitchShowHideColByButton()
 
     '現在の表示状態を取得と表示切替
     Dim StartCell As Range: Set StartCell = Button.TopLeftCell
-    Dim EndCell   As Range: Set EndCell = Button.BottomRightCell.Offset(-1, -1)
+    '右下セルはボタンの右隣の列になるため、1列左へ戻す(行は列の表示切替に関係しないのでずらさない)
+    '20261223 ボタンが1行目に収まっているとOffset(-1, -1)でエラー1004になるため、Offset(0, -1)に変更
+    Dim EndCell   As Range: Set EndCell = Button.BottomRightCell.Offset(0, -1)
 
     If StartCell.Offset(0, 1).EntireColumn.Hidden = True Then
         '非表示状態 -> 表示状態
@@ -54,14 +56,14 @@ Public Function GetShapeByName(ByRef Sheet As Worksheet, _
 
 End Function
 
-Public Sub S11_区分別時間表示切替()
+Public Sub 表示切替_明細列()
     Call SwitchShowHideColByButton
 End Sub
 
-Public Sub S11_時間帯別表示切替()
+Public Sub 表示切替_月別列()
     Call SwitchShowHideColByButton
 End Sub
 
-Public Sub S11_シフト表示切替()
+Public Sub 表示切替_集計列()
     Call SwitchShowHideColByButton
 End Sub

@@ -5,13 +5,21 @@ slug: "tkinter-treeview-checkbox-list"
 tags: ["Python", "tkinter", "Treeview", "UI", "ファイル一覧", "Windows"]
 description: "tkinterのttk.Treeviewには標準のチェックボックス列がないため、先頭列に☑/☐を表示し、クリックでON/OFFを切り替える実装パターンを整理します。"
 date: "2026-06-23"
+updated: "2026-12-23"
 ---
 
 <Term>tkinter</Term>でファイル一括処理ツールを作ると、「対象ファイルを一覧表示し、処理するものだけチェックしたい」という要望がよく出ます。
 
 しかし、`ttk.Treeview` には標準のチェックボックス列がありません。
 
-この記事では、<Term>Treeview</Term>の先頭列に `☑` と `☐` を表示し、クリックで状態を切り替える簡易チェックボックス付き一覧の作り方を整理します。
+この記事では、<Term>Treeview</Term>の先頭列に `☑` と `☐` の文字を表示し、クリックで状態を切り替える簡易チェックボックス付き一覧の作り方を整理します。最後に、貼ってそのまま動く完全な例を載せます。
+
+**この記事の前提**
+
+- 対象：tkinterでファイル一覧などの表を作り、行ごとに「処理する／しない」を選ばせたい人
+- 必要なもの：Python 3（標準の tkinter だけを使い、追加のライブラリは不要）
+- 動かす場所：`.py` ファイルに保存して `python ファイル名.py` で起動します
+- 確認した時期：2026年12月。Windows 11 と Python 3.12 で動かして確かめました
 
 ## 課題
 
@@ -28,7 +36,7 @@ date: "2026-06-23"
 
 ## 実装例
 
-チェック状態はTreeviewの文字列だけに頼らず、別の辞書で保持します。
+チェック状態はTreeviewの文字列だけに頼らず、別の辞書で保持します。チェックが変わったときに件数表示などを更新できるよう、`on_change` という呼び出し先も受け取れるようにしています。
 
 ```python
 import tkinter as tk
@@ -37,9 +45,11 @@ from tkinter import ttk
 CHECKED = "☑"
 UNCHECKED = "☐"
 
+
 class FileList:
-    def __init__(self, parent):
+    def __init__(self, parent, on_change=None):
         self.file_items = {}
+        self.on_change = on_change  # チェックが変わったときに呼ぶ関数（なくてもよい）
 
         columns = ("check", "name", "ext", "size")
         self.tree = ttk.Treeview(parent, columns=columns, show="headings")
@@ -78,6 +88,7 @@ class FileList:
         values = list(self.tree.item(item_id, "values"))
         values[0] = CHECKED if info["checked"] else UNCHECKED
         self.tree.item(item_id, values=values)
+        self._changed()
 
     def set_all(self, checked):
         for item_id, info in self.file_items.items():
@@ -85,6 +96,7 @@ class FileList:
             values = list(self.tree.item(item_id, "values"))
             values[0] = CHECKED if checked else UNCHECKED
             self.tree.item(item_id, values=values)
+        self._changed()
 
     def checked_paths(self):
         return [
@@ -92,7 +104,13 @@ class FileList:
             for info in self.file_items.values()
             if info["checked"]
         ]
+
+    def _changed(self):
+        if self.on_change:
+            self.on_change()
 ```
+
+`add_row` で追加した行は、最初はチェックが入った状態（`☑`）になります。最初は外しておきたい場合は、`CHECKED` と `True` をそれぞれ `UNCHECKED` と `False` に変えます。
 
 ## クリック判定のポイント
 
@@ -103,13 +121,15 @@ if self.tree.identify_column(event.x) != "#1":
     return
 ```
 
-`#1` は先頭列です。これにより、ファイル名列をクリックしてもチェックが切り替わらず、チェック列をクリックしたときだけON/OFFできます。
+`identify_column` は、クリックされた列を `#1`、`#2` のような「左から何番目か」の形で返します。`#1` は先頭列です。これにより、ファイル名列をクリックしてもチェックが切り替わらず、チェック列をクリックしたときだけON/OFFできます。
+
+その前の `identify("region", ...)` では、見出し（`heading`）や行のない空白をクリックしたときに処理しないよう、セル（`cell`）の上かどうかを確かめています。
 
 ## 表示と状態を分ける
 
 `☑` や `☐` はあくまで表示です。
 
-実際のチェック状態は、次のように辞書で管理します。
+実際のチェック状態は、次のように辞書で管理します。キーは `tree.insert` が返す行のIDです。
 
 ```python
 self.file_items[item_id] = {
@@ -118,20 +138,75 @@ self.file_items[item_id] = {
 }
 ```
 
-表示文字列を毎回読み取って真偽判定すると、見た目変更に弱くなります。表示と状態を分離しておくと、後からアイコン画像方式へ変える場合も対応しやすくなります。
+表示文字列を毎回読み取って真偽判定すると、見た目変更に弱くなります。表示と状態を分離しておくと、後からアイコン画像方式へ変える場合も対応しやすくなります。また、画面に出すのはファイル名だけにして、処理に使うフルパスは辞書の `path` に持たせられます。
 
 ## 全選択・全解除・件数表示
 
 全選択と全解除は `set_all(True)`、`set_all(False)` を呼ぶだけにできます。
 
-処理対象の件数は、次のように取得できます。
-
-```python
-count = len(file_list.checked_paths())
-count_label.config(text=f"対象ファイル数: {count}件")
-```
+処理対象の件数は、`checked_paths()` が返すリストの長さで分かります。次の完全な例では、`on_change` に件数を更新する関数を渡しているので、1行ずつ切り替えたときも、全選択・全解除のときも件数表示が変わります。
 
 一括処理ツールでは、実行前に対象件数を見せるだけでも、利用者の操作ミスを減らせます。
+
+## そのまま動く完全な例
+
+上の `FileList` クラスの下に、次のコードを続けて貼り、1つの `.py` ファイルとして保存します。ファイル一覧は架空のものです。
+
+```python
+def main():
+    root = tk.Tk()
+    root.title("チェック付き一覧の例")
+    root.geometry("560x280")
+
+    count_label = ttk.Label(root)
+
+    def refresh_count():
+        count = len(file_list.checked_paths())
+        count_label.config(text=f"対象ファイル数: {count}件")
+
+    list_frame = ttk.Frame(root, padding=8)
+    list_frame.pack(fill="both", expand=True)
+    file_list = FileList(list_frame, on_change=refresh_count)
+
+    # 架空のファイル一覧
+    samples = [
+        ("C:/sample/見積書_001.xlsx", "見積書_001", ".xlsx", "24 KB"),
+        ("C:/sample/写真_0001.jpg", "写真_0001", ".jpg", "1.2 MB"),
+        ("C:/sample/メモ.txt", "メモ", ".txt", "3 KB"),
+    ]
+    for path, name, ext, size in samples:
+        file_list.add_row(path, name, ext, size)
+
+    buttons = ttk.Frame(root, padding=(8, 0, 8, 8))
+    buttons.pack(fill="x")
+    ttk.Button(buttons, text="全選択", command=lambda: file_list.set_all(True)).pack(side="left")
+    ttk.Button(buttons, text="全解除", command=lambda: file_list.set_all(False)).pack(side="left", padx=4)
+    ttk.Button(buttons, text="実行", command=lambda: print(file_list.checked_paths())).pack(side="right")
+    count_label.pack(in_=buttons, side="left", padx=12)
+
+    refresh_count()
+    root.mainloop()
+
+
+if __name__ == "__main__":
+    main()
+```
+
+起動すると、3行の一覧と「対象ファイル数: 3件」が表示されます。動きは次のようになれば成功です。
+
+- 「対象」列の `☑` をクリックすると `☐` に変わり、件数が「2件」に減る
+- 「ファイル名」列をクリックしても、行が選ばれるだけでチェックは変わらない
+- 「全解除」で全部 `☐`・0件、「全選択」で全部 `☑`・3件になる
+- 「実行」を押すと、チェックが入っている行のパスがコンソールに出る（例：`['C:/sample/写真_0001.jpg', 'C:/sample/メモ.txt']`）
+
+実際のツールでは、`samples` の代わりにフォルダ内のファイルを読み込み、「実行」ボタンで `checked_paths()` の各ファイルを処理します。
+
+## 使う場面・向かない場面
+
+- 向いている：ファイル名・種類・サイズなど複数の列を並べ、その中から処理対象を選ばせる一覧。追加のライブラリを入れたくないツール
+- 注意：この作りはマウスのクリックだけに対応しています。キーボードのスペースキーで切り替えたい場合は、`<space>` キーにも `toggle` を割り当てる処理を足します
+- 注意：`☑` `☐` は文字なので、表示はフォントに左右されます。Windows 11 では表示できましたが、ほかの環境では文字化けや大きさのずれがないか確かめます
+- 向かない：見た目を本物のチェックボックスに揃えたい場合や、親子の行（ツリー構造）でチェックを連動させたい場合。画像のチェック表示や、専用の部品（ライブラリ）を検討します
 
 ## 関連記事
 
@@ -143,5 +218,4 @@ count_label.config(text=f"対象ファイル数: {count}件")
 
 Treeviewには標準のチェックボックス列はありませんが、先頭列に記号を表示し、クリック時に状態を切り替えることで、実用的なチェック付き一覧を作れます。
 
-依存を増やさずに、ファイル一覧、全選択、全解除、対象件数表示を作りたい場合に使いやすいパターンです。
-
+ポイントは、クリックされた列を `identify_column` で確かめることと、チェック状態を表示の文字ではなく辞書で持つことの2つです。依存を増やさずに、ファイル一覧、全選択、全解除、対象件数表示を作りたい場合に使いやすいパターンです。

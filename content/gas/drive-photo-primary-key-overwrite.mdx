@@ -5,6 +5,7 @@ slug: "drive-photo-primary-key-overwrite"
 tags: ["GAS", "Google Drive", "DriveApp", "画像管理", "Webアプリ"]
 description: "GAS Webアプリで写真をGoogle Driveへ保存するとき、管理番号などの主キーをファイル名にして1フォルダで一意管理し、撮り直し時に上書きする実装パターンを解説します。"
 date: "2026-06-17"
+updated: "2026-12-23"
 ---
 
 ## はじめに
@@ -13,7 +14,16 @@ GAS Webアプリで写真を<Term query="Google Drive">Google Drive</Term>へ保
 
 写真付き報告書のように「1回の送信で複数ファイルをまとめる」場合は、送信ごとに専用フォルダを作る方法が向いています。
 
-一方で、商品管理や受付管理のように「1レコードに1枚の写真」が対応する場合は、1つの固定フォルダに写真を集め、**ファイル名を主キーにする**ほうが分かりやすいことがあります。
+一方で、商品管理や受付管理のように「1レコードに1枚の写真」が対応する場合は、1つの固定フォルダに写真を集め、**ファイル名を主キーにする**ほうが分かりやすいことがあります。ここでいう主キーは、管理番号のように「表の中で1件ごとに必ず違う値」のことです。
+
+この記事では、その主キーをファイル名にして写真を保存し、撮り直したときは同じ名前で差し替えるコードをまとめます。
+
+**この記事の前提**
+
+- 対象：GASのWebアプリで、スプレッドシートの1行（1件）ごとに写真を1枚ひも付けたい人
+- 必要なもの：Googleアカウントと、写真を保存する Drive の容量。管理表のスプレッドシートは、写真フォルダを作る場所の目印になります
+- 動かす場所：管理表のスプレッドシートに付いたスクリプト（「拡張機能 → Apps Script」）。写真のデータは Webアプリの画面から Base64 の文字列で受け取る想定です
+- 確認した時期：2026年12月
 
 ## 使う場面
 
@@ -42,7 +52,7 @@ GAS Webアプリで写真を<Term query="Google Drive">Google Drive</Term>へ保
 
 ## 写真を保存するコード
 
-以下は、主キーをファイル名にして写真を保存する例です。同名ファイルがあれば、古いファイルをゴミ箱へ移動してから新しいファイルを作ります。
+以下は、主キーをファイル名にして写真を保存する例です。同名ファイルがあれば、古いファイルをゴミ箱へ移動してから新しいファイルを作ります。`base64` は写真のデータを文字列にしたもの（Base64）で、Webアプリの画面から`google.script.run`で受け取る想定です。
 
 ```javascript
 const PHOTO_FOLDER_NAME = '商品写真';
@@ -52,13 +62,21 @@ function savePhoto_(primaryKey, base64, mimeType) {
   const parent = getSpreadsheetParentFolder_(ss);
   const folder = getOrCreateFolder_(parent, PHOTO_FOLDER_NAME);
 
-  const ext = mimeType && mimeType.indexOf('png') >= 0 ? 'png' : 'jpg';
-  const fileName = sanitizeFileName_(primaryKey) + '.' + ext;
-
-  const existing = folder.getFilesByName(fileName);
-  while (existing.hasNext()) {
-    existing.next().setTrashed(true);
+  const baseName = sanitizeFileName_(primaryKey);
+  if (!baseName) {
+    throw new Error('主キーが空のため、写真を保存できません');
   }
+
+  const ext = mimeType && mimeType.indexOf('png') >= 0 ? 'png' : 'jpg';
+  const fileName = baseName + '.' + ext;
+
+  // 前回と拡張子が違う写真（A-0001.png → A-0001.jpg など）も残さないよう、両方を探す
+  ['jpg', 'png'].forEach(function (oldExt) {
+    const existing = folder.getFilesByName(baseName + '.' + oldExt);
+    while (existing.hasNext()) {
+      existing.next().setTrashed(true);
+    }
+  });
 
   const blob = Utilities.newBlob(
     Utilities.base64Decode(base64),
@@ -77,7 +95,9 @@ function savePhoto_(primaryKey, base64, mimeType) {
 }
 ```
 
-`createFile()`だけを呼ぶと、Drive上では同名ファイルが増えていきます。上書きのつもりで保存する場合は、先に同名ファイルを処理する必要があります。
+`createFile()`だけを呼ぶと、Drive上では同名ファイルが増えていきます。Drive は同じフォルダに同じ名前のファイルを何個でも置けるためです。上書きのつもりで保存する場合は、先に同名ファイルを処理する必要があります。
+
+拡張子は、PNG なら`png`、それ以外は`jpg`にしています。前回 PNG で保存した写真を JPEG で撮り直すと名前が変わるため、両方の拡張子を探してから古い写真をゴミ箱へ移しています。HEIC や WebP などほかの形式を受け付ける場合は、画面側で JPEG に変換してから送るか、拡張子の候補を増やします。
 
 ## 親フォルダと固定フォルダを取得する
 
@@ -114,7 +134,22 @@ function sanitizeFileName_(name) {
 }
 ```
 
-主キーが空のまま保存されると、対応関係が崩れます。実際の登録処理では、保存前に管理番号などの主キーが入っているかをチェックします。
+主キーが空のまま保存されると、対応関係が崩れます。`savePhoto_`では、置換後の名前が空なら保存せずにエラーにしています。登録画面の側でも、保存前に管理番号などの主キーが入っているかをチェックします。
+
+### 動かして確かめる
+
+ここまでの4つの関数（`savePhoto_`、`getSpreadsheetParentFolder_`、`getOrCreateFolder_`、`sanitizeFileName_`）を同じスクリプトに貼り、次のテスト用関数も貼ります。中身は 1×1 ピクセルの PNG 画像で、管理番号 `A-0001` は架空の値です。
+
+```javascript
+function testSavePhoto() {
+  // 1×1ピクセルのPNG（テスト用）
+  const base64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
+  const result = savePhoto_('A-0001', base64, 'image/png');
+  Logger.log(result.openUrl);
+}
+```
+
+`testSavePhoto` を選んで実行すると、スプレッドシートと同じフォルダに「商品写真」フォルダができ、その中に `A-0001.png` が保存されます。実行ログに `https://drive.google.com/file/d/…/view` の形のURLが出れば成功です。もう一度実行しても`A-0001.png`は1つのままで、古いほうはゴミ箱に移ります。
 
 ## 既存写真の有無を判定する
 
@@ -168,6 +203,13 @@ Googleスプレッドシートの管理表では、セル内にサムネイル�
 - `setTrashed(true)`は完全削除ではなくゴミ箱移動
 - 機密写真では`ANYONE_WITH_LINK`の共有設定を運用確認する
 - 写真を履歴として残したい業務では、上書きではなく日時付きファイル名を検討する
+- 同じ番号の写真を2人がほぼ同時に保存すると、両方が「同名ファイルなし」と判断して2つ残ることがある。気になる場合は保存処理を<Term>LockService</Term>で囲む
+
+## 使う場面・使わない場面
+
+- 使う場面：1件に写真1枚で、最新の写真だけあればよい管理表（商品の代表写真、受付時の写真など）
+- 使わない場面：1件に複数枚の写真や PDF をまとめたいとき。送信ごとにフォルダを作る形が向いています
+- 使わない場面：撮り直す前の写真も証拠として残す必要があるとき。上書きせず、`A-0001_20261223-1030.jpg` のように日時を付けて保存します
 
 ## 関連記事
 

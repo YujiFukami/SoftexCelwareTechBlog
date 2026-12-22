@@ -1,17 +1,29 @@
 ﻿---
-title: "Chrome拡張機能でSPAを高速取得し、再試行と冪等送信まで設計する"
+title: "Chrome拡張機能でSPAの画面から安定して取得し、再試行と冪等送信まで設計する"
 category: "gas"
 slug: "chrome-extension-spa-retry-virtual-scroll"
 tags: ["Chrome拡張機能", "GAS", "Google Apps Script", "SPA", "仮想スクロール", "再試行", "冪等性", "監査ログ"]
 description: "Chrome拡張機能でSPAの内部状態や仮想スクロール表を取得し、条件単位タイムアウト、末尾再試行キュー、構造化監査ログ、GAS送信時の冪等性まで設計する方法をまとめます。"
 date: "2026-09-03"
+updated: "2026-12-23"
 ---
 
 <Term>Chrome拡張機能</Term>で業務画面からデータを取得するとき、最初はDOMの表を読むだけで足りるように見えます。
 
 しかし、実際の業務画面がSPA、仮想スクロール、非同期更新、ログイン済み状態、長時間処理を含む場合、単純な`querySelectorAll()`と固定待機だけでは安定しません。さらに、取得結果を<Term>Google Apps Script</Term>へ送るなら、再送時の二重登録も防ぐ必要があります。
 
-この記事では、Chrome拡張機能でSPA画面を取得し、失敗時に止まりにくく、GAS側へ安全に送るための設計をまとめます。
+この記事では、Chrome拡張機能でSPA（ページを読み直さずに画面を書き換えるWebアプリ）の画面からデータを取得し、失敗時に止まりにくく、GAS側へ安全に送るための設計をまとめます。
+
+**この記事の前提**
+
+- 対象：自社の業務システムや、自分のアカウントで見られる自分のデータを、Chrome拡張機能で集めてスプレッドシートに記録したい人
+- 必要なもの：Manifest V3のChrome拡張機能（`scripting`と`storage`の権限、対象サイトのホスト権限）と、受け取り側のGAS Webアプリ
+- 動かす場所：コードは拡張機能の`background.js`（Service Worker）、ページに注入するスクリプト、GASエディタに分かれます。各コードの先頭にファイル名を書いています
+- 確認した時期：2026年12月。コードは設計を示す抜粋で、拡張機能全体（`manifest.json`やポップアップ）は省いています
+
+**使ってよい範囲**
+
+この記事の方法は、データの持ち主として、または管理者の許可を得て取得する場合に使います。対象サイトの利用規約で自動取得が禁止されている場合は使いません。CAPTCHAやボット対策を回避する目的にも使いません。また、人が操作するのと同じくらいの間隔を空け、相手のサーバーに負荷をかけないようにします。
 
 ## この記事で扱う設計
 
@@ -20,56 +32,68 @@ date: "2026-09-03"
 - 仮想スクロール表を期間境界まで取得する方法
 - 条件単位タイムアウトと末尾再試行キュー
 - 再試行結果を追跡する構造化監査ログ
-- 複数Chromeから同一GASへ送るときの排他制御と冪等性
+- 複数Chromeから同一GASへ送るときの排他制御と冪等性（同じ送信を何度繰り返しても、登録結果が1回分と変わらない性質）
 - actionバッジによる実行状態の見える化
 
 取得処理と送信処理は別物ですが、運用上は一続きです。取得が不安定なら再試行が必要になり、再試行するなら二重登録対策が必要になります。
 
 ## SPA内部状態はMAINワールドで読む
 
-Chrome拡張機能のcontent scriptは、通常はページと分離されたisolated worldで動きます。これは安全ですが、ページ側の`window.__NUXT__`や`window.__NEXT_DATA__`のようなSPA内部状態を直接読めません。
+Chrome拡張機能のcontent scriptは、通常はページと分離されたisolated world（ページと同じ画面を見られるが、ページのJavaScriptの変数は見えない別の実行環境）で動きます。これは安全ですが、ページ側の`window.__NUXT__`や`window.__NEXT_DATA__`のようなSPA内部状態を直接読めません。
 
 この場合は、取得専用スクリプトを`world: 'MAIN'`で注入し、ページと同じ実行環境から値を読みます。ただし、MAINワールドでは`chrome.runtime.sendMessage()`のような拡張APIを直接使えません。そこで、MAINワールドとisolated worldを`window.postMessage()`でつなぎます。
 
-```js
-// background.js
-await chrome.scripting.executeScript({
-  target: { tabId },
-  files: ['collector-main.js'],
-  world: 'MAIN'
-});
+<figure>
+  <img src="/articles/gas/chrome-extension-spa-retry-virtual-scroll/main-isolated-bridge.png" alt="ページのMAINワールドで内部状態を読み、postMessageでisolated worldの橋渡しスクリプトへ渡し、chrome.runtime.sendMessageでService Workerへ送る流れと、橋渡し側を先に注入する順番を示した図" />
+  <figcaption>受け手（橋渡し）を先に注入してから、読み取り側を注入します。逆にすると、最初のメッセージを受け取る人がいません。</figcaption>
+</figure>
 
+注入の順番が大切です。`collector-main.js`は注入されるとすぐに`postMessage`するので、先に注入すると、橋渡し側の`addEventListener`がまだ登録されておらず、メッセージが失われます。必ず橋渡し側を先に注入します。
+
+```js
+// background.js（Service Worker）
 await chrome.scripting.executeScript({
   target: { tabId },
   files: ['collector-bridge.js'],
   world: 'ISOLATED'
 });
-```
 
-```js
-// collector-main.js
-const payload = {
-  type: 'APP_COLLECTED',
-  data: window.__NUXT__ || window.__NEXT_DATA__ || null
-};
-window.postMessage(payload, location.origin);
-```
-
-```js
-// collector-bridge.js
-window.addEventListener('message', (event) => {
-  if (event.origin !== location.origin) return;
-  if (event.data?.type !== 'APP_COLLECTED') return;
-  chrome.runtime.sendMessage({ type: 'COLLECTED', data: event.data.data });
+await chrome.scripting.executeScript({
+  target: { tabId },
+  files: ['collector-main.js'],
+  world: 'MAIN'
 });
 ```
 
-`postMessage`の宛先は`'*'`にせず、原則として`location.origin`に限定します。また、同じタブへ何度も注入する場合は、二重注入を避けるフラグも持たせます。
+```js
+// collector-bridge.js（isolated world）
+if (!window.__myCollectorBridge) {
+  window.__myCollectorBridge = true;
+
+  window.addEventListener('message', (event) => {
+    if (event.source !== window) return;
+    if (event.origin !== location.origin) return;
+    if (event.data?.type !== 'APP_COLLECTED') return;
+    chrome.runtime.sendMessage({ type: 'COLLECTED', data: event.data.data });
+  });
+}
+```
 
 ```js
-if (window.__myCollectorInjected) return;
-window.__myCollectorInjected = true;
+// collector-main.js（MAINワールド）
+{
+  const state = window.__NUXT__ || window.__NEXT_DATA__ || null;
+  // 必要な項目だけを、関数を含まない形にして送る
+  const data = state ? JSON.parse(JSON.stringify(state.props ?? state.data ?? state)) : null;
+  window.postMessage({ type: 'APP_COLLECTED', data }, location.origin);
+}
 ```
+
+`postMessage`の宛先は`'*'`にせず、原則として`location.origin`に限定します。受け取る側も、`event.source`が同じウィンドウか、`event.origin`が同じかを確かめます。
+
+送る値は、必要な項目だけに絞ります。SPAの内部状態には関数やDOMへの参照が含まれていることがあり、そのまま`postMessage`すると`DataCloneError`で失敗します。上の例では`JSON.stringify`を通して関数を落としていますが、循環参照があるとこれも失敗するので、実際には使う項目だけを取り出して送ります。`props`や`data`という名前はサイトによって違うため、開発者ツールで中身を確かめて書き換えてください。
+
+同じタブへ何度も注入する場合は、二重に登録しないためのフラグを持たせます（上の`__myCollectorBridge`）。注入するファイルの一番外側で`return`を書くと構文エラーになるので、`if`ブロックや即時実行関数の中に書きます。
 
 Manifest V3ではService Workerが停止する可能性があります。長い取得ループをService Worker側に置き続けるより、ページに注入した取得側へ寄せ、進捗だけを`chrome.storage.local`へ保存する方が復旧しやすくなります。
 
@@ -77,7 +101,9 @@ Manifest V3ではService Workerが停止する可能性があります。長い�
 
 業務画面では、クリック後に`setTimeout(1200)`で待つ実装をよく書きます。短いと取りこぼし、長いと全体が遅くなります。条件が増えるほど、この固定待機は処理時間を押し上げます。
 
-代わりに、画面の状態から軽いシグネチャを作り、一定時間変化しなくなるまで待ちます。
+代わりに、画面の状態から軽いシグネチャ（行数と先頭・末尾の行の文字をつないだ、表の「指紋」のような文字列）を作り、一定時間変化しなくなるまで待ちます。
+
+ただし、クリックの直後はまだ古い表が表示されていて、それも「変化していない」状態です。そのため、クリック前のシグネチャを`before`として渡し、一度変化してから落ち着くまでを待ちます。
 
 ```js
 function getTableSignature() {
@@ -87,9 +113,10 @@ function getTableSignature() {
   return `${rows.length}|${first}|${last}`;
 }
 
-async function waitForStableDom({ timeoutMs = 8000, stableMs = 400 } = {}) {
+async function waitForStableDom({ before, timeoutMs = 8000, stableMs = 400 } = {}) {
   return new Promise((resolve, reject) => {
     let last = getTableSignature();
+    let changed = before === undefined || last !== before;
     let stableSince = Date.now();
     const started = Date.now();
 
@@ -99,9 +126,12 @@ async function waitForStableDom({ timeoutMs = 8000, stableMs = 400 } = {}) {
         last = now;
         stableSince = Date.now();
       }
-      if (Date.now() - stableSince >= stableMs) {
+      if (now !== before) changed = true;
+
+      if (changed && Date.now() - stableSince >= stableMs) {
         clearInterval(timer);
         resolve(now);
+        return;
       }
       if (Date.now() - started >= timeoutMs) {
         clearInterval(timer);
@@ -110,7 +140,14 @@ async function waitForStableDom({ timeoutMs = 8000, stableMs = 400 } = {}) {
     }, 100);
   });
 }
+
+// 使い方（ページに注入したスクリプトの中で）
+const before = getTableSignature();
+document.querySelector('#search-button').click();
+const signature = await waitForStableDom({ before });
 ```
+
+0.1秒ごとにシグネチャを比べ、変化したあと0.4秒（`stableMs`）同じなら「描画が終わった」と判断します。8秒（`timeoutMs`）たっても落ち着かなければ失敗にします。検索条件を変えても結果がまったく同じになりうる画面では、変化が起きないのでタイムアウトします。その場合は「読み込み中」の表示が消えるのを待つなど、別の目印と組み合わせます。`[data-row]`や`#search-button`は例なので、対象画面の要素に合わせて書き換えてください。
 
 `MutationObserver`を使う場合も、更新のたびに即判定せず、短いdebounceを入れます。描画途中の一瞬を拾うと、行数だけ合って中身が古いという失敗が起きます。
 
@@ -154,8 +191,8 @@ async function runQueue(tasks) {
   const failed = [];
 
   while (queue.length > 0) {
-    const task = queue.shift();
     if (await shouldStop()) break;
+    const task = queue.shift();
 
     try {
       await runWithTimeout(task, 30_000);
@@ -176,16 +213,31 @@ async function runQueue(tasks) {
 }
 ```
 
+`shouldStop()`（ユーザーが停止ボタンを押したか）、`markTaskDone()`（完了の記録）、`saveCheckpoint()`（途中経過を`chrome.storage.local`へ保存）は、拡張機能ごとに用意する関数です。1件ずつ`saveCheckpoint()`するので、途中でChromeが閉じても、残りのキューから再開できます。
+
 タイムアウト時は、開いたタブを閉じる、処理中フラグを保存する、手動停止を優先する、といった後片付けも必要です。
 
 ```js
 async function runWithTimeout(task, timeoutMs) {
-  return Promise.race([
-    runTask(task),
-    new Promise((_, reject) => setTimeout(() => reject(new Error('timeout')), timeoutMs))
-  ]);
+  const controller = new AbortController();
+  let timer;
+  try {
+    return await Promise.race([
+      runTask(task, controller.signal),
+      new Promise((_, reject) => {
+        timer = setTimeout(() => {
+          controller.abort();
+          reject(new Error('timeout'));
+        }, timeoutMs);
+      })
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 ```
+
+`Promise.race`は、先に終わった方の結果を返すだけで、負けた側の処理を止めません。そのままだと、タイムアウトした`runTask`が裏で動き続け、再試行と同時に同じ画面を操作してしまいます。そこで`AbortController`で中止の合図を出し、`runTask`の中では区切りごとに`signal.aborted`を見て処理をやめるようにします。成功したときは`clearTimeout`でタイマーも片付けます（2026年12月、Node.jsで動きを確かめました）。
 
 ## 監査ログはUI文言ではなく構造化データで残す
 
@@ -289,6 +341,12 @@ Chrome拡張機能の業務取得は、DOMを読む処理よりも、失敗し�
 - 監査ログは構造化し、機密情報は残さない
 - GAS送信はLockService、requestId、recordKeyで二重登録を防ぐ
 - actionバッジで実行状態を常時見えるようにする
+
+**使う場面と、向かない場面**
+
+- 使う場面：社内システムや自分のアカウントの画面に、CSV出力やAPIがなく、画面からしか取れないデータを、許可を得て定期的に記録したいとき
+- 向かない場面：対象サービスにAPIやCSV出力があるとき。画面の作りが変わると壊れるので、まずそちらを使います。また、利用規約で自動取得が禁じられているサイトや、他人のデータを集める用途には使いません
+- 取得件数が少なく、たまにしか使わないなら、手作業でCSVに書き出すほうが保守の手間が少なく済みます
 
 このあたりを最初から入れておくと、運用後に「止まった」「同じデータが増えた」「どこまで終わったか分からない」という問題をかなり減らせます。
 

@@ -5,13 +5,21 @@ slug: "tkinter-thread-after-log"
 tags: ["Python", "tkinter", "threading", "UIフリーズ防止", "ログ表示", "Windows"]
 description: "tkinterアプリで画像一括処理などの重い処理を実行するときに、threading.Threadで処理を逃がし、root.afterで安全にログ更新する実装パターンです。"
 date: "2026-06-23"
+updated: "2026-12-23"
 ---
 
 <Term>tkinter</Term>で画像変換やファイル一括処理のツールを作ると、処理中にウィンドウが固まることがあります。
 
-原因は、ボタンのクリックイベント内で重い処理を直接実行し、tkinterのイベントループを止めてしまうことです。
+原因は、ボタンのクリックイベント内で重い処理を直接実行し、tkinterのイベントループ（画面の再描画やクリックを順に処理し続ける仕組み）を止めてしまうことです。
 
-この記事では、重い処理を<Term>threading</Term>で別スレッドへ逃がし、ログ表示やボタン状態の更新は `root.after` でメインスレッドへ戻す実装パターンを整理します。
+この記事では、重い処理を<Term>threading</Term>で別スレッドへ逃がし、ログ表示やボタン状態の更新は `root.after` でメインスレッドへ戻す実装パターンを整理します。記事のコードは、貼ってそのまま動く形にしています。
+
+**この記事の前提**
+
+- 対象：tkinterで一括処理ツールを作っていて、処理中に「応答なし」になって困っている人
+- 必要なもの：Python 3（標準の tkinter と threading だけを使い、追加のライブラリは不要）
+- 動かす場所：`.py` ファイルに保存して `python ファイル名.py` で起動します
+- 確認した時期：2026年12月。Windows 11 と Python 3.12（python.org 版）で動かして確かめました
 
 ## 課題
 
@@ -23,9 +31,9 @@ tkinterのボタン処理内で、次のような処理を直接回すとUIが�
 - 外部コマンド実行
 - 長いループ処理
 
-処理中はウィンドウが「応答なし」になり、ログ欄も更新されません。
+処理中はウィンドウが「応答なし」になり、ログ欄も更新されません。ボタンの処理が終わるまで、メインスレッドがイベントループに戻れないためです。
 
-一方で、別スレッドからtkinterのウィジェットを直接操作するのも危険です。不安定なクラッシュや表示崩れの原因になります。
+一方で、別スレッドからtkinterのウィジェットを直接操作するのも危険です。tkinterは、画面の部品をメインスレッド（`tk.Tk()` を作って `mainloop()` を回しているスレッド）から扱う前提で作られており、ほかのスレッドから直接触ると、環境によっては例外や表示の乱れの原因になります。
 
 ## 解決策
 
@@ -38,22 +46,39 @@ tkinterのボタン処理内で、次のような処理を直接回すとUIが�
 
 この形にすると、処理中もログを流しながら、UIフリーズを避けられます。
 
+<figure>
+  <img src="/articles/python-windows/tkinter-thread-after-log/thread-after-timeline.png" alt="ボタンを押してからの流れを時間の順に並べた図。上は、ボタンの処理の中で重い処理を回したとき、メインスレッドが処理の間ずっとふさがり、再描画もログ表示もできない様子。下は、重い処理を作業スレッドへ逃がしたとき、メインスレッドは再描画やクリックに反応し続け、作業スレッドが1件終わるごとに root.after でログの表示を頼み、最後に root.after で完了処理を頼む様子" />
+  <figcaption>上は重い処理をそのまま回したとき、下は別スレッドへ逃がしたときです。作業スレッドは画面に直接さわらず、root.after で表示を頼むだけにします。</figcaption>
+</figure>
+
 ## 実装例
+
+次のコードを1つの `.py` ファイルとして保存すると、そのまま動きます。`heavy_process` は重い処理の代わりで、1件に1秒かかるようにしています。処理対象のファイル名は架空のものです。
 
 ```python
 import threading
+import time
 import tkinter as tk
 from tkinter import ttk, messagebox
 from tkinter.scrolledtext import ScrolledText
 
+
+def heavy_process(path):
+    """重い処理の代わり。1件に1秒かかるものとする。"""
+    time.sleep(1)
+    if path.endswith(".bad"):
+        raise ValueError("読み込めない形式です")
+
+
 class App:
-    def __init__(self, root):
+    def __init__(self, root, targets):
         self.root = root
+        self.targets = targets
 
         self.run_button = ttk.Button(root, text="変換実行", command=self.on_run)
-        self.run_button.pack()
+        self.run_button.pack(pady=8)
 
-        self.log_text = ScrolledText(root, state="disabled")
+        self.log_text = ScrolledText(root, height=12, state="disabled")
         self.log_text.pack(fill="both", expand=True)
 
     def log(self, message):
@@ -68,7 +93,7 @@ class App:
 
         thread = threading.Thread(
             target=self._worker,
-            args=(self.targets,),
+            args=(list(self.targets),),
             daemon=True,
         )
         thread.start()
@@ -94,7 +119,34 @@ class App:
     def _done(self, success):
         self.run_button.configure(state="normal")
         messagebox.showinfo("完了", f"すべての処理が完了しました。（成功 {success}件）")
+
+
+if __name__ == "__main__":
+    root = tk.Tk()
+    root.title("別スレッド処理の例")
+    root.geometry("420x320")
+    # 架空の処理対象（最後の1件はわざと失敗させる）
+    App(root, ["sample_01.png", "sample_02.png", "sample_03.png", "sample_04.bad"])
+    root.mainloop()
 ```
+
+「変換実行」を押すと、ボタンが押せなくなり、ログ欄に次のように1行ずつ流れれば成功です。処理中もウィンドウを動かしたり、大きさを変えたりできます。
+
+```text
+処理開始
+sample_01.png を処理中...
+sample_01.png 完了
+sample_02.png を処理中...
+sample_02.png 完了
+sample_03.png を処理中...
+sample_03.png 完了
+sample_04.bad を処理中...
+失敗: sample_04.bad（読み込めない形式です）
+```
+
+最後に「すべての処理が完了しました。（成功 3件）」のメッセージが出て、ボタンが元に戻ります。実際のツールでは、`heavy_process` を画像変換などの本物の処理に差し替えます。
+
+`args=(list(self.targets),)` で対象の一覧をコピーして渡しているのは、処理中に画面側で一覧が変わっても、作業スレッドが見ている一覧に影響しないようにするためです。
 
 ## なぜroot.afterを使うのか
 
@@ -110,23 +162,34 @@ class App:
 - 進捗バーを更新する
 - エラー内容を表示する
 
+なお、`root.after` を別スレッドから呼ぶこの形は、Windows の python.org 版 Python のように、スレッドに対応した Tcl/Tk（tkinter の土台）で動かす前提です。この前提に頼りたくない場合や、ログが大量に出る場合は、作業スレッドは `queue.Queue` にメッセージを入れるだけにし、メインスレッドが `root.after(100, ...)` で定期的にキューを取り出して表示する形にすると、より確実です。
+
 ## 実装のポイント
 
 ### daemon=Trueにする
 
-`daemon=True` にしておくと、ウィンドウを閉じたときにバックグラウンドスレッドだけが残り続ける状態を避けやすくなります。
+`daemon=True` にしておくと、ウィンドウを閉じたときにバックグラウンドスレッドだけが残り続け、プログラムが終わらない状態を避けられます。
 
-長時間処理でキャンセル対応を厳密に作る場合は、終了フラグも組み合わせます。
+ただし、daemonのスレッドは、プログラムが終わるときに途中で打ち切られます。この環境で処理の途中にウィンドウを閉じたところ、作業スレッドは次の `root.after` の呼び出しで止まったままになり、プログラムの終了とともに打ち切られました。ファイルを書いている途中で打ち切られると、中途半端なファイルが残ることがあります。
+
+長時間処理でキャンセル対応を厳密に作る場合は、`threading.Event` などの終了フラグを作業スレッドが1件ごとに確かめ、閉じるときはフラグを立ててから終了を待つ形にします。
 
 ### 実行中はボタンを無効化する
 
 一括処理中にもう一度ボタンを押されると、同じファイルへ同時に処理が走る可能性があります。
 
-処理開始時に `state="disabled"`、完了時に `state="normal"` へ戻すだけでも、二重実行の事故を減らせます。
+処理開始時に `state="disabled"`、完了時に `state="normal"` へ戻すだけでも、二重実行の事故を減らせます。ボタンを戻す処理も画面の操作なので、作業スレッドから直接ではなく `_done` を `root.after` で呼んで行います。
 
 ### ログ欄は読み取り専用にする
 
 ログ欄は普段 `state="disabled"` にしておき、追記時だけ `normal` に切り替えると、利用者がログを誤編集しにくくなります。
+
+## 使う場面・向かない場面
+
+- 向いている：ファイルの読み書きや外部コマンドの実行など、待ち時間の多い処理を、画面を固めずに進めたいとき
+- 向いている：1件ずつ進み具合をログや進捗バーで見せたい一括処理
+- 向かない：Python の計算そのものが重い処理（大量の数値計算など）を速くしたいとき。別スレッドにしても画面は固まりにくくなりますが、計算自体は速くなりません。その場合は処理の書き方を見直すか、`multiprocessing` を検討します
+- 向かない：途中で確実に止める・やり直す必要がある長い処理。上の終了フラグの仕組みを先に作り込みます
 
 ## 関連記事
 
@@ -139,4 +202,3 @@ class App:
 tkinterで重い処理を扱う場合、処理本体とUI更新を分けることが重要です。
 
 重い処理は別スレッドで実行し、UI更新は必ず `root.after` 経由でメインスレッドへ戻す。このルールを固定しておくと、画像一括変換やファイル処理ツールでも、操作不能になりにくいUIを作れます。
-

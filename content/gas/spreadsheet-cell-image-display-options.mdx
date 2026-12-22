@@ -5,15 +5,23 @@ slug: "spreadsheet-cell-image-display-options"
 tags: ["GAS", "Googleスプレッドシート", "Google Drive", "画像表示", "IMAGE関数"]
 description: "GASでDrive保存済み画像をGoogleスプレッドシートのセルへ表示・リンクする3方式、CellImage、IMAGE関数、HYPERLINKの違いと選び方を解説します。"
 date: "2026-06-17"
+updated: "2026-12-23"
 ---
 
 ## はじめに
 
 <Term>Google Apps Script</Term>で、<Term query="Google Drive">Google Drive</Term>へ保存した写真を<Term>Googleスプレッドシート</Term>の管理表に表示したいことがあります。
 
-このとき「セルをクリックしたら画像がポップアップで拡大される」と期待されることがありますが、Googleスプレッドシートのセル画像には、そのような標準の拡大ポップアップ機能はありません。
+このとき「セルをクリックしたら画像がポップアップで拡大される」と期待されることがありますが、Googleスプレッドシートのセル内の画像には、クリックで拡大表示する標準の機能は見当たりません（2026年12月時点で確認できた範囲）。
 
-実務では、目的に合わせて次の3方式から選びます。
+実務では、目的に合わせて次の3方式から選びます。この記事では、それぞれの見え方と、Drive の写真を表示するときのURLの使い分けをまとめます。
+
+**この記事の前提**
+
+- 対象：GASで Drive に保存した写真を、スプレッドシートの一覧表から確認できるようにしたい人
+- 必要なもの：Googleアカウント、写真を置いた Drive のフォルダ、写真の共有設定を変えられる権限
+- 動かす場所：スプレッドシートの「拡張機能 → Apps Script」で開くエディタにコードを貼り、関数を選んで実行します
+- 確認した時期：2026年12月。Drive の画像URLの扱いは Google 側の変更で変わることがあります
 
 ## 3方式の比較
 
@@ -23,7 +31,12 @@ date: "2026-06-17"
 | `=IMAGE("URL")` | セル内に画像 | 拡大なし | 一覧でサムネイルを見たい |
 | `=HYPERLINK("URL","写真を見る")` | テキストリンク | 別タブで画像を開く | 一覧を軽くし、詳細はクリックで見たい |
 
-セル内にサムネイルを出すなら`IMAGE`関数、クリックして原寸に近い画像を確認したいなら`HYPERLINK`が扱いやすいです。
+<figure>
+  <img src="/articles/gas/spreadsheet-cell-image-display-options/cell-image-compare.png" alt="CellImage、IMAGE関数、HYPERLINKの3方式で、セルの見え方とクリックしたときの動きを並べたイメージ図" />
+  <figcaption>画面のイメージ図です。①と②はセルの中に写真が出ますが、クリックしても拡大しません。③は文字のリンクだけですが、クリックすると別タブで大きく見られます。</figcaption>
+</figure>
+
+セル内にサムネイル（縮小した画像）を出すなら`IMAGE`関数、クリックして原寸に近い画像を確認したいなら`HYPERLINK`が扱いやすいです。
 
 ## 方式1: CellImageを使う
 
@@ -41,9 +54,9 @@ function setCellImage_(sheet, row, col, url, alt) {
 }
 ```
 
-一見便利ですが、行高が小さいと画像が潰れて見えます。また、クリックで拡大する機能はありません。
+数式ではなく「画像そのもの」がセルの値になるのが特徴です。一方で、行の高さが小さいと画像が小さく縮んで見えにくくなります。また、クリックで拡大する機能はありません。
 
-Drive画像URLとの相性で表示されないこともあるため、確実性を優先するなら`IMAGE`関数や`HYPERLINK`も検討します。
+`setSourceUrl()` に渡すURLは、誰でも開ける公開URLである必要があります。Drive の画像URLでは、共有設定やURLの形によって表示されないことがあるため、確実性を優先するなら`IMAGE`関数や`HYPERLINK`も検討します。
 
 ## 方式2: IMAGE関数を使う
 
@@ -56,11 +69,13 @@ function setImageFormula_(sheet, row, col, fileId) {
 }
 ```
 
-Drive画像を表示する場合は、`uc?export=view`ではなくthumbnail URLを使います。
+Drive画像を表示する場合は、`uc?export=view`ではなくthumbnail URLを使います。`uc?export=view` は以前よく使われていた形ですが、2024年の初めごろから、埋め込むと表示されないという報告が多くあります（詳しくは[thumbnail URLの記事](/articles/gas/drive-image-thumbnail-url)）。
 
 ```text
 https://drive.google.com/thumbnail?id=FILE_ID&sz=w1000
 ```
+
+`FILE_ID` は Drive のファイルID（共有リンクの `/d/` と `/view` の間の文字列）、`sz=w1000` は「幅1000ピクセルまでの大きさで返す」という指定です。
 
 写真を一覧で見ながら確認したい管理表では便利です。ただし、画像を見やすくするには行高や列幅を広げる必要があり、件数が多い表では一覧性が下がります。
 
@@ -79,6 +94,28 @@ function setPhotoLink_(sheet, row, col, fileId) {
 
 商品管理表、受付一覧、作業履歴のように件数が増える表では、`HYPERLINK`のほうが運用しやすいことがあります。
 
+## 3方式をまとめて試す
+
+上の3つの関数と一緒に、次の関数を Apps Script のエディタへ貼ります。`fileId` には、Drive に置いたテスト用の写真のファイルIDを入れてください（下の値は架空です）。写真は先に「リンクを知っている全員が閲覧可」にしておきます。
+
+```javascript
+function testPhotoCells() {
+  const fileId = '1AbCdEfGhIjKlMnOpQrStUvWxYz012345'; // 架空のファイルID。自分の写真のIDに置き換える
+  const sheet = SpreadsheetApp.getActiveSheet();
+
+  sheet.getRange('A1:C1').setValues([['CellImage', 'IMAGE関数', 'HYPERLINK']]);
+  sheet.setRowHeight(2, 120);      // 写真が見えるよう2行目を高くする
+  sheet.setColumnWidths(1, 2, 160); // A列とB列を広げる
+
+  const thumbUrl = 'https://drive.google.com/thumbnail?id=' + encodeURIComponent(fileId) + '&sz=w1000';
+  setCellImage_(sheet, 2, 1, thumbUrl, 'テスト写真');
+  setImageFormula_(sheet, 2, 2, fileId);
+  setPhotoLink_(sheet, 2, 3, fileId);
+}
+```
+
+エディタ上部の関数の選択欄で `testPhotoCells` を選んで「実行」を押し、初回は権限の承認を行います。開いているシートの B2 に写真のサムネイル、C2 に「写真を見る」のリンクが出れば成功です。A2 は、URLや共有設定によっては写真が出ないことがあり、その違いがそのまま方式1の注意点になります。
+
 ## 選び方
 
 - セル内で常に写真を見たい: `IMAGE`関数
@@ -91,13 +128,13 @@ function setPhotoLink_(sheet, row, col, fileId) {
 
 ## 共有設定とURLの注意点
 
-どの方式でも、表示する画像にアクセスできる必要があります。GASで作成したファイルなら、必要に応じて<Term>DriveApp</Term>で共有設定を付けます。
+どの方式でも、表示する画像にアクセスできる必要があります。`IMAGE`関数や`CellImage`は、見ている人のログイン情報ではなく Google 側から画像を取りに行くため、写真を自分だけが見られる状態のままだと表示されません。GASで作成したファイルなら、必要に応じて<Term>DriveApp</Term>で共有設定を付けます。
 
 ```javascript
 file.setSharing(DriveApp.Access.ANYONE_WITH_LINK, DriveApp.Permission.VIEW);
 ```
 
-ただし、機密写真を扱う場合は、`ANYONE_WITH_LINK`にしてよいかを必ず確認してください。
+ただし、機密写真を扱う場合は、`ANYONE_WITH_LINK`にしてよいかを必ず確認してください。組織のアカウントでは、管理者の設定で外部へのリンク共有自体ができないこともあります。
 
 また、セル内表示に使うURLはthumbnail URLにします。
 
@@ -112,6 +149,12 @@ https://drive.google.com/file/d/FILE_ID/view
 ```
 
 表示用と確認用のURLを分けると、Webアプリ側のプレビューにも同じ考え方を流用できます。
+
+## 使う場面・使わない場面
+
+- 使う場面：写真の枚数が数十〜数百件程度の管理表で、行ごとに写真を確認したいとき
+- 使わない場面：写真を「リンクを知っている全員」に公開できないとき。`IMAGE`関数では表示できないため、`HYPERLINK`で Drive の表示ページを開き、Drive 側の権限で見せる形にします
+- 使わない場面：写真を大きく並べて見比べたいとき。スプレッドシートより、GASの<Term>Webアプリ</Term>で一覧画面を作るほうが見やすくなります
 
 ## 関連記事
 

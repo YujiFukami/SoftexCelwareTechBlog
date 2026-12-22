@@ -5,38 +5,51 @@ slug: "switch-show-hide-col-by-button"
 tags: ["Excel VBA", "汎用プロシージャ", "フォームコントロール", "Application.Caller", "TopLeftCell", "列表示切替", "Shape"]
 description: "Excel VBAでフォームコントロールボタンの配置セル範囲を取得し、その範囲の列を表示/非表示に切り替える汎用プロシージャを解説します。"
 date: "2026-07-03"
-updated: "2026-12-19"
-image: "/articles/vba/switch-show-hide-col-by-button/workflow.jpg"
+updated: "2026-12-23"
+image: "/articles/vba/switch-show-hide-col-by-button/workflow.png"
 ---
 
 ## 概要
 
 `SwitchShowHideColByButton`は、<Term>Excel VBA</Term>でクリックされた<Term>フォームコントロールのボタン</Term>を取得し、そのボタンが置かれているセル範囲をもとに列の表示/非表示を切り替える汎用<Term>プロシージャ</Term>です。
 
-横長のスケジュール表や管理表では、「区分別時間だけ表示する」「時間帯別の列だけ開く」「シフト表示を一時的に隠す」といった操作がよく出てきます。ボタンごとに `Columns("J:M").Hidden = True` のような処理を書くと、列構成が変わるたびにVBAコードを直す必要があります。
+横長の予定表や管理表では、「明細の列だけ開く」「月別の列を一時的に隠す」といった操作がよく出てきます。ボタンごとに `Columns("J:M").Hidden = True` のような処理を書くと、列構成が変わるたびにVBAコードを直す必要があります。
 
-この方法では、列番号をコードに固定せず、ボタンの配置範囲そのものを対象範囲として使います。見た目と処理範囲が一致するため、あとから修正しやすいExcelツールにできます。
+この方法では、列番号をコードに固定せず、ボタンの配置範囲そのものを対象範囲として使います。たとえばボタンをB〜E列の上に置けば、押すたびにC〜E列が隠れたり出たりします（B列は見出し用に残します）。見た目と処理範囲が一致するため、あとから修正しやすいExcelツールにできます。
+
+**この記事の前提**
+
+- 対象：横長の表で、列のまとまりをボタン1つで隠したり出したりしたい人
+- 必要なもの：Windows版Excel（マクロ有効ブック .xlsm）と、ボタンを置くための「開発」タブ
+- 動かす場所：コードは標準モジュールに貼り、シート上のフォームコントロールのボタンに「マクロの登録」で割り当てます
+- 確認した時期：2026年12月、Microsoft 365のExcel（Windows）
 
 ## 使う場面
 
-- スケジュール表や勤務表で、必要な列グループだけ表示したい
+- 予定表や管理表で、必要な列のまとまりだけ表示したい
 - 横長の管理表で、不要な列を一時的に隠したい
 - 複数の表示切替ボタンで、同じ処理を使い回したい
 - ボタンごとのVBAコードを1行にして、実処理を共通化したい
 - 列構成の変更に強い業務用Excelツールにしたい
 
+向かない場面もあります。
+
+- 行の表示/非表示を切り替えたい：このコードは列専用です
+- シートを保護している：保護の設定で「列の書式設定」を許可していないと列の表示切替ができないため、許可するか、マクロの中で一時的に保護を解除する処理が別に必要です
+- 見出しの左端列も含めて、まとめて完全に隠したい：左端列を残す設計なので、Excel標準の「グループ化（アウトライン）」の方が向いています
+
 ## 処理イメージ図
 
 <figure>
-  <a href="/articles/vba/switch-show-hide-col-by-button/workflow.jpg" target="_blank" rel="noopener noreferrer">
-    <img src="/articles/vba/switch-show-hide-col-by-button/workflow.jpg" alt="ボタンの配置範囲から列の表示非表示を切り替えるExcel VBA汎用プロシージャの処理フロー" className="h-auto w-full" />
+  <a href="/articles/vba/switch-show-hide-col-by-button/workflow.png" target="_blank" rel="noopener noreferrer">
+    <img src="/articles/vba/switch-show-hide-col-by-button/workflow.png" alt="B〜E列の上に置いた明細ボタンを押すとC〜E列が隠れる様子と、ボタンの左上・右下のセルから対象列を決める流れ" className="h-auto w-full" />
   </a>
-  <figcaption>ボタンの配置範囲をそのまま列表示切替の対象範囲として使うことで、ボタンごとの個別処理を最小化できます。</figcaption>
+  <figcaption>ボタンの左上と右下のセルから対象の列を決めるので、ボタンごとのマクロは1行で済みます（表の値は架空の例です）。</figcaption>
 </figure>
 
 ## 動作デモ
 
-実際にボタンをクリックすると、ボタンが置かれている列グループだけが表示/非表示に切り替わります。列範囲をコード側で固定していないため、ボタンの配置を見れば「どの範囲を切り替えるのか」が分かりやすくなります。
+実際にボタンをクリックすると、ボタンが置かれている列のまとまりだけが表示/非表示に切り替わります。列範囲をコード側で固定していないため、ボタンの配置を見れば「どの範囲を切り替えるのか」が分かりやすくなります。
 
 <video controls preload="metadata" className="w-full rounded border border-gray-200">
   <source src="/articles/vba/switch-show-hide-col-by-button/demo.mp4" type="video/mp4" />
@@ -59,11 +72,19 @@ image: "/articles/vba/switch-show-hide-col-by-button/workflow.jpg"
 
 <CopyCode language="vba" filename="使用例" src="/articles/vba/switch-show-hide-col-by-button/usage.bas" />
 
-例えば「区分別時間表示切替」「時間帯別表示切替」「シフト表示切替」のボタンがあっても、個別処理の中身はすべて `Call SwitchShowHideColByButton` だけです。実際にどの列を切り替えるかは、押されたボタンの配置範囲から判定します。
+試すときは次の順に進めます。
+
+1. 下の「コピー可能な実装コード」を、新しい標準モジュールに貼り付ける（使用例の3つのSubも含まれています）
+2. シートのB1〜F1あたりに、見出しや仮の値を入れておく
+3. 「開発」タブ →「挿入」→「ボタン（フォームコントロール）」を選び、**Altキーを押しながら**B1からE3までドラッグする（Altを押すと、ボタンの端がセルの境目にぴったり合います）
+4. 「マクロの登録」画面で`表示切替_明細列`を選んで「OK」を押す
+5. ボタンを押すとC〜E列が隠れ、もう一度押すとC〜E列が戻れば成功です
+
+ボタンを2つ、3つと増やしても、割り当てるプロシージャの中身はすべて `Call SwitchShowHideColByButton` だけです。実際にどの列を切り替えるかは、押されたボタンの配置範囲から判定します。
 
 ## コピー可能な実装コード
 
-下のコードは、`SwitchShowHideColByButton`、クリックされたボタンを取得する`GetButtonPushed`、指定名の図形を取得する`GetShapeByName`をまとめたものです。
+下のコードは、`SwitchShowHideColByButton`、クリックされたボタンを取得する`GetButtonPushed`、指定名の図形を取得する`GetShapeByName`、使用例のSubをまとめたものです。
 
 <CopyCode language="vba" filename="SwitchShowHideColByButton.bas" src="/articles/vba/switch-show-hide-col-by-button/SwitchShowHideColByButton.bas" />
 
@@ -73,12 +94,12 @@ image: "/articles/vba/switch-show-hide-col-by-button/workflow.jpg"
 
 ```vba
 Dim StartCell As Range: Set StartCell = Button.TopLeftCell
-Dim EndCell   As Range: Set EndCell = Button.BottomRightCell.Offset(-1, -1)
+Dim EndCell   As Range: Set EndCell = Button.BottomRightCell.Offset(0, -1)
 ```
 
-`TopLeftCell`は、ボタン左上が重なっているセルを返します。`BottomRightCell`は、ボタン右下が重なっているセルを返します。つまり、ボタンをどの<Term>Range</Term>の上に置くかによって、処理対象の列範囲を変えられます。
+`TopLeftCell`は、ボタンの左上の角があるセルを返します。`BottomRightCell`は、ボタンの右下の角があるセルを返します。つまり、ボタンをどの<Term>Range</Term>の上に置くかによって、処理対象の列範囲を変えられます。
 
-`EndCell`で`Offset(-1, -1)`しているのは、ボタンの右下判定が隣のセルにずれることがあるため、実際に対象にしたい範囲へ寄せるためです。図形や結合セルの配置によって最適な補正は変わるため、実装後に一度対象列が正しく切り替わるか確認します。
+`EndCell`で`Offset(0, -1)`して1列左へ戻しているのは、ボタンの右端をセルの境目にぴったり合わせると、`BottomRightCell`が右隣の列のセルを返すためです。この環境（2026年12月）では、B1〜E3にぴったり合わせたボタンの`BottomRightCell`はF4でした。そこから1列左のE列までを対象にしています。行はずらしていません。列の表示切替には行は関係しないためです。
 
 表示/非表示の切り替えは、次の条件で判断しています。
 
@@ -88,15 +109,19 @@ If StartCell.Offset(0, 1).EntireColumn.Hidden = True Then
 
 左端列ではなく、1列右の列を見ています。これは、左端列を見出しや再表示のための目印として残す設計にしているためです。非表示状態ならボタン範囲全体を表示し、表示状態なら左端列を残して右側だけを非表示にします。
 
+列を隠すと、ボタンも一緒に細くなります。それでも次に押したときに元の範囲を表示できるのは、`BottomRightCell`が隠れた列の右隣のセルを返し続けるためです（ボタンの「プロパティ」が「セルに合わせて移動やサイズ変更をする」の場合）。
+
 クリックされたボタンの取得には、`Application.Caller`を使います。フォームコントロールボタンにマクロを割り当てて実行すると、`Application.Caller`から押されたボタンの名前を取得できます。ただし、そのままでは文字列なので、`GetShapeByName`で<Term>Shape</Term>として取得し、`DrawingObject`で`Button`として扱います。
 
 ## 注意点
 
-- このコードは、ワークシート上の<Term>フォームコントロールのボタン</Term>を前提にしています。ActiveXボタンでは取得方法が変わる場合があります。
-- ボタンは、切り替えたい列範囲の上に分かりやすく配置します。配置がずれると、意図しない列が対象になることがあります。
+- このコードは、ワークシート上の<Term>フォームコントロールのボタン</Term>を前提にしています。ActiveXのボタンはクリック時の仕組みが違い、`Application.Caller`からボタン名を取る前提が成り立たないため、そのままでは使えません。
+- ボタンの端は、Altキーを押しながらドラッグして、セルの境目に合わせます。右端が対象の最終列の内側に入っていると、`BottomRightCell`がその列自体を返すため、最後の1列が切替の対象から外れます。
+- ボタンの書式設定の「プロパティ」は「セルに合わせて移動やサイズ変更をする」にしておきます（この環境では、新しく置いたボタンは最初からこの設定でした）。「セルに合わせて移動やサイズ変更をしない」で試すと、列を隠してもボタンが同じ位置に残り、次に押したときの範囲がずれて正しく戻せませんでした。
 - 左端列を残す設計にしているため、完全に隠したい列と、再表示のために残す列を事前に決めておきます。
-- 結合セルや図形サイズによって、`TopLeftCell`や`BottomRightCell`の取得結果が想定とずれることがあります。
+- 結合セルの上に置いた場合も、`TopLeftCell`や`BottomRightCell`の取得結果が想定とずれることがあります。置いたあとに一度、対象列が正しく切り替わるか確認します。
 - `Application.Caller`は、ボタンに割り当てたマクロとして実行された場合を前提にしています。VBEからF5で実行したり、別のマクロから呼んだりした場合は、`GetButtonPushed`が`Nothing`を返し、`SwitchShowHideColByButton`は何もせずに終了します（2026年12月19日の修正で、型が一致しませんエラー（13）で止まらないようにしました）。
+- 以前のコードは`BottomRightCell.Offset(-1, -1)`としていたため、ボタンが1行目の内側に収まっている（下端が2行目に届いていない）と、エラー1004（アプリケーション定義またはオブジェクト定義のエラー）で止まりました。2026年12月23日に`Offset(0, -1)`へ直しています。
 
 ## 関連記事
 
@@ -108,6 +133,6 @@ If StartCell.Offset(0, 1).EntireColumn.Hidden = True Then
 
 ## 軽いまとめ
 
-VBAの汎用化は、難しい設計だけではありません。今回のように、ボタンの配置範囲を処理対象として使うだけでも、コード量を減らし、保守しやすいExcelツールにできます。
+VBAの汎用化は、難しい設計だけではありません。ボタンの配置範囲を処理対象として使うだけでも、コード量を減らし、保守しやすいExcelツールにできます。
 
-特に横長のスケジュール表や管理表では、表示切替の仕組みを共通化しておくと、列構成の変更やボタン追加にかなり強くなります。見た目の配置と処理対象を一致させる、小さくても実務で効く設計です。
+特に横長の予定表や管理表では、表示切替の仕組みを共通化しておくと、列構成の変更やボタン追加にかなり強くなります。見た目の配置と処理対象を一致させる、小さくても実務で効く設計です。
