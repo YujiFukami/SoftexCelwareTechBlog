@@ -5,25 +5,38 @@ slug: "pglite-supabase-rls-testing"
 tags: ["PGlite", "Supabase", "PostgreSQL", "RLS", "テスト"]
 description: "PGliteに認証ロールとauth.uid()の最小モデルを用意し、本人だけがデータを参照できることを検証します。管理者でテストしてRLSを見逃す落とし穴と検証範囲も説明します。"
 date: "2026-10-28"
+updated: "2026-12-23"
 ---
 
-DB関数を修正するたびに本番のデータで試すのは避けたいものです。<Term>PGlite</Term>を使うと、Node.jsからPostgreSQLのエンジンを動かし、SQLや行単位のアクセス制御をローカルで確認できます。
+DB関数を修正するたびに本番のデータで試すのは避けたいものです。<Term>PGlite</Term>を使うと、Node.jsからPostgreSQLのエンジンを動かし、SQLや行単位のアクセス制御（RLS：行ごとに「誰が読めて、誰が書けるか」を決める仕組み）をローカルで確認できます。Dockerも、PostgreSQLのインストールも要りません。
 
-ここでは<Term>Supabase</Term>の認証を最小限だけ模したテスト環境を作ります。本物のログインやHTTP APIを再現するものではなく、SQL側の権限判定を検証するための環境です。
+ここでは<Term>Supabase</Term>の認証を最小限だけ模したテスト環境を作り、「本人の行だけが見え、他人の行には書き込めない」ことを確かめます。本物のログインやHTTP APIを再現するものではなく、SQL側の権限判定を検証するための環境です。
+
+**この記事の前提**
+
+- 対象：SupabaseのテーブルにRLSのポリシーを書いていて、変更のたびに手元で正しさを確かめたい人
+- 必要なもの：Node.js 18以降（`import`と、トップレベルの`await`を使います）、SQLとRLSの基本的な知識
+- 動かす場所：手元の作業用フォルダで、Node.jsのスクリプトとして実行します
+- 確認した時期：2026年12月。`@electric-sql/pglite` 0.6系で、下のコードが通ることを確かめました
 
 ## 作業用フォルダに導入する
+
+空のフォルダで次を実行し、PGliteを入れます。
 
 ~~~bash
 npm init -y
 npm install @electric-sql/pglite
-node test-rls.mjs
 ~~~
 
-プロジェクトへ継続導入するなら、テスト用の開発依存としてlockfileと一緒に管理します。[PGlite公式ガイド](https://pglite.dev/docs/)には、メモリ内DBとパラメーター付きクエリの基本が載っています。
+次の節のコードを`test-rls.mjs`として同じフォルダに保存し、`node test-rls.mjs`で実行します。
+
+プロジェクトへ継続導入するなら、テスト用の開発依存（`npm install -D`）としてlockfileと一緒に管理します。[PGlite公式ガイド](https://pglite.dev/docs/)には、メモリ内DBとパラメーター付きクエリの基本が載っています。
 
 ## 管理者から一般ロールへ切り替えて確認する
 
-DBを初期化したユーザーのままでは、RLSを回避する権限でテストが通るおそれがあります。テスト対象のクエリは`authenticated`へ切り替えて実行します。次は独立して実行できる小さな例です。
+PGliteでDBを作った直後は、`postgres`という管理者（スーパーユーザー）として接続しています。この環境では、`current_user`が`postgres`で、スーパーユーザーの権限を持っていました（2026年12月）。管理者やテーブルの所有者には、RLSが原則として効きません。そのままテストすると、ポリシーが間違っていても全部の行が見えて、テストが通ってしまいます。
+
+そこで、テスト対象のクエリは、Supabaseでログイン済みの利用者に当たる`authenticated`ロールへ切り替えて実行します。次は、それだけで実行できる小さな例です。
 
 ~~~js
 import assert from "node:assert/strict";
@@ -70,21 +83,52 @@ try {
 }
 ~~~
 
-`SET LOCAL`とローカル設定はトランザクション終了時に戻ります。ユーザーIDはSQLへ文字列連結せず、パラメーターで渡します。実際のスキーマを読む場合は、`auth.users`や追加ロールなど、マイグレーションが必要とする部分だけテスト用に補います。
+すべての確認が通ると、`RLS checks passed`と表示されます。1つでも期待と違えば、`AssertionError`で止まります。
+
+コードの中身は次の通りです。
+
+| 部分 | していること |
+|---|---|
+| `auth.uid()` | Supabaseにある同名の関数のまね。設定値`request.jwt.claim.sub`から、ログイン中の利用者のIDを返す |
+| `asUser` | 1回のトランザクションの中だけ、利用者IDを設定し、`authenticated`ロールに切り替えてSQLを流す |
+| 3つの`assert` | 自分の行だけ見える／他人の行は見えない／他人のIDでは追加できない、の3点を確かめる |
+
+`SET LOCAL`と、`set_config`の第3引数を`true`にした設定は、トランザクション終了時に戻ります。そのため、次のテストに前の利用者の状態が残りません。ユーザーIDはSQLへ文字列連結せず、パラメーター（`$1`）で渡します。
+
+実際のスキーマを読み込んで試す場合は、`auth.users`テーブルや追加のロールなど、マイグレーションのSQLが必要とする部分だけをテスト用に補います。
 
 ## 成功だけでなく拒否もテストする
 
-本人の取得・追加に加え、他人への追加、本人確認引数のすり替え、未認証、RPC途中失敗後のデータを確認します。他人の行へのUPDATEは例外ではなく「更新0件」になる場合もあるので、結果とDB内容の両方を検査します。
+本人の取得・追加に加え、次のような「失敗すべき操作」も確かめます。
 
-テストが本当に権限の欠落を検出できるか、使い捨てDBでポリシーを外し、拒否テストが失敗することも確認します。[PostgreSQLのRLS仕様](https://www.postgresql.org/docs/current/ddl-rowsecurity.html)にある管理者・所有者の例外を理解しておくことが重要です。
+- 他人のIDでの追加
+- RPC（DB関数）の引数で、本人確認用のIDを他人のものにすり替えたとき
+- 未認証（利用者IDを設定しない）のとき
+- RPCが途中で失敗したあとに、データが半端に残っていないか
+
+他人の行へのUPDATEは、エラーにはならず「更新0件」で終わる場合もあります。結果の件数と、DBの中身の両方を検査します。
+
+テストが本当に権限の抜けを見つけられるかも確かめます。使い捨てのDBでポリシーをわざと緩め（たとえば`DROP POLICY own_notes ON public.notes;`のあと、誰にでも許す`CREATE POLICY open_all ON public.notes TO authenticated USING (true) WITH CHECK (true);`に差し替える）、拒否のテストが失敗することを見ます。[PostgreSQLのRLS仕様](https://www.postgresql.org/docs/current/ddl-rowsecurity.html)にある、管理者・テーブル所有者の例外を理解しておくことが大切です。
 
 ## 再現できる範囲を明記する
 
-PGliteの一つのインスタンスは単一接続です。SQL構文、関数の分岐、ロール別の可視性、巻き戻しは確認できますが、複数接続でのロック待ち、Supabase Authの実トークン、PostgREST、Realtime、実環境の拡張機能まで確認したことにはなりません。
+PGliteの一つのインスタンスは単一接続です。SQL構文、関数の分岐、ロール別の見え方、巻き戻しは確認できますが、次のものは確認したことになりません。
 
-ローカルで通過した後も、検証用Supabase環境でHTTP経由の権限と同時操作を確認します。どちらで何を確認したかを分けて残すと、テスト結果を誤解せずに引き継げます。
+- 複数の接続が同時に動いたときのロック待ち
+- Supabase Authが発行する本物のトークン
+- PostgREST（SupabaseのHTTP API）を通したときの動き
+- Realtimeや、本番の環境にある拡張機能
+
+ローカルで通過した後も、検証用のSupabase環境でHTTP経由の権限と同時操作を確認します。どちらで何を確認したかを分けて残すと、テスト結果を誤解せずに引き継げます。
+
+## 使う場面・使わない場面
+
+- 向いている：RLSのポリシーやDB関数を直したときに、数秒で「本人だけ見える・他人には書けない」を確かめたいとき。CIで毎回回すテストにも向きます
+- 向かない：同時に操作されたときの動きや、ログイン画面からの流れの確認。これは検証用のSupabaseで確かめます
+- 画面の見た目を確かめたいときは、[偽のSupabaseを立てる方法](/articles/nextjs/fake-supabase-puppeteer-logged-in-pages)が合います
 
 ## 関連記事
 
 - [Supabaseの作業切替をRPCで原子化する](/articles/nextjs/supabase-atomic-work-actions-rpc)
+- [偽のSupabaseを立てて、ログイン後の画面を本番に触れずにPuppeteerで検証する](/articles/nextjs/fake-supabase-puppeteer-logged-in-pages)
 - [GitHub ActionsとDependabotで継続検証する](/articles/codex/github-actions-dependabot-regression-checks)

@@ -5,17 +5,26 @@ slug: "text-rewrite-review-diff-page"
 tags: ["JavaScript", "HTML", "差分表示", "LCS", "Node.js", "文章校正"]
 description: "サービスの説明文などを欄ごとに書き直して見せるとき、どこを変えたかが分かるHTML1枚の確認ページを作る方法です。行と文字の2段のLCS差分、日本語の細切れ差分を読みやすくする工夫、採用した版の履歴をファイルへ保存する仕組みを説明します。"
 date: "2026-11-16"
+updated: "2026-12-23"
 ---
 
 サービスの説明文を欄ごとに書き直して確認してもらうとき、Markdownで「今の文章→新しい文章」と並べるだけでは、どこを変えたかが分かりにくく、貼り付けもしづらくなります。
 
-そこで、左右に並べて差分を色付けし、そのままコピーできる確認ページを作りました。ビルド不要のHTML 1枚で動きます。
+そこで、左右に並べて差分を色付けし、そのままコピーできる確認ページを作ります。ビルド不要のHTML 1枚で動き、採用した版の履歴も残せます。この記事では、その差分の計算の仕方、画面の作り、履歴の保存方法を説明します。
+
+**この記事の前提**
+
+- 対象：説明文や紹介文を何度も書き直し、どこを変えたかを自分や相手に確かめてもらいたい人
+- 必要なもの：ブラウザー（Chrome で確認）。履歴をファイルに保存する場合は <Term>Node.js</Term>（外部のパッケージは使いません）
+- 必要な知識：HTML と JavaScript の基本
+- 動かす場所：手元のパソコンのブラウザー。差分の関数は Node.js でもそのまま動きます
+- 確認した時期：2026年12月
 
 ## データの持ち方
 
-対象（サービス）ごとにデータファイル`data/<id>.js`を作り、`window.SERVICES.push({...})`の形で読み込みます。対象を足すときは、JSを1つ足して`<script src>`を1行足すだけです。存在しないファイルは`onerror="this.remove()"`で取り除きます。
+書き直す対象（サービスなど）ごとにデータファイル`data/<id>.js`を作り、`window.SERVICES.push({...})`の形で読み込みます。対象を足すときは、JSを1つ足して`<script src>`を1行足すだけです。存在しないファイルは`onerror="this.remove()"`で取り除きます。
 
-`fetch`を使わないので、`file://`で開いてもCORSの制限にかかりません。
+`fetch`を使わないので、`file://`で開いてもCORS（別の場所からの読み込みを制限するブラウザーの仕組み）の制限にかかりません。普通の`<script src>`での読み込みは、この制限の対象外だからです（`type="module"`のスクリプトは制限を受けるので使いません）。
 
 ## 差分は2段で計算する
 
@@ -26,16 +35,105 @@ date: "2026-11-16"
 
 日本語の文字単位の差分は、「の」「を」などの1〜2文字の一致で細切れになりがちです。変更にはさまれた2文字以下の一致は、変更として扱い直すと読みやすくなります。
 
+### 文字単位の差分の例
+
+次のコードは、2段目の「文字単位のLCS」と「短い一致のまとめ直し」の部分です。`char-diff.js`として保存し、`node char-diff.js`で実行すると、まとめる前と後の差分を表示します。消した文字を`[-…-]`、足した文字を`{+…+}`で表しています（確認ページでは、それぞれ赤と緑の色になります）。
+
+~~~js
+// a と b の文字単位の差分を [{ type: "same" | "del" | "add", text }] で返す
+function charDiff(a, b) {
+  const A = Array.from(a), B = Array.from(b);   // サロゲートペアの文字も1文字として扱う
+  const n = A.length, m = B.length;
+  // dp[i][j]：A の i 文字目以降と B の j 文字目以降の LCS の長さ
+  const dp = Array.from({ length: n + 1 }, () => new Array(m + 1).fill(0));
+  for (let i = n - 1; i >= 0; i--)
+    for (let j = m - 1; j >= 0; j--)
+      dp[i][j] = A[i] === B[j] ? dp[i + 1][j + 1] + 1 : Math.max(dp[i + 1][j], dp[i][j + 1]);
+
+  const ops = [];
+  const push = (type, ch) => {
+    const last = ops[ops.length - 1];
+    if (last && last.type === type) last.text += ch; else ops.push({ type, text: ch });
+  };
+  let i = 0, j = 0;
+  while (i < n && j < m) {
+    if (A[i] === B[j]) { push("same", A[i]); i++; j++; }
+    else if (dp[i + 1][j] >= dp[i][j + 1]) push("del", A[i++]);
+    else push("add", B[j++]);
+  }
+  while (i < n) push("del", A[i++]);
+  while (j < m) push("add", B[j++]);
+  return ops;
+}
+
+// 変更にはさまれた短い一致（maxLen 文字以下）を、消した文字と足した文字の両方に入れ直す
+function mergeShortSame(ops, maxLen = 2) {
+  const isChange = (op) => op && op.type !== "same";
+  const out = [];
+  for (let k = 0; k < ops.length; k++) {
+    const op = ops[k];
+    if (op.type === "same" && Array.from(op.text).length <= maxLen
+        && isChange(ops[k - 1]) && isChange(ops[k + 1])) {
+      out.push({ type: "del", text: op.text }, { type: "add", text: op.text });
+    } else {
+      out.push({ ...op });
+    }
+  }
+  // 並び替え：連続する変更の中で、消した文字をまとめて前に、足した文字を後ろに
+  const result = [];
+  for (let k = 0; k < out.length; ) {
+    if (out[k].type === "same") { result.push(out[k++]); continue; }
+    let del = "", add = "";
+    while (k < out.length && out[k].type !== "same") {
+      if (out[k].type === "del") del += out[k].text; else add += out[k].text;
+      k++;
+    }
+    if (del) result.push({ type: "del", text: del });
+    if (add) result.push({ type: "add", text: add });
+  }
+  return result;
+}
+
+// 共通部分の割合（2 × 一致した文字数 ÷ 両方の文字数の合計）
+function sameRatio(ops, a, b) {
+  const same = ops.filter((op) => op.type === "same")
+    .reduce((s, op) => s + Array.from(op.text).length, 0);
+  return (2 * same) / (Array.from(a).length + Array.from(b).length || 1);
+}
+
+const show = (ops) => ops.map((op) =>
+  op.type === "same" ? op.text : op.type === "del" ? `[-${op.text}-]` : `{+${op.text}+}`).join("");
+
+const before = "初心者の方にも分かりやすく説明します。";
+const after  = "はじめての方でも迷わないよう、画面つきで説明します。";
+const raw = charDiff(before, after);
+console.log("そのまま　：", show(raw));
+console.log("まとめた後：", show(mergeShortSame(raw)));
+console.log("共通部分の割合：", sameRatio(raw, before, after).toFixed(2));
+~~~
+
+実行すると、次のように表示されます。
+
+~~~text
+そのまま　： [-初心者-]{+はじめて+}の方[-に-]{+で+}も[-分かりやすく-]{+迷わないよう、画面つきで+}説明します。
+まとめた後： [-初心者の方にも分かりやすく-]{+はじめての方でも迷わないよう、画面つきで+}説明します。
+共通部分の割合： 0.40
+~~~
+
+「の方」「も」のような短い一致を変更に入れ直すと、「どこからどこまでを書き換えたか」がひと目で分かります。この例では共通部分の割合が0.40なので、文字単位で色を付けます。0.3未満なら、行全体を赤と緑にします。
+
+LCSの表は「元の文字数 × 新しい文字数」の大きさになるので、数千文字の行どうしを比べると重くなります。説明文の1行（1段落）ずつ比べる使い方なら、気になる遅さにはなりません。
+
 ## 表示と操作
 
 - 左右はCSS gridの2列に「左のセル、右のセル」を交互に入れ、行の高さをそろえる。相手のない行は灰色にする
 - 書き換えは`<details>`の中のtextareaで行い、入力を<Term>デバウンス</Term>して差分を描き直す
 - コピーは`navigator.clipboard`で行い、失敗したら`execCommand("copy")`に切り替える
-- 見た目の確認は、Chromeの`--headless=new --screenshot`で撮って目で確かめる
+- 見た目の確認は、Chromeを画面なしで動かすモード（`--headless=new --screenshot`）で画面写真を撮り、目で確かめる
 
 ## 3列にして、採用の履歴を残す
 
-運用してみると、提案と採用の版を管理したくなりました。そこで列を3つにしました。
+何度か書き直しを重ねると、「どれが提案で、どれを採用したか」を管理したくなります。そこで列を3つにします。
 
 | 列 | 内容 |
 |---|---|
@@ -47,11 +145,11 @@ date: "2026-11-16"
 
 ## 履歴はブラウザーではなくファイルに保存する
 
-<Term>localStorage</Term>は消えることがあり、AIの作業からも読めません。そこで、依存パッケージのない<Term>Node.js</Term>のサーバーを`127.0.0.1`で動かし、ページを配信しつつ履歴をファイルに保存しました。
+<Term>localStorage</Term>（ブラウザーの中にデータを残す仕組み）は、ブラウザーのデータを消すと一緒に消えることがあり、AIなどほかの道具からも読めません。そこで、依存パッケージのない<Term>Node.js</Term>のサーバーを自分のパソコンの中だけで（`127.0.0.1`で）動かし、ページを配信しつつ履歴をファイルに保存します。
 
 - `GET` / `PUT /api/history/<id>`で`data/history/<id>.json`を読み書きする
-- 書き込みは一時ファイルに書いてから名前を変える。壊れたJSONは500で拒否する
-- 起動はダブルクリックする`.bat`で行う。中身はASCIIだけにし、`chcp 65001`と`cd /d "%~dp0"`を入れる
+- 書き込みは一時ファイルに書いてから名前を変える。書き込みの途中で止まっても、元のファイルが壊れないようにするためです。壊れたJSONが送られてきたら、エラー（HTTP 500）を返して保存しない
+- 起動はダブルクリックする`.bat`で行う。中身は半角英数字だけにし、`chcp 65001`（文字コードをUTF-8にする）と`cd /d "%~dp0"`（`.bat`のあるフォルダへ移る）を入れる
 - ポートが使用中なら、すでに動いているとみなしてブラウザーだけ開く
 - `file://`で開いた場合はlocalStorageに保存し、画面に警告を出す
 
@@ -59,7 +157,12 @@ date: "2026-11-16"
 
 ## 文字数の数え方に注意する
 
-投稿先のサービスによって、文字数の数え方が違います。改行を1文字と数える場合や、末尾の定型句を数えない場合がありました。確認ページの文字数は、投稿先の画面の数字と照らし合わせて合わせ込みます。
+投稿先のサービスによって、文字数の数え方が違います。改行を1文字と数えるサービスや、末尾の定型句を数えないサービスもあります。確認ページの文字数は、投稿先の画面の数字と照らし合わせて合わせ込みます。
+
+## 使う場面／使わない場面
+
+- **使う場面**：説明文・紹介文・よくある質問のように、欄ごとに分かれた短い文章を何度も書き直し、変えた所を確かめながら採用の版を残したいとき
+- **使わない場面**：長い原稿を複数人で同時に直すときは、Googleドキュメントの提案モードや Word の変更履歴の方が向きます。コードやMarkdownの差分なら、Git の差分表示で十分です
 
 ## 関連記事
 

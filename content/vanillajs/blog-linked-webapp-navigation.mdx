@@ -5,6 +5,7 @@ slug: "blog-linked-webapp-navigation"
 tags: ["バニラJS", "公開アプリ", "導線設計", "SEO", "スプライン補間"]
 description: "技術ブログで解説した式や考え方をWebアプリで試せるように、記事とアプリを相互リンクさせる導線設計を整理します。"
 date: "2026-05-29"
+updated: "2026-12-23"
 ---
 
 ## はじめに
@@ -13,14 +14,26 @@ date: "2026-05-29"
 
 公開アプリでは、記事とアプリの導線をそろえることで、学習体験と<Term>SEO</Term>の両方を改善できます。
 
-この記事では、[スプライン補間学習計算ツール](/tools/spline-study)で使った、ブログ記事連動型Webアプリの導線設計をまとめます。
+この記事では、[スプライン補間学習計算ツール](/tools/spline-study)を例に、ブログ記事と連動するWebアプリの導線（読者が次の場所へ移るためのリンクの置き方）の設計をまとめます。
+
+**この記事の前提**
+
+- 対象：技術ブログと、その内容を試せる公開Webアプリの両方を持っている（または作ろうとしている）人
+- 必要な知識：HTML と JavaScript の基本
+- 動かす場所：アプリの画面（ブラウザー）。サンプルコードはビルド不要の HTML 1枚で動きます
+- 確認した時期：2026年12月
 
 ## 使う場面
 
 - 技術ブログで数式や実装を解説し、Webアプリで試せるようにしたい
 - 公開ツールから公式サイトや関連解説へ自然に誘導したい
 - アプリのモードごとに、対応する記事を切り替えたい
-- <Term>OGP</Term>や<Term>GitHub Pages</Term>公開も含めて、公開アプリの見え方を整えたい
+- <Term>OGP</Term>（SNSでリンクを共有したときに出るタイトルや画像の設定）や<Term>GitHub Pages</Term>公開も含めて、公開アプリの見え方を整えたい
+
+向かない場面もあります。
+
+- アプリが記事1本の補足にすぎない場合は、記事の中にリンクを1つ置くだけで足ります。この記事のような対応表を作るのは、モードやSTEPが複数あるときです
+- 社内向けの業務アプリでは、外部の記事へ誘導すると作業の邪魔になります。社内マニュアルへのリンクに留めます
 
 ## 基本方針
 
@@ -49,35 +62,61 @@ date: "2026-05-29"
 
 ## 実装イメージ
 
-モードごとの参考リンクを設定しておき、モード切替時に表示内容を更新します。
+モードごとの参考リンクを設定しておき、モード切替時に表示内容を更新します。次の HTML をファイルに保存してブラウザーで開くと、選んだモードに合わせて「参考記事」のリンクが切り替わります。
 
-```javascript
-const referenceLinks = {
-  normal: {
-    title: "三次スプライン補間の解説記事",
-    url: "https://www.softex-celware.com/post/spline-excelvba",
-  },
-  parametric: {
-    title: "三次スプライン補間の解説記事",
-    url: "https://www.softex-celware.com/post/spline-excelvba",
-  },
-  closed: {
-    title: "閉曲線スプライン補間の解説記事",
-    url: "https://www.softex-celware.com/post/closed-spline-interpolation-excel-vba",
-  },
-};
+```html
+<!DOCTYPE html>
+<html lang="ja">
+<head><meta charset="utf-8"><title>モード別の参考リンク</title></head>
+<body>
+  <select id="mode">
+    <option value="normal">通常</option>
+    <option value="parametric">パラメトリック</option>
+    <option value="closed">閉曲線</option>
+  </select>
+  <p>参考記事：<span id="reference-area"></span></p>
 
-function renderReferenceLink(mode) {
-  const link = referenceLinks[mode];
-  referenceArea.innerHTML = `
-    <a href="${link.url}" target="_blank" rel="noopener">
-      ${link.title}
-    </a>
-  `;
-}
+  <script>
+    const referenceLinks = {
+      normal: {
+        title: "三次スプライン補間の解説記事",
+        url: "https://www.softex-celware.com/post/spline-excelvba",
+      },
+      parametric: {
+        title: "三次スプライン補間の解説記事",
+        url: "https://www.softex-celware.com/post/spline-excelvba",
+      },
+      closed: {
+        title: "閉曲線スプライン補間の解説記事",
+        url: "https://www.softex-celware.com/post/closed-spline-interpolation-excel-vba",
+      },
+    };
+
+    const referenceArea = document.getElementById("reference-area");
+    const modeSelect = document.getElementById("mode");
+
+    function renderReferenceLink(mode) {
+      const link = referenceLinks[mode];
+      referenceArea.replaceChildren();          // 前のモードのリンクを消す
+      if (!link) return;                        // 記事がないモードでは何も出さない
+      const a = document.createElement("a");
+      a.href = link.url;
+      a.target = "_blank";
+      a.rel = "noopener";
+      a.textContent = link.title;               // 文字として入れるので、HTMLとして解釈されない
+      referenceArea.append(a);
+    }
+
+    modeSelect.addEventListener("change", () => renderReferenceLink(modeSelect.value));
+    renderReferenceLink(modeSelect.value);      // 最初の表示
+  </script>
+</body>
+</html>
 ```
 
-外部リンクには`target="_blank"`と`rel="noopener"`を付けておきます。
+リンクは`innerHTML`に文字列で書き込まず、`createElement`で作って`textContent`に題名を入れています。題名に`<`や`&`が含まれていても崩れず、設定を外から読み込むようにしたときにも、不正なHTMLが入り込みません。
+
+外部リンクには`target="_blank"`と`rel="noopener"`を付けておきます。`rel="noopener"`は、開いた先のページから元のページを操作されないようにする指定です（今の主要ブラウザーでは`target="_blank"`だけでも同じ扱いになりますが、明示しておくと意図が伝わります）。
 
 ## 公開アプリ更新時のチェック
 
@@ -102,6 +141,11 @@ function renderReferenceLink(mode) {
 
 また、記事の式やSTEPを更新した場合は、アプリ側のSTEP名や説明も一緒に確認します。
 記事とアプリの順番がずれると、相互リンクの意味が弱くなります。
+
+## 使う場面／使わない場面
+
+- **使う場面**：記事で説明した式や手順を、アプリで実際に試してもらいたいとき。アプリのモードやSTEPと、記事の節が対応しているとき
+- **使わない場面**：記事とアプリの内容が対応していないときに、SEOのためだけにリンクを増やすこと。読者が迷うだけで、かえって離脱の原因になります
 
 ## まとめ
 

@@ -5,37 +5,56 @@ slug: "staff-client-sync-mock-single-file"
 tags: ["JavaScript", "HTML", "モック", "localStorage", "BroadcastChannel", "商談"]
 description: "「お客様がスマホで入力すると担当者側にすぐ届く」Webアプリを、データベースもサーバーもなしで打ち合わせ中に実演する方法です。HTML1ファイルに2つの画面を持たせて状態を共有し、描き直しでも入力中の欄やスクロールが飛ばない工夫を説明します。"
 date: "2026-11-25"
+updated: "2026-12-23"
 ---
 
-「お客様がスマホで入力すると、担当者の画面にすぐ届く」Webアプリを提案するとき、オンラインの打ち合わせの画面共有で、その動きを見せたいことがあります。データベースもサーバーも用意せずに実演するためのモックの作り方です。
+「お客様がスマホで入力すると、担当者の画面にすぐ届く」Webアプリを提案するとき、オンラインの打ち合わせの画面共有で、その動きを見せたいことがあります。この記事では、データベースもサーバーも用意せずに、その動きを実演するためのモック（見た目と動きだけを再現した試作品）の作り方を紹介します。
+
+**この記事の前提**
+
+- 対象：Webアプリの提案や打ち合わせで、「入力が相手の画面にすぐ届く」動きを見せたい人
+- 必要なもの：ブラウザだけ（サーバー・データベース・ライブラリは使いません）
+- 動かす場所：HTML ファイル1つを、ダブルクリックでブラウザに開きます（`file://` のまま動きます）
+- 確認した時期：2026年12月（デスクトップ版の Chrome で、下の「動く例」の同じタブ内・別のタブへの反映を確認）
 
 ## iframeで並べない理由
 
-2つの画面をiframeで並べる方法もありますが、`file://`で開くと別のオリジンとして扱われ、BroadcastChannelや<Term>localStorage</Term>の共有が不安定になります。
+2つの画面を<Term>iframe</Term>で並べる方法もあります。ただ、`file://` で開いたページの中の iframe は、ブラウザによっては別のオリジン（ページの出どころ）として扱われます。その場合、親のページから中を操作できなかったり、BroadcastChannel（同じオリジンのタブ同士で通知を送り合う仕組み）や<Term>localStorage</Term>の共有が期待どおりに動かなかったりします。
 
-そこで、HTML 1ファイルに「担当者画面」と「お客様画面」の描画関数を両方持たせました。上部のボタンで「並べて表示」「担当者のみ」「スマホのみ」を切り替え、並べるときはお客様画面をCSSで作った端末の枠（390×780）に入れます。
+そこで、HTML 1ファイルに「担当者画面」と「お客様画面」の描画関数を両方持たせます。上部のボタンで「並べて表示」「担当者のみ」「スマホのみ」を切り替え、並べるときはお客様画面を CSS で作った端末の枠（390×780 など）に入れます。
 
-同じページの中なので、1つの`state`を共有して両方を描き直すだけで、即時に反映されたように見えます。
+同じページの中なので、1つの `state`（画面に出すデータをまとめたオブジェクト）を共有して両方を描き直すだけで、即時に反映されたように見えます。
+
+<figure>
+  <img src="/articles/vanillajs/staff-client-sync-mock-single-file/data-flow.png" alt="データの流れの図。タブ1では担当者画面とお客様画面が同じstateを共有し、localStorageに保存する。タブ2とはstorageイベントとBroadcastChannelでつながり、通知を受けたらlocalStorageから読み直す" />
+  <figcaption>同じタブの中は state の共有だけで反映し、別のタブには localStorage と通知で届けます。</figcaption>
+</figure>
 
 ## 別のタブにも反映する
 
-保存はlocalStorageで行い、本番のデータベースの役をさせます。別のタブ（`?view=client`のように開いたお客様画面）にも、`storage`イベントとBroadcastChannelで反映します。
+保存は localStorage で行い、本番のデータベースの役をさせます。別のタブ（`?view=client` のように開いたお客様画面）にも、`storage` イベントと BroadcastChannel で反映します。`storage` イベントは、同じオリジンの「別のタブ」で localStorage が書き換わったときに届くイベントです（書き換えたタブ自身には届きません）。
 
 ~~~js
 function save() {
   state.rev++;
+  lastRev = state.rev;
   localStorage.setItem(KEY, JSON.stringify(state));
   bc?.postMessage({ rev: state.rev });
 }
+function onRemote() {
+  const next = JSON.parse(localStorage.getItem(KEY) || "null");
+  if (!next || next.rev <= lastRev) return;   // 同じ（または古い）rev の通知は無視
+  // …新しい行を調べて state を差し替え、render() する（全体は下の「動く例」）
+}
 addEventListener("storage", (e) => { if (e.key === KEY) onRemote(); }); // 別のタブから
-bc.onmessage = onRemote;                                               // 予備の経路
+if (bc) bc.onmessage = onRemote;                                         // 予備の経路
 ~~~
 
-`state.rev`を毎回1つ増やし、同じrevの通知は無視して、二重の反映を防ぎます。新しく届いた行は「前のstateになかったid」で判定し、黄色く光らせてトーストを出します。
+`state.rev`（版番号）を保存のたびに1つ増やし、すでに反映した rev の通知は無視して、`storage` と BroadcastChannel の両方から届いたときの二重の反映を防ぎます。新しく届いた行は「前の state になかった id」で判定し、黄色く光らせてトーストを出します。
 
 ## 描き直しで入力中の欄が飛ばないようにする
 
-状態が変わるたびに`innerHTML`で描き直すと、入力中の欄のフォーカスやスクロール位置が飛びます。描き直しの前後で、フォーカスしている要素のid、選択範囲、スクロール位置を保存して戻します。
+状態が変わるたびに `innerHTML` で描き直すと、要素がすべて作り直されるので、入力中の欄のフォーカスやスクロール位置が飛びます。描き直しの前後で、フォーカスしている要素の id、選択範囲（カーソル位置）、スクロール位置を保存して戻します。
 
 ~~~js
 function render() {
@@ -61,20 +80,150 @@ function render() {
 }
 ~~~
 
-idは画面ごとに接頭辞（担当者は`s-`、お客様は`c-`）を付け、重ならないようにします。
+id は画面ごとに接頭辞（担当者は `s-`、お客様は `c-`）を付け、重ならないようにします。`setSelectionRange` が例外になる入力欄（`type="number"` など）があるため、`try` で囲んでいます。下の「動く例」では、これに加えて入力途中の値も保存して戻しています。
 
 ## 入力とイベントの扱い
 
-- 入力は`change`イベントでstateに反映する。`input`では、入力途中の空文字が0として反映されて戻ってしまう
-- スライダーはドラッグ中に描き直すと要素が差し替わり、ドラッグが切れる。`input`では隣の数値欄だけを連動させ、`change`で再計算する
+- 入力は `change` イベント（欄から離れたときなどに1回）で state に反映する。`input` イベント（1文字ごと）で反映すると、数値の欄を消して打ち直す途中の空文字が 0 として保存され、描き直しで 0 が戻ってきてしまう
+- スライダーはドラッグ中に描き直すと要素が差し替わり、ドラッグが切れる。`input` では隣の数値欄だけを連動させ、`change` で再計算する
 - お客様の入力途中の値は別の変数に持ち、他の画面からの描き直しでも消えないようにする
-- 操作はすべて`data-act`属性によるイベント委譲で処理する。モーダルの本体で`stopPropagation`すると中のボタンも委譲されなくなるので、「モーダルの背景自身がクリックされたときだけ閉じる」判定にする
+- 操作はすべて `data-act` 属性によるイベント委譲（親の要素1か所でクリックを受け、`data-act` の値で処理を分ける方法）で処理する。描き直しで要素が作り直されても、イベントを付け直さずに済む。モーダルの本体で `stopPropagation` すると中のボタンも委譲されなくなるので、「モーダルの背景自身がクリックされたときだけ閉じる」判定にする
 
 ## スマホの実機で開いたとき
 
-スマホの実機で開いたときは、端末の枠をやめて全画面（`100dvh`）にします。このとき、詳細度の高いセレクタの指定がメディアクエリを上書きすることがあるので、メディアクエリ側にも同じセレクタを書きます。
+スマホの実機で開いたときは、端末の枠をやめて全画面（`100dvh`）にします。このとき、詳細度の高いセレクタ（`#client.pane` のように具体的な指定）がメディアクエリの中の指定を上書きすることがあるので、メディアクエリ側にも同じセレクタを書きます。
 
-グラフはライブラリを使わずSVGで描いたので、オフラインでも打ち合わせで動きます。<Term>Playwright</Term>で「スマホ側で記録すると、担当者側の未確認件数が増える」ことも自動で確認できます。
+グラフはライブラリを使わず SVG で描くと、オフラインでも打ち合わせで動きます。<Term>Playwright</Term>で「スマホ側で記録すると、担当者側の未確認件数が増える」ことも自動で確認できます。
+
+## 動く例
+
+ここまでの仕組みを最小限にまとめた例です。次の内容を `mock.html` などの名前で保存し、ブラウザで開きます。
+
+1. 右の「お客様画面」に文字を入れて「記録する」を押すと、左の担当者画面の件数が増え、新しい行が黄色になります（同じタブ内の反映）
+2. 同じファイルを、アドレス欄の末尾に `?view=client` を付けて別のタブで開き、そこで記録すると、最初のタブの担当者画面にも届きます（別のタブへの反映）
+3. 担当者画面の「メモ」に入力している途中で記録が届いても、入力中の文字とカーソル位置は消えません
+
+データは localStorage に残ります。やり直したいときは、開発者ツールのコンソールで `localStorage.removeItem("mock-state-v1")` を実行してから再読み込みします。
+
+~~~html
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<title>担当者画面とスマホ画面のモック</title>
+<style>
+  body { font-family: sans-serif; margin: 16px; display: flex; gap: 24px; align-items: flex-start; }
+  .pane { border: 1px solid #ccc; border-radius: 8px; padding: 12px; }
+  #staff { flex: 1; }
+  #client { width: 320px; height: 560px; border: 10px solid #222; border-radius: 28px; overflow: auto; }
+  .list { max-height: 300px; overflow: auto; }
+  .new { background: #fff3a0; }
+  body.only-client #staff, body.only-staff #client { display: none; }
+</style>
+<div id="staff" class="pane"></div>
+<div id="client" class="pane"></div>
+<script>
+const KEY = "mock-state-v1";
+const bc = "BroadcastChannel" in window ? new BroadcastChannel(KEY) : null;
+let state = JSON.parse(localStorage.getItem(KEY) || "null") || { rev: 0, records: [] };
+let lastRev = state.rev;
+let newIds = new Set();
+
+// ?view=client なら、お客様画面だけを出す（別のタブ・スマホ用）
+const view = new URLSearchParams(location.search).get("view");
+if (view === "client") document.body.classList.add("only-client");
+if (view === "staff") document.body.classList.add("only-staff");
+
+function save() {
+  state.rev++;
+  lastRev = state.rev;
+  localStorage.setItem(KEY, JSON.stringify(state));
+  bc?.postMessage({ rev: state.rev });
+}
+function onRemote() {
+  const next = JSON.parse(localStorage.getItem(KEY) || "null");
+  if (!next || next.rev <= lastRev) return;   // 同じ（または古い）rev の通知は無視
+  const oldIds = new Set(state.records.map((r) => r.id));
+  newIds = new Set(next.records.filter((r) => !oldIds.has(r.id)).map((r) => r.id));
+  state = next;
+  lastRev = next.rev;
+  render();
+}
+addEventListener("storage", (e) => { if (e.key === KEY) onRemote(); }); // 別のタブから
+if (bc) bc.onmessage = onRemote;                                         // 予備の経路
+
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[c]);
+
+function renderStaff() {
+  return `<h2>担当者画面</h2><p>記録 ${state.records.length} 件</p>
+    <label>メモ <input id="s-memo" placeholder="担当者のメモ"></label>
+    <div class="list" data-scroll="staff-list">${state.records.map((r) =>
+      `<div class="${newIds.has(r.id) ? "new" : ""}">${esc(r.time)} ${esc(r.text)}</div>`).join("")}</div>`;
+}
+function renderClient() {
+  return `<h2>お客様画面</h2>
+    <input id="c-text" placeholder="今日の記録">
+    <button data-act="add">記録する</button>`;
+}
+
+const staffRoot = document.getElementById("staff");
+const clientRoot = document.getElementById("client");
+function render() {
+  const a = document.activeElement, fid = a && a.id;
+  let sel = null;
+  try { if (a && a.selectionStart != null) sel = [a.selectionStart, a.selectionEnd]; } catch (e) {}
+  const vals = {};
+  document.querySelectorAll("input[id]").forEach((el) => (vals[el.id] = el.value)); // 入力途中の値
+  const scr = {};
+  document.querySelectorAll("[data-scroll]").forEach((el) => (scr[el.dataset.scroll] = el.scrollTop));
+
+  staffRoot.innerHTML = renderStaff();
+  clientRoot.innerHTML = renderClient();
+
+  document.querySelectorAll("input[id]").forEach((el) => { if (vals[el.id] != null) el.value = vals[el.id]; });
+  document.querySelectorAll("[data-scroll]").forEach((el) => {
+    if (scr[el.dataset.scroll] != null) el.scrollTop = scr[el.dataset.scroll];
+  });
+  if (fid) {
+    const el = document.getElementById(fid);
+    if (el) {
+      el.focus({ preventScroll: true });
+      try { sel && el.setSelectionRange(...sel); } catch (e) {}
+    }
+  }
+}
+
+// 操作はすべて data-act のイベント委譲で受ける
+document.addEventListener("click", (e) => {
+  const act = e.target.closest("[data-act]")?.dataset.act;
+  if (act === "add") {
+    const input = document.getElementById("c-text");
+    const text = input.value.trim();
+    if (!text) return;
+    const rec = { id: Date.now() + "-" + Math.random().toString(36).slice(2, 6),
+                  time: new Date().toLocaleTimeString(), text };
+    state.records.push(rec);
+    newIds = new Set([rec.id]);
+    input.value = "";
+    save();
+    render();
+  }
+});
+
+render();
+</script>
+</html>
+~~~
+
+画面の切り替えボタン、端末の枠の見た目、トースト、グラフは省いています。`?view=staff` を付けると担当者画面だけになります。
+
+## 使う場面／使わない場面
+
+- **使う場面**：提案や打ち合わせで、画面共有しながら「入力がすぐ相手に届く」様子を見せたいとき。1台の PC の中だけで完結し、ネットワークの状態に左右されません
+- **使わない場面**：別の端末（実際のスマホと PC）の間で同期を見せたいとき。localStorage と BroadcastChannel は同じブラウザの中でしか届かないので、その場合は小さなサーバーや、Firebase・Supabase などのリアルタイム同期のサービスを使います。本番のアプリの土台にもしません
+
+## まとめ
+
+商談用のモックは、HTML 1ファイルに2つの画面を持たせ、1つの state を共有して描き直すのがいちばん簡単です。別のタブには localStorage と `storage` イベント・BroadcastChannel で届け、rev で二重の反映を防ぎます。描き直しの前後でフォーカス・選択範囲・スクロール位置を戻せば、入力中の人の操作を邪魔しません。
 
 ## 関連記事
 

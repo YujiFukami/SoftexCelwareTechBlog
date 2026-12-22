@@ -5,7 +5,7 @@ slug: "make-clip-code-loop-array2d"
 tags: ["Excel VBA", "汎用プロシージャ", "2次元配列", "配列", "ループ", "クリップボード", "コード生成"]
 description: "クリップボードにコピーした2次元配列の変数名から、UBoundを使った二重ループのVBAコードを自動生成する汎用プロシージャです。配列処理の定型コードを素早く作成できます。"
 date: "2026-06-04"
-updated: "2026-12-19"
+updated: "2026-12-23"
 image: "/articles/vba/make-clip-code-loop-array2d/workflow.jpg"
 ---
 
@@ -29,6 +29,13 @@ image: "/articles/vba/make-clip-code-loop-array2d/workflow.jpg"
 
 1次元配列用の[MCCLoopArray1D](/articles/vba/make-clip-code-loop-array1d)と同じ発想で、2次元配列の定型的な`For I`、`For J`の雛形を素早く作るための開発補助マクロです。
 
+**この記事の前提**
+
+- 対象：Excel VBAで、シートの範囲を読み込んだ2次元配列などを二重ループで処理することが多い人
+- 必要なもの：Windows版のExcel（マクロ有効ブック）。<Term>VBE</Term>の「ツール」→「参照設定」で`Microsoft Forms 2.0 Object Library`にチェックが入っていること（`GetClipText`が`DataObject`を型として使うため必須です）。さらに、トラストセンターの「VBA プロジェクト オブジェクト モデルへのアクセスを信頼する」をオンにしておくこと
+- 動かす場所：下の実装コードを標準モジュールに貼り、イミディエイトウィンドウ（VBEで`Ctrl`+`G`）から実行します
+- 確認した時期：2026年12月、Microsoft 365版のExcelで確認しました
+
 ## 使う場面
 
 - 2次元配列を処理するたびに、同じ二重ループを書く手間を減らしたい
@@ -38,6 +45,12 @@ image: "/articles/vba/make-clip-code-loop-array2d/workflow.jpg"
 - 1D版と2D版のコード生成補助をセットで持っておきたい
 
 2次元配列は、シート範囲を配列へ読み込んだ処理や、行列形式のデータを加工する処理でよく使います。毎回二重ループを手入力すると小さなミスが出やすいため、雛形だけでも自動生成できると開発が軽くなります。
+
+次のような場面には向きません。
+
+- 0始まりの2次元配列や、`Range.Value`を使わずに作った開始値がまちまちの配列。生成後に開始値を書き換えることになります
+- 同じプロシージャの中で、すでに`I`・`J`・`N`・`M`のどれかを宣言している場合。生成コードの`Dim`が重複してエラーになるので、変数名を変えるか`Dim`の行を消して使います
+- 行だけを回したい（列は決まった番号だけ使う）処理。二重ループは要らないので、1D版の形で書いた方が素直です
 
 ## 処理イメージ図
 
@@ -92,11 +105,39 @@ ShowCodeWindowDelayでコードウィンドウへ戻りやすくする
     Next
 ```
 
-貼り付け後は、`Array2D(I, J)`の行に実際の処理を書き足します。たとえば各要素を確認したい場合は、次のように変更します。
+手順は次の3つです。
+
+1. コードウィンドウで`Array2D`の文字だけを選び、`Ctrl`+`C`でコピーします
+2. イミディエイトウィンドウに`MCCLoopArray2D`と入力して`Enter`を押します
+3. イミディエイトウィンドウに上の生成コードが表示され、コードウィンドウに戻ります。コメントの下にカーソルを置いて`Ctrl`+`V`で貼り付けます
+
+貼り付けたままの`Array2D(I, J)`の行は、処理が書かれていないため、このままでは実行できません。この行に実際の処理を書き足します。たとえば各要素をイミディエイトウィンドウに出す場合は、次のような完成形になります。
 
 ```vba
-Debug.Print Array2D(I, J)
+Private Sub Test()
+
+    Dim Array2D As Variant
+    ReDim Array2D(1 To 2, 1 To 2)
+
+    Array2D(1, 1) = "A": Array2D(1, 2) = "B"
+    Array2D(2, 1) = "C": Array2D(2, 2) = "D"
+
+    Dim I As Long
+    Dim J As Long
+    Dim N As Long: N = UBound(Array2D, 1)
+    Dim M As Long: M = UBound(Array2D, 2)
+    For I = 1 To N
+        For J = 1 To M
+            Debug.Print Array2D(I, J)
+        Next
+    Next
+
+End Sub
 ```
+
+`Test`を実行すると、イミディエイトウィンドウに`A`、`B`、`C`、`D`が1行ずつ出ます（1行目の左から右、次に2行目の順です）。
+
+シートの範囲を`Range("A1:C10").Value`のように読み込んだ配列は、行も列も1から始まるので、この雛形がそのまま使えます。
 
 ## サンプルブック
 
@@ -175,8 +216,9 @@ Call ShowCodeWindowDelay
 - `0 To 1`のような0始まり配列に使う場合は、生成後に開始値を修正してください。
 - クリップボードに入れる文字列は、基本的に`Array2D`のような配列変数名だけにします。
 - 複数行のコードや余計な文字列をコピーしていると、その文字列がそのまま生成コードへ埋め込まれる可能性があります。
-- `GetClipText`では<Term>DataObject</Term>を使うため、VBEの「ツール」→「参照設定」で`Microsoft Forms 2.0 Object Library`が必要になる場合があります。
+- `GetClipText`は`Dim Clip As New DataObject`と型を指定して書いているため（<Term>DataObject</Term>）、VBEの「ツール」→「参照設定」で`Microsoft Forms 2.0 Object Library`にチェックが必要です。無いと「ユーザー定義型は定義されていません」というコンパイルエラーになります。一覧に見つからないときは、ユーザーフォームを1つ追加すると自動でチェックが入ります（サンプルブックは設定済みです）。
 - `ShowCodeWindow`は`Application.VBE.Windows`を参照するため、「VBAプロジェクト オブジェクトモデルへのアクセスを信頼する」の設定が必要です。ウィンドウの種類と状態は数値で判定するように直してあるので、VBE Extensibility系の参照設定は無くても動きます（2026年12月に修正）。
+- `ShowCodeWindow`が前に出すのは、最大化されているコードウィンドウだけです。最大化していないときは、生成とクリップボードへの格納までは行われますが、自分でコードウィンドウをクリックして戻ります。
 - 生成されたコードは雛形です。貼り付け後に`Array2D(I, J)`の行へ実際の処理を書き足してください。
 
 ## 関連記事

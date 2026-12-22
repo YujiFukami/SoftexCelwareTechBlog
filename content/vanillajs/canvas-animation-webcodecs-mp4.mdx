@@ -5,92 +5,179 @@ slug: "canvas-animation-webcodecs-mp4"
 tags: ["Canvas", "WebCodecs", "MP4", "H.264", "Vanilla JS", "動画書き出し"]
 description: "ブラウザのCanvasで動くアニメーションを、サーバーを使わずにMP4（H.264）で保存する方法です。1コマずつ描いてVideoEncoderで圧縮し、mp4-muxerで詰めるので、重い絵でもコマが飛びません。"
 date: "2026-12-08"
+updated: "2026-12-23"
 ---
 
-ブラウザの Canvas で動く作図ツールのアニメーションを、X などに載せるために MP4 で保存したいことがあります。静的サイトなので、サーバーで変換はできません。
+ブラウザの Canvas で動く作図ツールのアニメーションを、X などに載せるために MP4 で保存したいことがあります。静的サイト（HTML と JavaScript だけで、サーバーの処理がないサイト）では、サーバーで動画に変換することはできません。
 
-この記事では、<Term>WebCodecs</Term> の `VideoEncoder` と、小さなライブラリ mp4-muxer を使い、ブラウザだけで MP4 を作る方法を紹介します。
+この記事では、ブラウザの動画圧縮の機能 <Term>WebCodecs</Term> の `VideoEncoder` と、小さなライブラリ mp4-muxer を使い、ブラウザだけで MP4 を作る方法を紹介します。
+
+**この記事の前提**
+
+- 対象：Canvas で描いたアニメーションを、動画ファイルとして保存させたい人
+- 必要なもの：WebCodecs が使えるブラウザ（デスクトップ版の Chrome・Edge で確認）と、mp4-muxer 5系
+- 動かす場所：ブラウザの JavaScript。下の「動く例」は HTML ファイルに保存して開くだけで試せます
+- 確認した時期：2026年12月（Chrome で、動く例から 3 秒・1080×1080 の MP4 ができることを確認）
 
 ## よくある方法の問題
 
 | 方法 | 問題 |
 |---|---|
-| `canvas.captureStream()` と `MediaRecorder` | 画面で再生しながら録るので、1コマが重いとコマが飛び、長さもずれる。Chrome の既定は WebM |
+| `canvas.captureStream()` と `MediaRecorder` | 画面で再生しながら録るので、1コマが重いとコマが飛び、長さもずれる。Chrome では長く WebM が既定で、MP4 で録れるかはブラウザと版による |
 | ffmpeg.wasm | 30MB 級で、ページが重くなる |
 
 ## 1コマずつ描いて圧縮する
 
 実時間で録るのではなく、「コマ番号 → 時刻」で1コマずつ作ります。重い模様でもコマは飛びません。作る時間が延びるだけです。
 
-使う部品は mp4-muxer（MIT ライセンス、1ファイル約 74KB）です。`npm pack mp4-muxer@5` で取得し、`build/mp4-muxer.js` とライセンスを `vendor/` に置きます。読み込むとグローバルに `Mp4Muxer` ができます。ページを重くしないよう、動画ボタンを押したときだけ `script` 要素を足して読み込みます。後継に Mediabunny がありますが、この用途では mp4-muxer で問題なく動きます。
+<figure>
+  <img src="/articles/vanillajs/canvas-animation-webcodecs-mp4/pipeline.png" alt="Canvasに描く、VideoFrameにする、VideoEncoderで圧縮する、mp4-muxerでMP4に詰める、Blobで保存する、の5段階を矢印でつないだ図" />
+  <figcaption>1コマずつ描いて、圧縮して、MP4 の入れ物に詰めます。サーバーは使いません。</figcaption>
+</figure>
 
-~~~js
-// 使える形を選ぶ（H.264 を優先し、だめなら VP9 などへ）
-const candidates = ['avc1.640032', 'avc1.4d0032', 'avc1.42e032'];
-let config;
-for (const codec of candidates) {
-  const c = { codec, width: 1080, height: 1080, bitrate: 12_000_000, framerate: 30, avc: { format: 'avc' } };
-  if ((await VideoEncoder.isConfigSupported(c)).supported) { config = c; break; }
+言葉を少し補います。
+
+- **VideoEncoder**：ブラウザに入っている動画の圧縮機。`VideoFrame`（1コマの画像）を受け取り、H.264 などに圧縮した塊（チャンク）を返します
+- **mp4-muxer**：圧縮した塊を MP4 というファイルの形に並べるライブラリです（mux は「詰め合わせる」の意味）。`VideoEncoder` は圧縮だけで、ファイルの形にはしてくれません
+- **moov**：MP4 の中の「目次」に当たる部分です。ファイルの先頭にあると、全部を読み込む前に再生を始められます
+
+使う部品は mp4-muxer（MIT ライセンス、1ファイル約 74KB）です。`npm pack mp4-muxer@5` で取得し、`build/mp4-muxer.js` とライセンスを `vendor/` に置きます。読み込むとグローバルに `Mp4Muxer` ができます。ページを重くしないよう、動画ボタンを押したときだけ `script` 要素を足して読み込みます。mp4-muxer は作者により後継の Mediabunny への移行が案内されています（2026年12月時点）。この用途では mp4-muxer で問題なく動きますが、新しく作るなら Mediabunny も検討します。
+
+### 動く例
+
+次の内容を `mp4-demo.html` などの名前で保存してブラウザで開き、「MP4を作る」を押します。`1 / 90` のように進み具合が出て、`animation.mp4` がダウンロードされれば成功です。青い丸が左から右へ 3 秒で動く動画になります。
+
+試しやすいように mp4-muxer を CDN（jsDelivr）から読み込んでいます。公開するサイトでは、上のように `vendor/` に置いたファイルを読み込みます。自分のアニメーションにするには、`drawFrame` の中身を置き換えます。
+
+~~~html
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<title>Canvas を MP4 に保存</title>
+<button id="make">MP4を作る</button>
+<span id="status"></span>
+<script src="https://cdn.jsdelivr.net/npm/mp4-muxer@5/build/mp4-muxer.js"></script>
+<script>
+const SIZE = 1080, fps = 30, seconds = 3;
+const frameCount = fps * seconds;
+
+// 1コマを描く（t は 0〜1。ここを自分のアニメーションに置き換える）
+function drawFrame(canvas, t) {
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#fff';
+  ctx.fillRect(0, 0, SIZE, SIZE);
+  ctx.fillStyle = '#2563eb';
+  ctx.beginPath();
+  ctx.arc(SIZE * (0.15 + 0.7 * t), SIZE / 2, SIZE * 0.1, 0, Math.PI * 2);
+  ctx.fill();
 }
 
-const muxer = new Mp4Muxer.Muxer({
-  target: new Mp4Muxer.ArrayBufferTarget(),
-  video: { codec: 'avc', width: 1080, height: 1080, frameRate: 30 },
-  fastStart: 'in-memory'   // moov を先頭に置き、SNS やブラウザですぐ再生できるようにする
-});
+async function makeMp4() {
+  if (typeof VideoEncoder === 'undefined') throw new Error('このブラウザは WebCodecs に対応していません。Chrome か Edge でお試しください');
 
-let encodeError = null;
-const encoder = new VideoEncoder({
-  output: (chunk, meta) => muxer.addVideoChunk(chunk, meta),
-  error: (e) => { encodeError = e; }
-});
-encoder.configure(config);
+  // H.264 の中から、このブラウザで使える設定を選ぶ（High → Main → Baseline の順）
+  const candidates = ['avc1.640032', 'avc1.4d0032', 'avc1.42e032'];
+  let config;
+  for (const codec of candidates) {
+    const c = { codec, width: SIZE, height: SIZE, bitrate: 12_000_000, framerate: fps, avc: { format: 'avc' } };
+    if ((await VideoEncoder.isConfigSupported(c)).supported) { config = c; break; }
+  }
+  if (!config) throw new Error('このブラウザでは H.264 の圧縮が使えません');
 
-const canvas = document.createElement('canvas');  // 使い回す
-canvas.width = canvas.height = 1080;
-for (let i = 0; i < frameCount; i++) {
-  drawFrame(canvas, i / (frameCount - 1));         // そのコマを描く
-  const frame = new VideoFrame(canvas, {
-    timestamp: Math.round(i * 1e6 / fps),
-    duration: Math.round(1e6 / fps)
+  const muxer = new Mp4Muxer.Muxer({
+    target: new Mp4Muxer.ArrayBufferTarget(),
+    video: { codec: 'avc', width: SIZE, height: SIZE, frameRate: fps },
+    fastStart: 'in-memory'   // moov を先頭に置き、SNS やブラウザですぐ再生できるようにする
   });
-  encoder.encode(frame, { keyFrame: i % (fps * 2) === 0 });
-  frame.close();                                   // 閉じないとメモリがあふれる
-  do { await new Promise(r => setTimeout(r, 0)); } // 画面の更新と「やめる」を受け付ける
-  while (encoder.encodeQueueSize > 4);             // 圧縮が追いつくまで待つ
+
+  let encodeError = null;
+  const encoder = new VideoEncoder({
+    output: (chunk, meta) => muxer.addVideoChunk(chunk, meta),
+    error: (e) => { encodeError = e; }
+  });
+  encoder.configure(config);
+
+  const canvas = document.createElement('canvas');  // 使い回す
+  canvas.width = canvas.height = SIZE;
+  for (let i = 0; i < frameCount; i++) {
+    if (encodeError) throw encodeError;
+    drawFrame(canvas, i / (frameCount - 1));         // そのコマを描く
+    const frame = new VideoFrame(canvas, {
+      timestamp: Math.round(i * 1e6 / fps),          // マイクロ秒
+      duration: Math.round(1e6 / fps)
+    });
+    encoder.encode(frame, { keyFrame: i % (fps * 2) === 0 });
+    frame.close();                                   // 閉じないとメモリがあふれる
+    document.getElementById('status').textContent = `${i + 1} / ${frameCount}`;
+    do { await new Promise(r => setTimeout(r, 0)); } // 画面の更新と「やめる」を受け付ける
+    while (encoder.encodeQueueSize > 4);             // 圧縮が追いつくまで待つ
+  }
+  await encoder.flush();
+  if (encodeError) throw encodeError;
+  muxer.finalize();
+  return new Blob([muxer.target.buffer], { type: 'video/mp4' });
 }
-await encoder.flush();
-muxer.finalize();
-const blob = new Blob([muxer.target.buffer], { type: 'video/mp4' });
+
+document.getElementById('make').onclick = async () => {
+  try {
+    const blob = await makeMp4();
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'animation.mp4';
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    document.getElementById('status').textContent = `できました（${(blob.size / 1e6).toFixed(1)}MB）`;
+  } catch (e) {
+    document.getElementById('status').textContent = e.message;
+  }
+};
+</script>
+</html>
 ~~~
 
-できた <Term>Blob</Term> は、`URL.createObjectURL` で `a` 要素のリンクにしてダウンロードさせます。
+要点は次のとおりです。
+
+- **コーデックの選び方**：`isConfigSupported` で、H.264 の High・Main・Baseline の順に使える設定を探します。mp4-muxer 側を `codec: 'avc'`（H.264）に決めているので、ここで H.264 以外を選ぶことはできません。どれも使えなければ、エラーにして利用者に伝えます
+- **時刻**：`timestamp` と `duration` はマイクロ秒（100万分の1秒）で指定します
+- **キーフレーム**：`keyFrame: i % (fps * 2) === 0` で、2秒ごとに「単独で表示できるコマ」を入れます。動画の途中から再生するときに必要です
+- **待ち合わせ**：`encodeQueueSize`（圧縮待ちのコマの数）が 4 を超えている間は待ちます。待たずに次々渡すと、圧縮が追いつかずメモリを使い切ることがあります
 
 ## 作るときの気配り
 
 - `typeof VideoEncoder === 'undefined'` のブラウザ（古い Safari や Firefox など）では、「Chrome か Edge でお試しください」と出します。
 - 作っている間は、進み具合の窓と「やめる」ボタンを出します。終わったら、押す前の模様と表示位置に戻します。
 - 線幅は PNG 保存と同じく、画面で見えている割合で描きます（`画面の線幅 × 1080 / 画面の表示幅`）。
-- 12Mbps・1080×1080 で、細い線が何千本ある模様でも、5 秒の動画が約 5MB でした。
+- 12Mbps・1080×1080 で、細い線が何千本ある模様でも、5 秒の動画が約 5MB でした（筆者の作図ツールの場合。絵の細かさで変わります）。
 
 ## つまずきどころ
 
 ### ヘッドレス Chrome で測ると極端に遅い
 
-`--disable-gpu` を付けた<Term>ヘッドレス</Term>の Chrome で試すと、2 秒の動画に 100 秒かかりました。遅いのは圧縮ではありません。`new VideoFrame(canvas)` のときに、溜まっていた Canvas の描画（細い線何千本）がソフトウェアで実行されるためです。
+`--disable-gpu` を付けた<Term>ヘッドレス</Term>の Chrome で試すと、細い線が何千本もある模様では、2 秒の動画に 100 秒かかりました。遅いのは圧縮ではありません。`new VideoFrame(canvas)` のときに、溜まっていた Canvas の描画（細い線何千本）がソフトウェアで実行されるためです。
 
-さらに、進み具合の窓（全面の半透明の膜）を出すと、後ろの画面の Canvas も毎回描き直され、もっと遅くなります。GPU ありで測ると 1 コマ約 11ms で、5 秒の動画が 2.2 秒で作れました。速さを測るときは `--disable-gpu` を外してください。
+さらに、進み具合の窓（全面の半透明の膜）を出すと、後ろの画面の Canvas も毎回描き直され、もっと遅くなります。この環境では、GPU ありで測ると 1 コマ約 11ms で、5 秒の動画が 2.2 秒で作れました（2026年12月）。速さを測るときは `--disable-gpu` を外してください。
 
 ### できた MP4 を自動で確かめる
 
 - `HTMLAnchorElement.prototype.click` を差し替えて、ダウンロードされる Blob の URL を横取りします。
-- 先頭 4〜8 バイト目が `ftyp` になっているかを見ます。
+- 先頭 4〜8 バイト目が `ftyp` になっているかを見ます（MP4 のファイルはここに `ftyp` という印があります）。
 - `video` 要素の `loadedmetadata` で長さと大きさを確かめます。
 - `currentTime` を動かして `drawImage` で Canvas に写し、中のコマを目で見ます。
+
+できた <Term>Blob</Term> は、動く例のように `URL.createObjectURL` で `a` 要素のリンクにしてダウンロードさせます。
 
 ### シェルのバッククォート
 
 bash の `node -e "..."` の中にバッククォートを書くと、コマンドとして実行されて消えてしまいます。スクリプトはファイルに書いてから実行する方が安全です。
+
+## 使う場面／使わない場面
+
+- **使う場面**：静的サイトの作図ツールやデモで、アニメーションを SNS に載せられる MP4 で保存させたいとき。1コマが重くてもコマが飛ばないので、作図の結果をきれいに残せます
+- **使わない場面**：画面の操作をそのまま録画したいとき（`MediaRecorder` の方が簡単です）や、音声も入れたいとき（音声は別に `AudioEncoder` で圧縮して詰める必要があります）。WebCodecs が使えないブラウザの利用者が多い場合は、サーバーでの変換も検討します
+
+## まとめ
+
+Canvas のアニメーションは、1コマずつ描いて `VideoEncoder` で圧縮し、mp4-muxer で MP4 に詰めれば、サーバーなしで保存できます。H.264 の設定は `isConfigSupported` で確かめてから使い、圧縮が追いつくまで待ちながら進めるのがポイントです。
 
 ## 関連記事
 

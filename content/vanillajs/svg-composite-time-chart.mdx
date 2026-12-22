@@ -5,21 +5,178 @@ slug: "svg-composite-time-chart"
 tags: ["JavaScript", "SVG", "グラフ", "データ可視化"]
 description: "外部グラフライブラリーを使わず、SVGで折れ線と棒を重ねるときの座標系、左右の軸、積み上げ表示、欠損値、ツールチップの設計を紹介します。"
 date: "2026-09-25"
+updated: "2026-12-23"
 ---
 
-小規模な可視化で依存ライブラリーを増やしたくない場合、SVGを直接生成する方法があります。座標変換と系列の意味を分けておくと、折れ線と棒を重ねたグラフも保守しやすくなります。
+小さな画面に月ごとの件数と率を1つのグラフで見せたいとき、そのためだけにグラフライブラリーを入れるのは大げさなことがあります。そんなときは、<Term>SVG</Term>を<Term>JavaScript</Term>で直接組み立てる方法があります。座標の変換と系列の意味を分けておくと、折れ線と棒を重ねたグラフも保守しやすくなります。
+
+この記事では、積み上げ棒（左の軸）と折れ線（右の軸）を重ねたグラフを、HTML 1枚で描く例を使って、座標系・目盛り・欠損値・ツールチップの考え方を説明します。
+
+**この記事の前提**
+
+- 対象：グラフライブラリーを使わずに、数種類のグラフを自分で描きたい人
+- 必要な知識：HTML と JavaScript の基本。SVG の `rect`・`polyline`・`text` が分かると読みやすくなります
+- 動かす場所：ブラウザー。サンプルはビルド不要の HTML 1枚です（Chrome で確認）
+- 確認した時期：2026年12月
+
+## 完成形のサンプル
+
+次の HTML をファイルに保存してブラウザーで開くと、架空のデータ（月ごとの問い合わせ件数と解決率）で、積み上げ棒と折れ線を重ねたグラフが表示されます。棒や丸にマウスを乗せると値が出ます。以降の節では、このコードの中の考え方を順に説明します。
+
+```html
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>折れ線と積み上げ棒のグラフ</title>
+<style>
+  body { font-family: sans-serif; margin: 16px; }
+  #chart { max-width: 720px; }
+  svg text { font-size: 12px; fill: #444; }
+  .bar:focus, .pt:focus { outline: 2px solid #222; }
+</style>
+</head>
+<body>
+<div id="chart"></div>
+<script>
+// 架空のデータ：月ごとの問い合わせ件数（新規・継続）と、解決率（%）。null は欠損
+const data = [
+  { label: "1月",  newCount: 12, repeatCount: 8,  rate: 72 },
+  { label: "2月",  newCount: 15, repeatCount: 9,  rate: 75 },
+  { label: "3月",  newCount: 22, repeatCount: 11, rate: 81 },
+  { label: "4月",  newCount: 18, repeatCount: 10, rate: null },
+  { label: "5月",  newCount: 9,  repeatCount: 7,  rate: 69 },
+  { label: "6月",  newCount: 14, repeatCount: 12, rate: 77 },
+  { label: "7月",  newCount: 25, repeatCount: 13, rate: 84 },
+  { label: "8月",  newCount: 20, repeatCount: 9,  rate: 80 },
+];
+
+const SVG_NS = "http://www.w3.org/2000/svg";
+function el(name, attrs, parent, text) {
+  const node = document.createElementNS(SVG_NS, name);
+  for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
+  if (text != null) node.textContent = text;
+  if (parent) parent.appendChild(node);
+  return node;
+}
+
+// 最大値から、1・2・5 × 10のべき乗の刻みで「見やすい目盛り」を作る
+function niceTicks(maxValue, count = 5) {
+  const raw = maxValue / count;
+  const pow = 10 ** Math.floor(Math.log10(raw));
+  const step = [1, 2, 5, 10].map((m) => m * pow).find((s) => s >= raw);
+  const top = Math.ceil(maxValue / step) * step;
+  const ticks = [];
+  for (let v = 0; v <= top + step / 2; v += step) ticks.push(v);
+  return { top, ticks };
+}
+
+function drawChart(container, rows, options = {}) {
+  const missing = options.missing || "gap";        // "gap"：線を切る ／ "zero"：0 として描く
+  const W = 720, H = 360;                          // viewBox の座標（画面幅に合わせて拡大縮小される）
+  const m = { top: 40, right: 56, bottom: 40, left: 52 };
+  const plotW = W - m.left - m.right, plotH = H - m.top - m.bottom;
+  const svg = el("svg", { viewBox: `0 0 ${W} ${H}`, width: "100%", role: "img",
+                         "aria-label": "月ごとの問い合わせ件数と解決率" }, null);
+
+  // X：カテゴリの中心。棒と折れ線で同じ関数を使う
+  const band = plotW / rows.length;
+  const xCenter = (i) => m.left + band * (i + 0.5);
+
+  // 左の軸（件数・積み上げ）と右の軸（解決率）を別々に作る
+  const left = niceTicks(Math.max(...rows.map((r) => r.newCount + r.repeatCount)));
+  // 右の軸は 0〜100%。左の軸と同じ本数で区切り、目盛り線をそろえる
+  const right = { top: 100, ticks: left.ticks.map((_, k) => (100 * k) / (left.ticks.length - 1)) };
+  const yLeft = (v) => m.top + plotH * (1 - v / left.top);
+  const yRight = (v) => m.top + plotH * (1 - v / right.top);
+
+  left.ticks.forEach((v) => {
+    el("line", { x1: m.left, x2: W - m.right, y1: yLeft(v), y2: yLeft(v), stroke: "#e3e3e3" }, svg);
+    el("text", { x: m.left - 8, y: yLeft(v) + 4, "text-anchor": "end" }, svg, v);
+  });
+  right.ticks.forEach((v) =>
+    el("text", { x: W - m.right + 8, y: yRight(v) + 4 }, svg, v + "%"));
+  el("text", { x: m.left - 8, y: m.top - 14, "text-anchor": "end" }, svg, "件数");
+  el("text", { x: W - m.right + 8, y: m.top - 14 }, svg, "解決率");
+
+  // 積み上げ棒。幅はカテゴリ幅の6割、ただし最大40
+  const barW = Math.min(40, band * 0.6);
+  rows.forEach((r, i) => {
+    let base = 0;
+    [["newCount", "#4a7bd0", "新規"], ["repeatCount", "#a9c2ee", "継続"]].forEach(([key, color, name]) => {
+      const v = r[key];
+      const rect = el("rect", { class: "bar", x: xCenter(i) - barW / 2, y: yLeft(base + v),
+        width: barW, height: yLeft(base) - yLeft(base + v), fill: color, tabindex: 0 }, svg);
+      el("title", {}, rect, `${r.label} ${name}：${v}件`);   // マウスを乗せると出る説明
+      base += v;
+    });
+    el("text", { x: xCenter(i), y: H - m.bottom + 18, "text-anchor": "middle" }, svg, r.label);
+  });
+
+  // 折れ線。欠損（null）の所でパスを分ける
+  const segments = [[]];
+  rows.forEach((r, i) => {
+    if (r.rate == null && missing === "gap") { segments.push([]); return; }
+    segments[segments.length - 1].push([xCenter(i), yRight(r.rate ?? 0), r]);
+  });
+  segments.filter((s) => s.length > 0).forEach((seg) => {
+    el("polyline", { points: seg.map(([x, y]) => `${x},${y}`).join(" "), fill: "none",
+      stroke: "#d0582a", "stroke-width": 2.5 }, svg);
+    seg.forEach(([x, y, r]) => {
+      const pt = el("circle", { class: "pt", cx: x, cy: y, r: 4, fill: "#fff",
+        stroke: "#d0582a", "stroke-width": 2, tabindex: 0 }, svg);
+      el("title", {}, pt, `${r.label} 解決率：${r.rate == null ? "データなし" : r.rate + "%"}`);
+    });
+  });
+
+  // 凡例：色だけでなく、形（四角・線と丸）でも区別する
+  const lg = el("g", { transform: `translate(${m.left}, 14)` }, svg);
+  el("rect", { x: 0, y: -9, width: 12, height: 12, fill: "#4a7bd0" }, lg);
+  el("text", { x: 18, y: 2 }, lg, "新規（件・左軸）");
+  el("rect", { x: 130, y: -9, width: 12, height: 12, fill: "#a9c2ee" }, lg);
+  el("text", { x: 148, y: 2 }, lg, "継続（件・左軸）");
+  el("line", { x1: 260, x2: 284, y1: -3, y2: -3, stroke: "#d0582a", "stroke-width": 2.5 }, lg);
+  el("circle", { cx: 272, cy: -3, r: 4, fill: "#fff", stroke: "#d0582a", "stroke-width": 2 }, lg);
+  el("text", { x: 290, y: 2 }, lg, "解決率（%・右軸）");
+
+  container.replaceChildren(svg);
+}
+
+drawChart(document.getElementById("chart"), data);
+</script>
+</body>
+</html>
+```
 
 ## 描画範囲と値の尺度を分離する
 
-SVGにviewBoxを設定し、画面幅に応じて拡大縮小できる座標系を作ります。プロット領域には余白を取り、X座標はカテゴリの中心へ割り当てます。棒と折れ線が同じ期間位置を指すよう、両方で同じX変換を使います。
+SVGに`viewBox`を設定し、画面幅に応じて拡大縮小できる座標系を作ります。サンプルでは、横720・縦360の座標で描き、`width="100%"`で画面の幅に合わせています。プロット領域（グラフ本体を描く範囲）には余白`m`を取り、X座標はカテゴリの中心へ割り当てます（`xCenter`）。棒と折れ線が同じ期間位置を指すよう、両方で同じX変換を使います。
 
-系列ごとの単位が異なる場合、左右の軸を分けます。データの最小値・最大値から軸範囲を作ると目盛りが読みにくいことがあるため、1、2、5の倍数など見やすい刻みに丸めます。棒系列は積み上げか横並びかを明示し、凡例にも反映します。
+系列ごとの単位が異なる場合、左右の軸を分けます（`yLeft`と`yRight`）。データの最小値・最大値をそのまま軸の範囲にすると、目盛りが「0、7.6、15.2…」のように読みにくくなるため、1、2、5の倍数など見やすい刻みに丸めます（`niceTicks`）。サンプルでは件数の最大が38なので、刻みは10、軸の上端は40になります。右の軸は左の軸と同じ本数で区切り、目盛り線がそろうようにしています。
+
+棒系列は積み上げか横並びかを明示し、凡例にも反映します。サンプルは積み上げなので、凡例に「件・左軸」と書き、どちらの軸で読むかも分かるようにしています。
 
 ## 欠損値と操作性を扱う
 
-折れ線データに欠損がある場合、0として扱うのか線を切るのかを仕様で決めます。線を切る場合は欠損地点でパスを分割します。棒の幅と隙間はカテゴリ数に応じて制限し、細い画面で重なりにくくします。
+折れ線データに欠損がある場合、0として扱うのか線を切るのかを仕様で決めます。線を切る場合は欠損地点でパスを分割します。サンプルでは、`rate`が`null`の所で点の列を分け、分かれた列ごとに`polyline`を描いています。
 
-ツールチップはSVGのtitleやフォーカス可能な要素など、操作方法に合わせて実装します。色だけで系列を区別せず、凡例、線種、ラベルも使います。画面サイズ変更時は文字が読みにくくならないか確認します。
+<figure>
+  <img src="/articles/vanillajs/svg-composite-time-chart/missing-value-compare.png" alt="同じデータで、欠損値を0として描いたグラフと、欠損の所で線を切ったグラフを並べた比較。左は4月の解決率が0%まで落ちて見え、右は4月の所で線が途切れている" />
+  <figcaption>左は4月の欠損を0として描いたもの、右は欠損の所で線を切ったものです。0として描くと、4月に解決率が急に落ちたように見えます（サンプルの drawChart に missing オプションを渡して描画）。</figcaption>
+</figure>
+
+「その月は0件だった」のように、本当に0である値なら0で描きます。「集計していない」「まだ分からない」のように値がないなら、線を切ります。どちらにするかは、データを作る側と見る側で取り決めておきます。
+
+棒の幅と隙間はカテゴリ数に応じて制限し、細い画面で重なりにくくします。サンプルでは、カテゴリ幅の6割、ただし最大40にしています。
+
+ツールチップ（マウスを乗せると出る説明）は、SVGの`title`要素で付けるのが一番手軽です。ブラウザーが標準の小さな吹き出しを出してくれます。`tabindex="0"`を付けて、キーボードでも棒や点を選べるようにしておくと、操作の手段が増えます。ただし、`title`の吹き出しはスマートフォンのタップでは出ないことが多いので、スマートフォンで値を見せたい場合は、タップした値をグラフの下に文字で表示するなど、別の手段を用意します。
+
+色だけで系列を区別せず、凡例、線種、ラベルも使います。サンプルでは、棒は四角、率は線と丸で、形でも区別しています。画面サイズ変更時は文字が読みにくくならないか確認します。`viewBox`で縮めると文字も一緒に小さくなるので、狭い画面ではカテゴリの数を減らすなどの調整が必要です。
+
+## 使う場面／使わない場面
+
+- **使う場面**：グラフが1〜数種類で、データの件数が数十〜数百程度のとき。ライブラリーを入れずに、見た目を細かく決めたいとき
+- **使わない場面**：拡大・範囲選択・アニメーション・多数のグラフの種類が必要なときは、Chart.js や D3.js などのライブラリーの方が早く作れます。数万点を超えるデータは、SVGの要素が多くなりすぎて重くなるので、Canvas で描く方が向きます
 
 ## まとめ
 

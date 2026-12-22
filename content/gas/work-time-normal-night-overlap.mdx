@@ -5,6 +5,7 @@ slug: "work-time-normal-night-overlap"
 tags: ["GAS", "勤怠集計", "時刻計算", "日跨ぎ", "業務ロジック"]
 description: "勤務時間を通常時間と深夜時間へ分けるとき、条件分岐を増やさず分に正規化した区間の重なりで安定して計算する方法をまとめます。"
 date: "2026-07-09"
+updated: "2026-12-23"
 ---
 
 ## はじめに
@@ -12,17 +13,34 @@ date: "2026-07-09"
 勤怠集計では、1回の勤務を通常時間と深夜時間に分けたいことがあります。
 たとえば通常帯を`5:00-22:00`、深夜帯をそれ以外とする場合です。
 
-開始時刻だけで判定すると、`14:00-23:00`、`22:00-翌6:00`、`0:00-9:30`のようなケースで破綻します。
-この種の計算は、条件分岐を増やすのではなく、すべて「分」に正規化して区間の重なりで扱うと安定します。
+開始時刻だけで判定すると、`14:00-23:00`、`22:00-翌6:00`、`0:00-9:30`のように、通常帯と深夜帯の両方にまたがる勤務で計算が合わなくなります。
+この種の計算は、条件分岐を増やすのではなく、すべて「分」に直して数直線の上の区間として扱い、区間の重なりを測ると安定します。
 
-## 時刻を分へ正規化する
+**この記事の前提**
 
-まず、セルの値を0から1440までの分へ変換します。
-<Term>Google Apps Script</Term>では、セルの時刻が`Date`、数値、文字列のどれで入ってくるかを吸収します。
+- 対象：スプレッドシートの出勤・退勤時刻から、通常時間と深夜時間を出したい人
+- 必要なもの：Googleスプレッドシートと、そこに付いた<Term>Google Apps Script</Term>（「拡張機能 → Apps Script」で開くエディタ）
+- 前提にする勤務：1回の勤務は24時間未満。休憩は差し引かない（必要なら別に引く）
+- 通常帯`5:00-22:00`は例です。実際の区切りは、就業規則や労務の担当者に確かめてください
+- 確認した時期：2026年12月。計算の部分はNode.jsで、下の検算表と同じ結果になることを確かめました
+
+## 考え方：数直線の上で重なりを測る
+
+勤務と通常帯を、0時を0分とした数直線に並べます。日をまたぐ勤務は、翌日の分を1440分（24時間）より先に伸ばして描きます。こうすると、通常時間は「勤務」と「通常帯」の重なった長さ、深夜時間は勤務の残りになります。
+
+<figure>
+  <img src="/articles/gas/work-time-normal-night-overlap/overlap-number-line.png" alt="0時から翌日の12時までの数直線に、通常帯（5時から22時と、翌日の5時から22時）と、21時から翌2時までの勤務を並べた図。重なりは21時から22時の1時間で、残りの4時間が深夜時間" />
+  <figcaption>21:00〜翌2:00 の勤務の例。当日の通常帯との重なりは1時間で、翌日の通常帯とは重なりません。残りの4時間が深夜時間です。</figcaption>
+</figure>
+
+## 時刻を分へ直す
+
+まず、セルの値を0から1439までの分（0時0分からの経過分）へ変換します。
+GASでは、セルの時刻が`Date`、数値、文字列のどれで入ってくるかを、ここでまとめて吸収します。
 
 ```js
 function cellToMinutes_(value) {
-  if (value === null || value === "") return 0;
+  if (value === null || value === "") return null; // 空欄は「時刻なし」
   if (value instanceof Date) return value.getHours() * 60 + value.getMinutes();
   if (typeof value === "number") {
     return Math.round((value - Math.floor(value)) * 1440);
@@ -30,17 +48,22 @@ function cellToMinutes_(value) {
 
   const match = String(value).trim().match(/^(\d{1,2}):(\d{2})/);
   if (match) return Number(match[1]) * 60 + Number(match[2]);
-  return 0;
+  return null; // 読めない値も「時刻なし」
 }
 ```
 
+空欄や読めない値は`0`ではなく`null`を返します。`0`を返すと、空欄の行が「0:00〜0:00」となり、下の日跨ぎの処理で24時間勤務として数えられてしまうためです。
+
+`Date`のときは、スクリプトのタイムゾーンで時と分を読みます。スプレッドシートとスクリプトのタイムゾーン（「ファイル → 設定」と、Apps Script の「プロジェクトの設定」）がずれていると、時刻もずれるので、同じにしておきます。秒は切り捨てます。
+
 ## 日跨ぎは退勤に1440分を足す
 
-退勤が出勤以下なら、翌日にまたいだとみなします。
+退勤が出勤以前の時刻なら、翌日にまたいだとみなします。
 
 ```js
 let inMin = cellToMinutes_(row[startIndex]);
 let outMin = cellToMinutes_(row[endIndex]);
+// どちらかが null（空欄など）の行は、ここより前で飛ばしておく
 
 if (outMin === 1439) outMin = 1440;
 if (outMin <= inMin) outMin += 1440;
@@ -48,8 +71,9 @@ if (outMin <= inMin) outMin += 1440;
 const duration = outMin - inMin;
 ```
 
-`23:59`を`24:00`として扱う特例は、退勤だけに適用します。
-夜勤を`22:00-23:59`と`0:00-6:00`の2行に分ける運用で、1分欠ける問題を避けるためです。
+`23:59`を`24:00`として扱う特例は、退勤だけに当てはめます。
+夜勤を`22:00-23:59`と`0:00-6:00`の2行に分けて記録する運用で、1分欠けるのを避けるためです。
+ほんとうに23:59に退勤した場合も1分多く数えるので、この運用をしていないなら、この行は消します。
 
 ## 通常帯との重なりを取る
 
@@ -63,7 +87,9 @@ function overlapMinutes_(aStart, aEnd, bStart, bEnd) {
 }
 ```
 
-通常帯を`5:00-22:00`とするなら、当日分と翌日分の通常帯に対して重なりを取ります。
+重なりの始まりは2つの始まりの遅い方、終わりは2つの終わりの早い方です。終わりが始まりより後なら、その差が重なった長さです。
+
+通常帯を`5:00-22:00`とするなら、当日分と翌日分の通常帯のそれぞれと重なりを取ります。
 
 ```js
 const normalStart = 5 * 60;
@@ -79,6 +105,52 @@ const night = duration - normal;
 深夜帯を`22:00-24:00`と`0:00-5:00`へ分けて列挙しないのがポイントです。
 通常帯との重なりを引けば、残りが深夜時間になります。
 
+## シートで使う完全な例
+
+ここまでを1つにまとめ、シートの全行に通常時間と深夜時間を書き込む例です。
+シート名「勤務」、A列に出勤、B列に退勤、1行目に見出しがある架空の表を想定しています。C列に通常時間、D列に深夜時間を書きます。
+
+```js
+const NORMAL_START = 5 * 60;  // 通常帯の始まり 5:00
+const NORMAL_END = 22 * 60;   // 通常帯の終わり 22:00
+
+// 上の cellToMinutes_ と overlapMinutes_ も同じファイルに貼る
+
+function splitNormalNight_(startValue, endValue) {
+  const inMin = cellToMinutes_(startValue);
+  let outMin = cellToMinutes_(endValue);
+  if (inMin === null || outMin === null) return null; // どちらか空欄なら計算しない
+
+  if (outMin === 1439) outMin = 1440;
+  if (outMin <= inMin) outMin += 1440;
+
+  const duration = outMin - inMin;
+  const normal =
+    overlapMinutes_(inMin, outMin, NORMAL_START, NORMAL_END) +
+    overlapMinutes_(inMin, outMin, NORMAL_START + 1440, NORMAL_END + 1440);
+  return { duration, normal, night: duration - normal };
+}
+
+function writeNormalNight() {
+  const sh = SpreadsheetApp.getActive().getSheetByName("勤務");
+  const lastRow = sh.getLastRow();
+  if (lastRow < 2) return;
+
+  const rows = sh.getRange(2, 1, lastRow - 1, 2).getValues();
+  const out = rows.map(([start, end]) => {
+    const r = splitNormalNight_(start, end);
+    // 分を「日」の単位にして書くと、表示形式 [h]:mm で時間として見える
+    return r ? [r.normal / 1440, r.night / 1440] : ["", ""];
+  });
+
+  const target = sh.getRange(2, 3, out.length, 2);
+  target.setValues(out);
+  target.setNumberFormat("[h]:mm");
+}
+```
+
+エディタで`writeNormalNight`を選んで実行し、C列とD列に下の検算表と同じ値が出れば成功です。初回は、スプレッドシートを読み書きする許可を求められます。
+
 ## 検算例
 
 | 勤務 | 合計 | 通常 | 深夜 |
@@ -90,7 +162,13 @@ const night = duration - normal;
 | `21:00-2:00` | 5:00 | 1:00 | 4:00 |
 
 仕様として研修時間、休憩時間、控除時間などを別軸で集計する場合は、通常・深夜按分とは別にルールを決めます。
-「通常と深夜に含めるのか」「別枠にするのか」を先に決めておくことが重要です。
+「通常と深夜に含めるのか」「別枠にするのか」を先に決めておくことが大切です。
+
+## 使う場面・使わない場面
+
+- 向いている：時間帯で単価や区分が変わる計算全般（深夜、早朝、夜間料金など）。区切りの時刻が変わっても、定数を直すだけで済みます
+- 向かない：24時間以上続く勤務や、1日に複数の通常帯がある場合。その場合は、通常帯を配列にして、勤務と重なる帯を全部足す形に広げます
+- 休憩を差し引く場合は、休憩の区間も同じ重なりの関数で通常帯・深夜帯に分けてから引きます
 
 ## 関連記事
 
@@ -101,4 +179,4 @@ const night = duration - normal;
 ## まとめ
 
 勤務時間の按分は、開始時刻ごとの条件分岐で考えると複雑になります。
-分に正規化し、日跨ぎは`+1440`、通常帯との重なりを引いて深夜を出す、という数直線の問題に落とすと、仕様変更にも耐えやすくなります。
+分に直し、日跨ぎは`+1440`、通常帯との重なりを引いて深夜を出す、という数直線の問題に落とすと、仕様変更にも耐えやすくなります。

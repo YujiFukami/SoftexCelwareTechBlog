@@ -5,46 +5,141 @@ slug: "sticky-right-button-wide-table"
 tags: ["CSS", "JavaScript", "position: sticky", "スクロール", "UI"]
 description: "表の下に右寄せで置いた「行を追加」ボタンが、表が画面より広いと画面の外に出てしまう問題の対処です。position: stickyで画面の右端に留め、追加後のスクロールは縦だけにする方法を説明します。"
 date: "2026-11-27"
+updated: "2026-12-23"
 ---
 
-表の下に「＋ 行を追加」ボタンを右寄せ（`justify-content: flex-end`）で置きました。ところが、表が画面より広い（横スクロールがある）と、ボタンが表の右端、つまり画面の外に出てしまい、横にスクロールしないと見つかりませんでした。
+明細の入力画面などで、表の下に「＋ 行を追加」ボタンを右寄せ（`justify-content: flex-end`）で置くことがあります。ところが、表が画面より広い（横スクロールがある）と、ボタンは表の右端、つまり画面の外に出てしまい、横にスクロールしないと見つかりません。
 
-さらに、行を追加した後に`scrollIntoView({ block: "nearest" })`でボタンを見せようとすると、横方向にもスクロールして、表の左の列（日付など）が見えなくなりました。
+さらに、行を追加した後に`scrollIntoView({ block: "nearest" })`でボタンを見せようとすると、横方向にもスクロールして、表の左の列（日付など）が見えなくなります。この記事では、CSS の`position: sticky`と、縦だけのスクロールでこの2つを直す方法を紹介します。
+
+**この記事の前提**
+
+- 対象：横スクロールのある表の下に、追加ボタンなどを右寄せで置いている人
+- 必要な知識：HTML・CSS・JavaScript の基本
+- 動かす場所：ブラウザ。下の「動く例」は HTML ファイルに保存して開くだけで試せます
+- 確認した時期：2026年12月（デスクトップ版の Chrome で確認）
+
+<figure>
+  <img src="/articles/vanillajs/sticky-right-button-wide-table/before-after.png" alt="横に広い表の下の行追加ボタンを比べた画像。左の直す前はボタンが見えず、右の position: sticky を付けた後は画面の右端にボタンが見えている" />
+  <figcaption>左が直す前、右が直した後です。表は右へ続いていて、どちらも横スクロールは左端のままです（下の「動く例」をヘッドレスの Chrome で表示）。</figcaption>
+</figure>
+
+## なぜ画面の外に出るのか
+
+ボタンを入れた行（`div`）が、表と同じ幅まで広がっている作りだと、「右寄せ」は「表の右端に寄せる」ことになります。表が画面より広ければ、その右端は画面の外です。
 
 ## 対処1：ボタンをposition: stickyにする
 
-ボタンに`position: sticky; right: 16px;`を付けます。本来の位置が画面の右外にあるときは、画面の右端に留まります。
+ボタンに`position: sticky; right: 16px;`を付けます。`sticky`は、スクロールする枠の中で「指定した位置より外へは出ない」ように要素を留める指定です。本来の位置が画面の右外にあるときは、画面の右端から 16px の所に留まります。横にスクロールして表の右端が見えてくれば、本来の位置に戻ります。
 
 ~~~html
 <div style="display: flex; justify-content: flex-end; margin-top: 8px;">
-  <button id="btn-add" style="position: sticky; right: 16px;">＋ 明細追加</button>
+  <button id="btn-add" style="position: sticky; right: 16px;">＋ 行を追加</button>
 </div>
 ~~~
 
+`sticky`は、親要素（この例ではボタンを入れた`div`）の範囲の中でしか動きません。親が表と同じ幅まで広がっているから、画面の右端まで寄って来られます。
+
 ## 対処2：追加後のスクロールは縦だけにする
 
-縦にスクロールする親要素を探して、`scrollTop`を直接足します。
+`scrollIntoView`は、`inline`を省略すると`"nearest"`として扱われます。そのため、ボタンが横方向に画面から外れていれば、横にもスクロールします。縦だけ動かしたいときは、縦にスクロールする親要素を探して、`scrollTop`を直接足します。
 
 ~~~js
-const btn = document.getElementById("btn-add");
-let scroller = btn.parentElement;
-while (scroller && !(scroller.scrollHeight > scroller.clientHeight &&
-       /(auto|scroll)/.test(getComputedStyle(scroller).overflowY))) {
-  scroller = scroller.parentElement;
-}
-if (scroller) {
-  const over = btn.getBoundingClientRect().bottom - scroller.getBoundingClientRect().bottom;
-  if (over > 0) scroller.scrollTop += over + 16;
+// 縦にスクロールする親だけを、縦方向に動かす
+function revealVertically(el, margin = 16) {
+  let scroller = el.parentElement;
+  while (scroller && !(scroller.scrollHeight > scroller.clientHeight &&
+         /(auto|scroll)/.test(getComputedStyle(scroller).overflowY))) {
+    scroller = scroller.parentElement;
+  }
+  if (scroller) {
+    const over = el.getBoundingClientRect().bottom - scroller.getBoundingClientRect().bottom;
+    if (over > 0) scroller.scrollTop += over + margin;
+  } else {
+    const over = el.getBoundingClientRect().bottom - window.innerHeight; // ページ全体が縦に伸びる場合
+    if (over > 0) window.scrollBy(0, over + margin);
+  }
 }
 ~~~
 
-`scrollIntoView`は、`inline`を指定しても、要素が画面より広い場合や画面の外にある場合は横にも動きます。縦だけ動かしたいときは、`scrollTop`を直接操作します。
+親をたどって「中身が枠より高く、`overflow-y`が`auto`か`scroll`の要素」を探し、ボタンの下端が枠の下端よりはみ出した分だけ`scrollTop`を増やします。そのような枠がなく、ページ全体がスクロールする作りなら、`window.scrollBy`で縦にだけ動かします。
+
+## 動く例
+
+次の内容を`sticky-demo.html`などの名前で保存し、ブラウザで開きます。ウィンドウの幅を狭くしても「＋ 行を追加」ボタンが右端に見えていて、押すと行が増え、表の左端（日付の列）を見せたまま縦にだけスクロールすれば成功です。
+
+~~~html
+<!doctype html>
+<html lang="ja">
+<meta charset="utf-8">
+<title>横に広い表と行追加ボタン</title>
+<style>
+  body { margin: 0; font-family: sans-serif; }
+  .scroller { height: 260px; overflow: auto; border: 1px solid #ccc; }
+  .content { width: max-content; padding: 8px; }      /* 中身は表の幅まで広がる */
+  table { border-collapse: collapse; }
+  th, td { border: 1px solid #ccc; padding: 6px 10px; white-space: nowrap; }
+  .add-row { display: flex; justify-content: flex-end; margin-top: 8px; }
+  .add-row button { position: sticky; right: 16px; }  /* ← 対処1 */
+</style>
+<div class="scroller">
+  <div class="content">
+    <table id="tbl">
+      <thead><tr><th>日付</th><th>品名</th><th>数量</th><th>単価</th><th>金額</th><th>備考1</th><th>備考2</th><th>備考3</th><th>備考4</th></tr></thead>
+      <tbody></tbody>
+    </table>
+    <div class="add-row"><button id="btn-add">＋ 行を追加</button></div>
+  </div>
+</div>
+<script>
+const tbody = document.querySelector("#tbl tbody");
+function addRow() {
+  const n = tbody.rows.length + 1;
+  tbody.insertAdjacentHTML("beforeend",
+    `<tr><td>2026/12/${String(n).padStart(2, "0")}</td><td>サンプル品${n}</td><td>1</td><td>1,000</td><td>1,000</td>` +
+    `<td>メモメモメモメモメモ</td><td>メモメモメモメモメモ</td><td>メモメモメモメモメモ</td><td>メモメモメモメモメモ</td></tr>`);
+}
+
+// 対処2：縦にスクロールする親だけを、縦方向に動かす
+function revealVertically(el, margin = 16) {
+  let scroller = el.parentElement;
+  while (scroller && !(scroller.scrollHeight > scroller.clientHeight &&
+         /(auto|scroll)/.test(getComputedStyle(scroller).overflowY))) {
+    scroller = scroller.parentElement;
+  }
+  if (scroller) {
+    const over = el.getBoundingClientRect().bottom - scroller.getBoundingClientRect().bottom;
+    if (over > 0) scroller.scrollTop += over + margin;
+  } else {
+    const over = el.getBoundingClientRect().bottom - window.innerHeight; // ページ全体が縦に伸びる場合
+    if (over > 0) window.scrollBy(0, over + margin);
+  }
+}
+
+const btn = document.getElementById("btn-add");
+btn.addEventListener("click", () => { addRow(); revealVertically(btn); });
+for (let i = 0; i < 3; i++) addRow();
+</script>
+</html>
+~~~
+
+この例では、ヘッドレスの Chrome（幅 600px）でボタンを6回押したとき、横スクロールは 0 のまま、縦だけが動きました。`position: sticky` を付けない同じ表で`scrollIntoView({ block: "nearest" })`を使うと、横にも 500px 以上スクロールしました（2026年12月）。
 
 ## テストで気づきにくい理由
 
-<Term>Playwright</Term>の`page.click()`は、クリックする前に要素を画面内まで自動でスクロールします。そのため、テストでは「ボタンが画面の外にある」ことに気づきにくくなります。クリックの前に、`getBoundingClientRect()`の`right`と`innerWidth`を比べて確かめます。
+<Term>Playwright</Term>の`page.click()`は、クリックする前に要素を画面内まで自動でスクロールします。そのため、テストでは「ボタンが画面の外にある」ことに気づきにくくなります。クリックの前に、ボタンの`getBoundingClientRect()`の`right`と、スクロールする枠の右端（ページ全体なら`innerWidth`）を比べて確かめます。
+
+## 使う場面／使わない場面
+
+- **使う場面**：横スクロールのある表の下や上に、追加・保存などのボタンを1つ2つ置くとき。HTML の構造を変えずに CSS を1行足すだけで済みます
+- **使わない場面**：ボタンが多い、または常に見えていてほしい操作の場合は、表の外（スクロールしない場所）に操作欄を分ける方が分かりやすくなります。スマホのように画面が狭い場合は、表をカード表示に切り替える方法も検討します
+
+## まとめ
+
+横に広い表の下の右寄せボタンは、`position: sticky; right: 16px;`で画面の右端に留められます。追加後に見せるときは`scrollIntoView`ではなく、縦にスクロールする枠の`scrollTop`を直接動かすと、表の左の列を見失いません。
 
 ## 関連記事
 
 - [区切り線のドラッグで、Canvasのプレビューも追従させる](/articles/vanillajs/splitter-drag-canvas-preview-resize)
 - [Electronアプリの入力欄のdatalistを、絞り込み付きの自作プルダウンに置き換える](/articles/electron/datalist-custom-picker)
+- [スマホでは表をカード表示に変換するCSS](/articles/vanillajs/responsive-table-to-cards)

@@ -5,6 +5,7 @@ slug: "symbol-resolver-reference-graph"
 tags: ["CodeAnalysis", "SymbolTable", "Resolver", "ReferenceGraph", "Parser"]
 description: "コード中の呼び出し関係や変数参照を、辞書と双方向グラフで扱いやすくする基本設計です。"
 date: "2026-05-09"
+updated: "2026-12-23"
 ---
 
 ## はじめに
@@ -13,7 +14,14 @@ date: "2026-05-09"
 
 すべての手続き本文と、すべての宣言名を毎回総当たりで比較すると、コード量が増えたときに遅くなります。そこで、名前からシンボルを引ける `SymbolTable`、本文中の識別子を解決する `Resolver`、結果を双方向に持つ `ReferenceGraph` に分けます。
 
-ここでいうシンボルは、関数、変数、定数、API宣言など「名前で参照されるもの」です。<Term>Resolver</Term>は、その名前が実際にどのシンボルを指すか決める処理です。
+ここでいうシンボルは、関数、変数、定数、API宣言など「名前で参照されるもの」です。<Term>SymbolTable</Term>はシンボルを名前で引ける表、<Term>Resolver</Term>は本文に出てきた名前が実際にどのシンボルを指すか決める処理、`ReferenceGraph`（参照グラフ）は「どの手続きがどれを使っているか」を矢印のつながりとして持つデータです。
+
+**この記事の前提**
+
+- 対象：VBAなどのソースコードを読み込んで、呼び出し関係や影響範囲を調べるツールを作っている人
+- 必要な知識：C#の`Dictionary`と`HashSet`の基本。解析するコードから、手続きの名前と本文、宣言の名前を取り出す処理（<Term>Parser</Term>）はできている前提です
+- 動かす場所：記事内のコードはC#です。最後の全体サンプルは .NET 10 以降の `dotnet run` でそのまま動きます
+- 確認した時期：2026年12月（.NET 10 系のSDKで全体サンプルを実行）
 
 ## こんな場面で使えます
 
@@ -23,9 +31,11 @@ date: "2026-05-09"
 - コード移植時に必要な依存関係を抽出したい
 - 中規模以上のコードベースで参照解析を高速化したい
 
+総当たりで比べると、手続きの数×宣言の数だけ本文を検索することになり、コードが増えるほど急に遅くなります。この形なら、本文を1回読んで出てきた名前を辞書で引くだけなので、本文の長さにほぼ比例する時間で済みます。
+
 ## 実装パターン
 
-処理の流れは次の通りです。
+処理の流れは次の通りです。`Procedures`は手続き（Sub・Function・Property）の一覧、`Declarations`は定数・変数・API宣言の一覧です。
 
 ```text
 Procedures / Declarations
@@ -38,11 +48,13 @@ Resolver.ResolveAll(project)
   |
   v
 ReferenceGraph
-  - Calls
-  - CalledBy
-  - DeclarationsUsedBy
-  - UsedBy
+  - Calls              （この手続きが呼ぶ手続き）
+  - CalledBy           （この手続きを呼ぶ手続き）
+  - DeclarationsUsedBy （この手続きが使う宣言）
+  - UsedBy             （この宣言を使う手続き）
 ```
+
+以下のコードは要点だけの抜粋です。`VbProject`などのデータの形、`Add`や`AddTo`のような小さな補助メソッド、本文から名前を取り出す`ScanIdentifierNames`、公開範囲を確かめる`IsAccessibleFrom`は省いています。省いた部分も含めた全体は、後の「動かして確かめる」に載せています。
 
 `SymbolTable` は、名前から候補シンボルを引く辞書です。
 
@@ -105,7 +117,7 @@ public static ReferenceGraph ResolveAll(VbProject project)
 }
 ```
 
-`ReferenceGraph` は、呼ぶ側と呼ばれる側の両方の辞書を持ちます。
+`ReferenceGraph` は、呼ぶ側と呼ばれる側の両方の辞書を持ちます（宣言の利用を記録する`AddDeclarationUse`も同じ形なので、抜粋では省いています）。
 
 ```csharp
 public sealed class ReferenceGraph
@@ -133,7 +145,7 @@ public sealed class ReferenceGraph
 
 `ReferenceGraph` をドメインモデルから分けることも重要です。`VbProcedure` 自体に `Calls` を持たせると、循環参照が増え、テストやメモリ管理が複雑になります。グラフはグラフとして別オブジェクトにした方が扱いやすくなります。
 
-影響範囲を知りたいときは、グラフ上をBFSやDFSでたどります。
+影響範囲を知りたいときは、グラフ上をBFS（幅優先探索：近いものから順に広げる）やDFS（深さ優先探索：1本の道を奥までたどる）でたどります。下は、ある手続きから直接・間接に呼ばれる手続きをすべて集めるBFSです。結果には起点の手続き自身も含まれます。逆に「この手続きを変えたら、どこに影響するか」を知りたいときは、`GetCalls`の代わりに`GetCalledBy`でたどります。
 
 ```csharp
 public static HashSet<VbProcedure> ComputeTransitiveCalls(
@@ -158,17 +170,48 @@ public static HashSet<VbProcedure> ComputeTransitiveCalls(
 }
 ```
 
+## 動かして確かめる
+
+省いた部分も入れて、1つのファイルで動くようにした全体サンプルです。架空のVBAコード（2つのモジュールと5つの手続き）を組み立て、参照関係を出力します。字句解析は、文字列とコメントを飛ばして単語を取り出すだけの簡易版です。
+
+<CopyCode language="csharp" filename="Program.cs" src="/articles/code-analysis/symbol-resolver-reference-graph/Program.cs" />
+
+空のフォルダに`Program.cs`として保存し、そのフォルダで`dotnet run Program.cs`を実行すると、次のように出ます。
+
+```text
+Main       呼ぶ先: [CalcTotal, ShowResult]  呼び元: []  使う宣言: []
+CalcTotal  呼ぶ先: [CalcTax]  呼び元: [Main]  使う宣言: []
+CalcTax    呼ぶ先: []  呼び元: [CalcTotal]  使う宣言: [TAX_RATE]
+ShowResult 呼ぶ先: []  呼び元: [Main]  使う宣言: []
+OldReport  呼ぶ先: []  呼び元: []  使う宣言: []
+Main からたどれる手続き: Main, CalcTotal, ShowResult, CalcTax
+```
+
+読み取れることは次の通りです。
+
+- `Main`のコメントにある`CalcTax`と、`ShowResult`の文字列の中の`CalcTax`は、どちらも参照として数えられていません。字句解析で文字列とコメントを飛ばしているためです。
+- `OldReport`は`CalcTax`を呼ぼうとしていますが、`CalcTax`は別モジュールの`Private`な手続きなので、参照になりません。
+- 呼び元が空の`OldReport`は、使われていない手続きの候補です。`Main`も呼び元は空ですが、マクロとして直接実行する入口なので、未使用と判断する前に入口かどうかを確かめます。
+
 ## 注意点・ハマりポイント
 
 - 本文スキャンは文字列検索ではなく<Term>Lexer</Term>ベースにします。`Sleep` を探したつもりが `MySleep` にも一致する誤検出を避けられます。
 - Privateシンボルは同じモジュール内だけから見える、というアクセス制御を必ず入れます。
 - <Term>Property Get</Term>/Let/Setのように同名だが別種別のシンボルは、誤検出を除外するルールが必要です。
 - `Calls` と `CalledBy` の両方向を持つと、UI表示や逆引きが速くなります。
-- 循環呼び出しを検出する場合は、TarjanのSCCなど、グラフ向けのアルゴリズムを使います。
+- 循環呼び出し（AがBを呼び、BがAを呼ぶ）を検出する場合は、TarjanのSCC（強連結成分：互いにたどり着ける手続きのまとまりを見つける方法）など、グラフ向けのアルゴリズムを使います。
+- この形は名前だけで解決するので、手続きの中のローカル変数が、同じ名前のモジュール変数や手続きを隠している場合は見分けられません。正確さが要るときは、手続きごとのローカル変数も表に入れて、近いものを優先する処理を足します。
+- `Worksheets("Sheet1").Range("A1")`のように、オブジェクトのメソッドやプロパティとして使われる名前も、同じ名前の手続きがあれば一致してしまいます。`.`の直後の名前は除くなどの工夫が要ります。
+
+## 向く場面・向かない場面
+
+- 向く場面：モジュールや手続きが多く、呼び出し一覧や影響範囲を何度も表示し直すツール。表とグラフを一度作れば、何度でも速く引けます
+- 向かない場面：数個の手続きを一度だけ調べるとき。エディタの検索で足ります
+- 向かない場面：`Application.Run "手続き名"`のように、文字列で手続きを呼ぶ場合や、`CallByName`を使う場合。名前が文字列の中にあるので、この方法では見つかりません。別に文字列の中を調べる処理が要ります
 
 ## 実際の活用事例
 
-VBAコード解析ツールでは、手続き、API宣言、定数、変数を `SymbolTable` に登録し、<Term>Lexer</Term>で抽出した識別子を<Term>Resolver</Term>で解決しました。結果を `ReferenceGraph` に保存することで、呼び出し先、呼び出し元、宣言の利用箇所を高速に表示できるようになりました。
+VBAのコード解析ツールでは、手続き、API宣言、定数、変数を `SymbolTable` に登録し、<Term>Lexer</Term>で抽出した識別子を<Term>Resolver</Term>で解決する形にしています。結果を `ReferenceGraph` に保存しておくと、呼び出し先、呼び出し元、宣言の利用箇所を、画面を切り替えるたびに解析し直さずに表示できます。
 
 ## まとめ
 

@@ -5,33 +5,118 @@ slug: "fake-supabase-puppeteer-logged-in-pages"
 tags: ["Next.js", "Supabase", "Puppeteer", "テスト", "スマホ表示"]
 description: "Next.jsとSupabaseのアプリで、ログイン後の画面のスマホ表示などを手元で確かめる方法です。架空データを返す偽のSupabaseをlocalhostに立て、セッションのCookieを直接入れてPuppeteerで開きます。表のはみ出しの測り方などの注意点も説明します。"
 date: "2026-11-25"
+updated: "2026-12-23"
 ---
 
 <Term>Next.js</Term>と<Term>Supabase</Term>（`@supabase/ssr`）で作ったアプリで、ログイン後の画面のスマホ表示の崩れなどを、手元で確かめたいことがあります。しかし、本物のアカウントでのログインが必要で、本番のデータベースに検証用のデータを作りたくもありません。
 
-認証のミドルウェアがサーバー側で`getUser()`を呼ぶので、ブラウザ側の通信を差し替えるだけでは、ログイン後の画面に進めません。そこで、サーバーごと差し替えられるように、偽のSupabaseを立てます。
+認証のミドルウェア（ページを開く前にサーバー側で動く、ログイン済みかを確かめる処理）が`getUser()`を呼ぶので、ブラウザ側の通信を差し替えるだけでは、ログイン後の画面に進めません。そこで、Next.jsのサーバーごと向き先を変えられるように、架空のデータを返す「偽のSupabase」を手元に立てます。
+
+**この記事の前提**
+
+- 対象：Next.js（App Router）と`@supabase/ssr`で作ったアプリの、ログイン後の画面を手元で確かめたい人
+- 必要なもの：Node.js 18以降、<Term>Puppeteer</Term>、検証するアプリのソース
+- 動かす場所：偽のSupabaseとPuppeteerのスクリプトは、アプリとは別のフォルダに置いてNode.jsで実行します
+- 確認した時期：2026年12月。`@supabase/ssr` 0.12系と`@supabase/supabase-js` 2系で、偽のSupabaseへの`getUser()`・テーブルの読み込み・RPCが通ることを確かめました
+
+<figure>
+  <img src="/articles/nextjs/fake-supabase-puppeteer-logged-in-pages/flow.png" alt="Puppeteerが操作するブラウザがlocalhost:3000の開発サーバーを開き、開発サーバーは本番のSupabaseではなくlocalhost:54321の偽のSupabaseへ問い合わせる構成図" />
+  <figcaption>ブラウザもNext.jsのサーバーも、本番ではなく手元の偽のSupabaseにだけ問い合わせます。</figcaption>
+</figure>
 
 ## 1. 偽のSupabaseを立てる
 
-架空のデータを返す小さなHTTPサーバーを、`localhost:54321`で動かします。
+架空のデータを返す小さなHTTPサーバーを、`localhost:54321`で動かします。Supabaseのクライアントが呼ぶ次のURLにだけ答えます。
 
 | リクエスト | 返すもの |
 |---|---|
 | `GET /auth/v1/user` | 架空のユーザー |
-| `GET /rest/v1/<テーブル>` | 架空の行。`Accept: application/vnd.pgrst.object+json`のときは1件のオブジェクト |
+| `GET /rest/v1/<テーブル>` | 架空の行。`Accept: application/vnd.pgrst.object+json`のとき（`.single()`を使ったとき）は1件のオブジェクト |
 | `POST /rest/v1/rpc/<関数>` | 期待する戻り値。受け取った内容を記録すると、何が送られたかも確認できる |
 
-CORSのヘッダーと、OPTIONSへの204の応答も忘れずに返します。
+ブラウザから直接呼ばれることもあるので、CORSのヘッダーと、OPTIONS（ブラウザが本番の通信の前に送る確認）への204の応答も返します。
+
+次のコードを`fake-supabase.mjs`として保存し、`node fake-supabase.mjs`で起動します。テーブル名`orders`や列は架空のものなので、検証するアプリに合わせて書き換えます。
+
+~~~js
+// fake-supabase.mjs : 架空のデータを返す偽のSupabase（検証専用）
+import http from "node:http";
+
+const user = {
+  id: "11111111-1111-1111-1111-111111111111",
+  aud: "authenticated",
+  role: "authenticated",
+  email: "demo@example.com",
+};
+const tables = {
+  orders: [
+    { id: 1, user_id: user.id, title: "サンプル注文A", amount: 1200 },
+    { id: 2, user_id: user.id, title: "サンプル注文B", amount: 3400 },
+  ],
+};
+
+const cors = {
+  "Access-Control-Allow-Origin": "*",
+  "Access-Control-Allow-Headers": "*",
+  "Access-Control-Allow-Methods": "GET,POST,PATCH,DELETE,OPTIONS",
+};
+
+function send(res, status, body) {
+  res.writeHead(status, { ...cors, "Content-Type": "application/json" });
+  res.end(JSON.stringify(body));
+}
+
+http.createServer((req, res) => {
+  const url = new URL(req.url, "http://localhost");
+  if (req.method === "OPTIONS") { res.writeHead(204, cors); return res.end(); }
+
+  if (req.method === "GET" && url.pathname === "/auth/v1/user") return send(res, 200, user);
+
+  const table = url.pathname.match(/^\/rest\/v1\/([^/]+)$/)?.[1];
+  if (req.method === "GET" && table && table !== "rpc") {
+    const rows = tables[table] ?? [];
+    // .single() のときは1件のオブジェクトで返す
+    const one = (req.headers.accept ?? "").includes("application/vnd.pgrst.object+json");
+    return send(res, 200, one ? rows[0] ?? null : rows);
+  }
+
+  const fn = url.pathname.match(/^\/rest\/v1\/rpc\/([^/]+)$/)?.[1];
+  if (req.method === "POST" && fn) {
+    let body = "";
+    req.on("data", c => (body += c));
+    req.on("end", () => {
+      console.log("RPC", fn, body); // 何が送られたかを記録する
+      send(res, 200, { ok: true });
+    });
+    return;
+  }
+  // 用意していないURLは、何が呼ばれたか分かるように404で返す
+  send(res, 404, { message: "not mocked: " + req.method + " " + url.pathname });
+}).listen(54321, () => console.log("fake supabase on http://localhost:54321"));
+~~~
+
+この例は、絞り込みの条件（`?id=eq.1`など）を見ずに、いつも同じ行を返します。画面の見た目を確かめるには、これで足りることが多いです。条件ごとに結果を変えたいときは、`url.searchParams`を見て分けます。
 
 ## 2. 偽のSupabaseを向いた開発サーバーを起動する
 
-`NEXT_PUBLIC_SUPABASE_URL=http://localhost:54321`を付けて`next dev`を起動します。コマンドで指定した環境変数は、`.env.local`より優先されます。本番用のビルド結果を上書きしないよう、`build`ではなく`dev`を使います。
+`NEXT_PUBLIC_SUPABASE_URL=http://localhost:54321`を付けて`next dev`を起動します（bashの例）。
+
+~~~bash
+NEXT_PUBLIC_SUPABASE_URL=http://localhost:54321 \
+NEXT_PUBLIC_SUPABASE_ANON_KEY=dummy-anon-key \
+npx next dev
+~~~
+
+コマンドで指定した環境変数は、`.env.local`より優先されます。本番用のビルド結果（`.next`フォルダ）を上書きしないよう、`build`ではなく`dev`を使います。キーは偽のサーバーが見ないので、どんな文字列でもかまいません。
 
 ## 3. セッションのCookieを入れてから開く
 
-<Term>Puppeteer</Term>で、`@supabase/ssr`が読むセッションのCookieを直接入れてから、ページを開きます。
+Puppeteerで、`@supabase/ssr`が読むセッションのCookieを直接入れてから、ページを開きます。次のコードを`check.mjs`として保存し、`node check.mjs`で実行します（事前に`npm install puppeteer`）。`/dashboard`は架空のページ名なので、確かめたいページに変えます。
 
 ~~~js
+// check.mjs : ログイン済みの状態で、スマホの幅でページを開いて画像に残す
+import puppeteer from "puppeteer";
+
 const session = {
   access_token: "mock-token", refresh_token: "mock-refresh", token_type: "bearer",
   expires_in: 3600, expires_at: Math.floor(Date.now() / 1000) + 3600,
@@ -39,31 +124,56 @@ const session = {
           role: "authenticated", email: "demo@example.com" },
 };
 
-// Cookie名は sb-<URLのホスト名の先頭>-auth-token。localhostなら sb-localhost-auth-token
-await page.setCookie({
-  name: "sb-localhost-auth-token",
-  value: "base64-" + Buffer.from(JSON.stringify(session)).toString("base64url"),
-  domain: "localhost",
-  path: "/",
-});
-await page.setViewport({ width: 390, height: 844, isMobile: true, hasTouch: true });
-await page.goto("http://localhost:3000/dashboard", { waitUntil: "networkidle0" });
+const browser = await puppeteer.launch();
+try {
+  const page = await browser.newPage();
+  // Cookie名は sb-<URLのホスト名の先頭>-auth-token。localhostなら sb-localhost-auth-token
+  await page.setCookie({
+    name: "sb-localhost-auth-token",
+    value: "base64-" + Buffer.from(JSON.stringify(session)).toString("base64url"),
+    domain: "localhost",
+    path: "/",
+  });
+  await page.setViewport({ width: 390, height: 844, isMobile: true, hasTouch: true });
+  await page.goto("http://localhost:3000/dashboard", { waitUntil: "networkidle0" });
+  console.log("開いたURL:", page.url());
+  await page.screenshot({ path: "dashboard-mobile.png", fullPage: true });
+} finally {
+  await browser.close();
+}
 ~~~
+
+成功すると「開いたURL」が`/dashboard`のままで、`dashboard-mobile.png`に架空のデータが入った画面が写ります。ログイン画面へ飛ばされたときは、Cookie名と、開発サーバーの環境変数を見直します。
+
+Cookieの値は、セッションのJSONをbase64url（URLで使える形のbase64）にし、先頭に`base64-`を付けた形です。`@supabase/ssr`の版によって形が変わる可能性があるので、合わないときは、本物でログインしたブラウザのCookieと見比べます。
+
+ミドルウェアで`getUser()`ではなく`getClaims()`を使っている場合、`mock-token`のようなJWTの形をしていない文字列ははじかれます。手元で試した範囲では、ヘッダーが`{"alg":"HS256"}`の、JWTの形をした架空のトークンにすると、`getClaims()`は`/auth/v1/user`への問い合わせに切り替わり、偽のサーバーで通りました。
 
 ## 4. はみ出しは「表とその枠」でも測る
 
+`page.evaluate`の中で、表と、表を囲む枠の幅を比べます。
+
 ~~~js
-const t = document.querySelector("table");
-const fits = t.scrollWidth <= t.parentElement.clientWidth;
+const fits = await page.evaluate(() => {
+  const t = document.querySelector("table");
+  return t.scrollWidth <= t.parentElement.clientWidth;
+});
+console.log("表が枠に収まっているか:", fits);
 ~~~
 
-枠に`overflow-hidden`が付いていると、ページ全体の横のはみ出し（`documentElement.scrollWidth`）は検出されません。中身だけが切れて操作できない状態になります。表の幅と枠の幅を比べないと見逃します。実際に、一覧表のスマホ表示でこの問題が起きていました。
+枠に`overflow-hidden`が付いていると、ページ全体の横のはみ出し（`documentElement.scrollWidth`）は検出されません。表の右側だけが切れて、スクロールも操作もできない状態になります。一覧表のスマホ表示では、このように表の幅と枠の幅を比べないと見逃しやすくなります。
 
 ## 注意点
 
 - **見えている要素を操作する**：スマホ用とPC用で同じ入力欄を2つ持ち、片方を`hidden md:block`で隠す作りの場合、`page.$()`は隠れている方を拾うことがあります。`offsetParent !== null`で見えている要素を選んでから操作します
-- **偽サーバーは状態を持つ**：同じ操作を2回流すと、前回の結果が残ります。テストのたびに再起動するか、別の行を使います
-- **プロセスを必ず止める**：Windowsでは開発サーバーの子プロセスが残り、次の`npm ci`が`EPERM`で失敗することがあります
+- **偽サーバーは状態を持つ**：データを書き換える処理を足した場合、同じ操作を2回流すと前回の結果が残ります。テストのたびに再起動するか、別の行を使います
+- **プロセスを必ず止める**：Windowsでは開発サーバーの子プロセスが残り、次の`npm ci`が`EPERM`（ファイルが使用中で消せない）で失敗することがあります
+
+## 使う場面・使わない場面
+
+- 向いている：ログイン後の画面の見た目やスマホ表示、ボタンを押したときに送られる内容の確認
+- 向かない：RLS（行ごとの権限）やSQLの正しさの確認。偽のサーバーはSQLを動かさないので、[PGliteでの検証](/articles/nextjs/pglite-supabase-rls-testing)や、検証用のSupabaseを使います
+- 向かない：本物のログインの流れ（メール送信やOAuth）の確認。これは検証用のSupabaseで確かめます
 
 ## 関連記事
 
