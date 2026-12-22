@@ -35,13 +35,13 @@ export default function KaisoToolsPage() {
           Excel のイベント（<code>Application.EnableEvents</code>）を切り替えます。マクロが途中で止まってイベントがオフのままになったときに、すぐ戻せます。
         </p>
         <ul className="list-disc space-y-2 pl-5">
-          <li>ボタンの文字と色で、今の状態が分かります（オン＝赤、オフ＝青）。</li>
+          <li>ボタンの絵と文字で、今の状態が分かります。オンのときは色の付いた稲妻にチェック、オフのときは灰色の稲妻に赤い斜線が付きます。</li>
           <li>マクロや VBA から切り替えた場合も、ボタンの表示が追いかけて変わります。</li>
         </ul>
         <KaisoNote title="こんなときに">
-          「シートを変えても Worksheet_Change が動かない」というときは、イベントがオフのままになっていることがあります。ボタンの色を見れば、すぐ確かめられます。
+          「シートを変えても Worksheet_Change が動かない」というときは、イベントがオフのままになっていることがあります。ボタンの絵を見れば、すぐ確かめられます。
         </KaisoNote>
-        <KaisoImage src="/tools/kaiso/images/tools-events-onoff.png" alt="イベントのボタン。左がオン（赤）、右がオフ（青）" caption="左：イベントがオンのとき（赤）。右：オフのとき（青）。ボタンの文字も「オン中」「オフ中」に変わります。" />
+        <KaisoImage src="/tools/kaiso/images/tools-events-onoff.png" alt="イベントのボタン。左がオン（色の付いた稲妻とチェック）、右がオフ（灰色の稲妻と赤い斜線）" caption="左：イベントがオンのとき。右：オフのとき。ボタンの文字も「オン中」「オフ中」に変わります。" />
       </KaisoSection>
 
       <KaisoSection id="range-image" title="範囲を画像で保存">
