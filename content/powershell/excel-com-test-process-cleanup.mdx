@@ -5,18 +5,39 @@ slug: "excel-com-test-process-cleanup"
 tags: ["PowerShell", "Excel", "COM", "プロセス管理", "テスト"]
 description: "Quitを呼んでも非表示のExcelが残るときに、子COM参照の解放とテストが起動したプロセスの識別を整理します。PIDだけで広く終了せず、起動時刻と所有記録を確認する手順です。"
 date: "2026-10-30"
+updated: "2026-12-23"
 ---
 
-<Term>PowerShell</Term>から<Term>COM</Term>経由でExcelを操作すると、テスト終了後も非表示のEXCEL.EXEが残ることがあります。Quitだけを呼び、WorkbookやRangeなどの参照が残っている場合や、エラー・ダイアログで処理が止まった場合です。
+<Term>PowerShell</Term>から<Term>COM</Term>経由でExcelを操作すると、テスト終了後も非表示のEXCEL.EXEが残ることがあります。Quitだけを呼び、WorkbookやRangeなどの参照が残っている場合や、エラー・ダイアログで処理が止まった場合です。残ったExcelは画面に出ないため気づきにくく、タスクマネージャーを開くとEXCEL.EXEがいくつも並んでいる、ということが起きます。
 
-後片付けでは、テスト用に作ったCOMオブジェクトを閉じ、最後にそのテストのプロセスが終了したかを確認します。
+後片付けでは、テスト用に作ったCOMオブジェクトを閉じ、最後にそのテストのプロセスが終了したかを確認します。この記事では、そのまま動かせる2本のスクリプト（Excelを操作する側と、それを見張る親側）で、手順を具体的に示します。
+
+**この記事の前提**
+
+- 対象：PowerShellからExcelを動かして、ブックの中身を確かめるテストや検証を自動で回したい人
+- 必要なもの：Windows、デスクトップ版のExcel、Windows PowerShell 5.1（Windowsに最初から入っているもの）
+- 動かす場所：2本の`.ps1`ファイルを同じフォルダに置き、PowerShellのコンソールから実行します。日本語を含むので、ファイルは「UTF-8（BOM付き）」で保存します。BOMがないとWindows PowerShell 5.1は日本語を読み違え、構文エラーになります
+- 確認した時期：2026年12月。1台のパソコンで確かめた結果です
+
+## 使う言葉
+
+- **COM参照**：PowerShellが持つ、Excelの中のオブジェクト（Application、Workbook、Rangeなど）への「つなぎ」です。1つでも残っていると、Excelは「まだ使われている」と判断して終わらないことがあります
+- **PID**：Windowsがプロセスに付ける番号です。プロセスが終わると、同じ番号が別のプロセスに使い回されることがあります
+- **所有記録**：「このテストが起動したExcelはPIDいくつで、何時何分に起動したか」をテストの最初に書き出したものです。この記事での呼び名です
 
 ## 子オブジェクトを保存して逆順に解放する
 
 次は検証用コピーを読み取り専用で開く、後片付けの基本例です。テスト対象はコピーにし、マクロを自動的に有効化しません。実際にVBAを実行する検証は、許可したマクロと実行条件を別途設定します。
 
+ファイル名を`Test-ExcelCopy.ps1`として保存します。後の節で説明する所有記録の出力も、最初から入れてあります。
+
 ~~~powershell
 param([Parameter(Mandatory)][string]$CopyPath)
+
+Add-Type -Namespace Win32 -Name User32 -MemberDefinition @'
+[DllImport("user32.dll")]
+public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint processId);
+'@
 
 function Release-OwnedCom($Value) {
   if ($null -ne $Value -and [Runtime.InteropServices.Marshal]::IsComObject($Value)) {
@@ -27,13 +48,20 @@ function Release-OwnedCom($Value) {
 $excel = $books = $book = $null
 try {
   $excel = New-Object -ComObject Excel.Application
+
+  # 所有記録：ブックを開く前に、自分が起動したExcelのPIDと起動時刻を出しておく
+  $excelPid = [uint32]0
+  [void][Win32.User32]::GetWindowThreadProcessId([IntPtr]$excel.Hwnd, [ref]$excelPid)
+  $startTime = (Get-Process -Id $excelPid).StartTime.ToString('o')
+  Write-Output "OWNED_EXCEL pid=$excelPid start=$startTime"
+
   $excel.Visible = $false
   $excel.DisplayAlerts = $false
-  $excel.AutomationSecurity = 3
+  $excel.AutomationSecurity = 3   # 3 = マクロを強制的に無効にする
   $books = $excel.Workbooks
-  $book = $books.Open($CopyPath, 0, $true)
+  $book = $books.Open($CopyPath, 0, $true)   # 0 = リンクを更新しない、$true = 読み取り専用
   # 検証用コピーを調べる。取得したRangeなども個別に解放する。
-  Write-Output $book.Name
+  Write-Output "OPENED $($book.Name)"
 } finally {
   try {
     if ($null -ne $book) { $book.Close($false) }
@@ -52,15 +80,17 @@ try {
 }
 ~~~
 
-複数のCOM参照を取得した場合は、Range、Worksheet、Workbook、Applicationのように子から戻ります。ドットを連ねたアクセスで中間のCOM参照を見失わないようにします。FinalReleaseComObjectは、そのテストだけが所有する参照に限定し、別処理が共有しているラッパーには使いません。
+`finally`を3段に重ねているのは、`Close`で例外が出ても`Quit`と解放まで必ず進めるためです。
+
+複数のCOM参照を取得した場合は、Range、Worksheet、Workbook、Applicationのように子から戻ります。ドットを連ねたアクセスで中間のCOM参照を見失わないようにします。たとえば`$excel.Workbooks.Open(...)`と1行で書くと、途中の`Workbooks`の参照が変数に残らず、自分で解放できません。上の例で`$books`をわざわざ変数に入れているのはこのためです。FinalReleaseComObjectは、そのテストだけが所有する参照に限定し、別処理が共有しているラッパーには使いません。
 
 ## タイムアウトは外側のジョブから管理する
 
-COM呼び出し自体が止まると、同じ実行スレッドのタイマーでは抜けられない場合があります。長い検証はStart-Jobなどへ分け、親側で待ち時間を制限します。エラー、時間切れ、正常終了のいずれでも、所有したExcelを確認する後処理へ進めます。
+COM呼び出し自体が止まると、同じ実行スレッドのタイマーでは抜けられない場合があります。たとえばExcelが「保存しますか？」のような見えないダイアログで待っていると、`Open`や`Close`の呼び出しが戻ってきません。長い検証はStart-Jobなどへ分け、親側で待ち時間を制限します。エラー、時間切れ、正常終了のいずれでも、所有したExcelを確認する後処理へ進めます。
 
-テスト開始前のPID一覧を取ることは補助になりますが、「開始後に増えた自動化Excel」は、別のテストが起動したExcelかもしれません。自分が生成したExcelのHwndを[GetWindowThreadProcessId](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getwindowthreadprocessid)へ渡してPIDを得て、その起動時刻と一緒に親へ記録します。
+テスト開始前のPID一覧を取ることは補助になりますが、「開始後に増えた自動化Excel」は、別のテストが起動したExcelかもしれません。自分が生成したExcelのHwnd（Excelのウィンドウの番号）を[GetWindowThreadProcessId](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getwindowthreadprocessid)へ渡してPIDを得て、その起動時刻と一緒に親へ記録します。上のスクリプトの`OWNED_EXCEL`の行がそれです。
 
-この所有記録は、ブックを開くなど停止し得る操作より前に出力します。通常利用のExcelに接続するGetActiveObjectを、このテストの起動方法として使いません。
+この所有記録は、ブックを開くなど停止し得る操作より前に出力します。後で止まっても、親は「どのExcelを確かめればよいか」を知っています。通常利用のExcelに接続するGetActiveObjectを、このテストの起動方法として使いません。GetActiveObjectは、利用者が開いているExcelにつながってしまうためです。
 
 ## 最終手段の終了は所有記録と照合する
 
@@ -68,16 +98,90 @@ COM呼び出し自体が止まると、同じ実行スレッドのタイマー�
 
 - このテストが記録したPIDである
 - 記録した起動時刻と現在の起動時刻が一致する
-- EXCEL.EXEであり、想定した自動化用の起動引数を持つ
+- EXCEL.EXEであり、想定した自動化用の起動引数を持つ（COMから起動したExcelは、コマンドラインに`/automation`が付きます）
 - テスト開始前から開いていたExcelではない
 
-一致しない場合やコマンドラインを取得できない場合は、終了せず確認対象として知らせます。PIDは再利用されるため、PIDだけでは識別できません。プロセス名だけの一括終了は、利用者の未保存ブックを巻き込みます。
+一致しない場合やコマンドラインを取得できない場合は、終了せず確認対象として知らせます。PIDは再利用されるため、PIDだけでは識別できません。プロセス名だけの一括終了（`Stop-Process -Name EXCEL`など）は、利用者の未保存ブックを巻き込みます。
+
+次の親スクリプトを、`Test-ExcelCopy.ps1`と同じフォルダに`Invoke-ExcelTest.ps1`として保存します。テストをジョブで動かし、時間切れを見張り、最後に所有記録と照合します。終了まで行うのは、`-StopOwned`を付けたときだけです。
+
+~~~powershell
+param(
+  [Parameter(Mandatory)][string]$CopyPath,
+  [int]$TimeoutSeconds = 120,
+  [switch]$StopOwned
+)
+
+$testStart = Get-Date
+$script = Join-Path $PSScriptRoot 'Test-ExcelCopy.ps1'
+$job = Start-Job -FilePath $script -ArgumentList $CopyPath
+
+if (-not (Wait-Job $job -Timeout $TimeoutSeconds)) {
+  Write-Warning "時間切れ（$TimeoutSeconds 秒）。ジョブを止めます"
+  Stop-Job $job
+}
+$lines = Receive-Job $job   # 時間切れでも、それまでに出した所有記録は受け取れる
+Remove-Job $job -Force
+$lines
+
+Start-Sleep -Seconds 5   # Excelが自分で終わるのを少し待つ
+foreach ($line in $lines | Where-Object { $_ -like 'OWNED_EXCEL *' }) {
+  if ($line -notmatch 'pid=(\d+) start=(\S+)') { continue }
+  $ownedPid = [int]$Matches[1]
+  $recordedStart = $Matches[2]
+
+  $p = Get-Process -Id $ownedPid -ErrorAction SilentlyContinue
+  if ($null -eq $p) {
+    Write-Output "後片付けOK：PID $ownedPid は終了しています"
+    continue
+  }
+
+  $commandLine = (Get-CimInstance Win32_Process -Filter "ProcessId = $ownedPid").CommandLine
+  $isOwned =
+    $p.ProcessName -eq 'EXCEL' -and
+    $p.StartTime.ToString('o') -eq $recordedStart -and
+    $p.StartTime -gt $testStart -and
+    $null -ne $commandLine -and $commandLine -match '/automation'
+
+  if (-not $isOwned) {
+    Write-Warning "PID $ownedPid は所有記録と一致しません。終了せず、確認だけ知らせます"
+  } elseif ($StopOwned) {
+    Stop-Process -Id $ownedPid -Force
+    Write-Warning "所有記録と一致したExcel（PID $ownedPid）を終了しました"
+  } else {
+    Write-Warning "所有したExcelが残っています：PID $ownedPid（-StopOwned を付けると終了します）"
+  }
+}
+~~~
+
+実行例です。`C:\work\test-copy.xlsx`は、検証用にコピーしたブックの架空のパスです。
+
+~~~powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\Invoke-ExcelTest.ps1 -CopyPath C:\work\test-copy.xlsx
+~~~
+
+うまく片付いたときは、次のように出ます（PIDと時刻は毎回変わります）。
+
+~~~text
+OWNED_EXCEL pid=12345 start=2026-12-23T07:08:05.4477386+09:00
+OPENED test-copy.xlsx
+後片付けOK：PID 12345 は終了しています
+~~~
+
+Excelが残ったときは「所有したExcelが残っています」と警告が出ます。もう一度`-StopOwned`を付けて実行すると、照合が全部通ったExcelだけを終了します。
+
+この環境（2026年12月）では、上の`Test-ExcelCopy.ps1`で参照を全部解放しても、数回に1回はEXCEL.EXEが残りました。原因は特定できていません。後片付けのコードだけでは防ぎきれないことがあるため、親側での確認を外さないようにします。
 
 ## コピーとログで原因を切り分ける
 
-テスト開始、ブックを開いた直後、対象処理の前後、終了処理の各段階を記録します。標準出力だけでなく親側へ残るログを用意すると、ジョブが時間切れになっても停止位置を追えます。
+テスト開始、ブックを開いた直後、対象処理の前後、終了処理の各段階を記録します。上の例の`OWNED_EXCEL`や`OPENED`の行がその一部です。標準出力だけでなく親側へ残るログを用意すると、ジョブが時間切れになっても停止位置を追えます。たとえば`OPENED`が出ずに時間切れになっていれば、ブックを開く段階で止まっていたと分かります。
 
-資料の検証では、非表示の自動化Excelが複数残る問題が確認されました。正常終了だけでなく、意図的なエラーと時間切れでも後片付けを試し、利用者が別に開いたExcelが残ることも確認します。公開記事のコードは後片付けの基本形であり、個別ブックのマクロまで動作確認したことを意味しません。
+正常終了だけでなく、意図的なエラーと時間切れでも後片付けを試し、利用者が別に開いたExcelが残ることも確認します。公開記事のコードは後片付けの基本形であり、個別ブックのマクロまで動作確認したことを意味しません。
+
+## 使う場面／使わない場面
+
+- **使う場面**：テストを何度も自動で回し、非表示のExcelが溜まっていくのを防ぎたいとき。同じパソコンで、利用者が普段使いのExcelを開いたまま検証を回すとき
+- **使わない場面**：1回だけ手で確かめる程度なら、`Visible = $true`で画面に出して動かし、自分で閉じる方が簡単です。サーバーで無人のままOfficeを動かす用途は、Microsoftが推奨していないため、ExcelのファイルをCOMを使わずに読み書きするライブラリ（Open XML SDKなど）を検討します
 
 ## 関連記事
 

@@ -5,13 +5,28 @@ slug: "custom-task-pane-floating-position-limit"
 tags: ["VSTO", "CustomTaskPane", "Excel", "Win32", "WPF"]
 description: "VSTO の CustomTaskPane を Floating 表示したとき、位置やサイズを完全には制御できない理由と、独立ウィンドウが必要な場合の判断基準を解説します。"
 date: "2026-05-20"
+updated: "2026-12-23"
 ---
 
 ## はじめに
 
-<Term>VSTO</Term> の <Term>CustomTaskPane</Term> は、Office に統合されたタスクペインを作るための公式機能です。`DockPosition = msoCTPDockPositionFloating` にすると独立ウィンドウのように見えますが、通常の <Term>Win32 ウィンドウ</Term> や <Term>WinForms Form</Term> と同じように位置やサイズを完全制御できるわけではありません。
+<Term>VSTO</Term> の <Term>CustomTaskPane</Term> は、Office に統合されたタスクペイン（Excel の右側などに出る作業用の細長い画面）を作るための公式機能です。`DockPosition = msoCTPDockPositionFloating` にすると、Excel の枠から外れた独立ウィンドウのように見えますが、通常の <Term>Win32 ウィンドウ</Term> や <Term>WinForms Form</Term> と同じように位置やサイズを完全制御できるわけではありません。
 
-Floating 表示でも、内部的には Excel がタスクペインの位置やサイズを管理します。そのため、アドイン側から `SetWindowPos` で動かしても、後から Excel 側の処理で上書きされることがあります。
+Floating 表示でも、内部的には Excel がタスクペインの位置やサイズを管理します。そのため、アドイン側から `SetWindowPos` で動かしても、後から Excel 側の処理で上書きされることがあります。この記事では、よく試される対策とその限界、独立したフォームへ切り替える判断の目安をまとめます。
+
+**この記事の前提**
+
+- 対象：C# で Excel の VSTO アドインを作っていて、Floating 表示のタスクペインの位置やサイズが思い通りにならない人
+- 必要なもの：Visual Studio と VSTO（Office/SharePoint 開発ワークロード）、Windows 版のデスクトップ Excel
+- 動かす場所：記事中の C# はアドインのプロジェクトの中のコードです（`ThisAddIn.cs` やペイン用のクラスなど）
+- 確認した時期：2026年5月の開発時の観察をもとに、2026年12月に見直しました。上書きが起きるタイミングは、Office の版や環境で変わります
+
+## 使う言葉
+
+- **Floating**：タスクペインを Excel の枠に固定せず、浮かせて表示する状態です
+- **HWND（ウィンドウハンドル）**：Windows がウィンドウ1つ1つに付ける番号です。Win32 API でウィンドウを動かすときは、この番号で相手を指定します
+- **SetWindowPos / GetWindowRect**：Windows に用意されている関数（Win32 API）で、ウィンドウの位置と大きさを変える・調べるために使います
+- **WndProc**：ウィンドウに届く「動いた」「大きさが変わる」などの通知（メッセージ）を受け取る関数です
 
 ## こんな場面で使えます
 
@@ -23,18 +38,44 @@ Floating 表示でも、内部的には Excel がタスクペインの位置や�
 
 ## 起きる現象
 
-代表的には次のような症状が出ます。
+開発時には、次のような症状が出ました。
 
 | 操作 | 期待 | 実際に起きること |
 |---|---|---|
 | 初回表示 | 画面中央に表示 | Excel 側の既定位置へ移動する |
-| `SetWindowPos` で移動 | 指定位置に固定 | 数百 ms 後に Excel が上書きする |
+| `SetWindowPos` で移動 | 指定位置に固定 | 少し後（数百ミリ秒ほど）に Excel が上書きすることがある |
 | ユーザーがリサイズ | 次回も同じサイズ | 元の小さいサイズへ戻ることがある |
 | マルチモニタ | Excel と同じ画面へ表示 | Excel の内部判定に引っ張られる |
 
-これはアドイン側の実装漏れというより、<Term>CustomTaskPane</Term> が Office 管理下の UI であることによる制約です。
+これはアドイン側の実装漏れというより、<Term>CustomTaskPane</Term> が Office 管理下の UI であることによる制約です。時間の流れで見ると、次のようになります。
+
+<figure>
+  <img src="/articles/vsto/custom-task-pane-floating-position-limit/position-overwrite-timeline.png" alt="アドインがSetWindowPosやタイマーでペインを移動しても、Excelが後から位置を戻すことがあり、その時期も決まっていない様子を示す時間軸の図" />
+  <figcaption>アドインが何度動かしても、最後に位置を決めるのは Excel 側です（タイミングは目安）。</figcaption>
+</figure>
 
 ## 試しがちな対策と限界
+
+以下のコードは、考え方を示すための抜粋です。Win32 API の宣言は次のようにまとめて置く想定です（`using System.Runtime.InteropServices;` が必要です）。
+
+```csharp
+[DllImport("user32.dll", SetLastError = true)]
+static extern bool SetWindowPos(
+    IntPtr hWnd, IntPtr hWndInsertAfter, int X, int Y, int cx, int cy, uint uFlags);
+
+[DllImport("user32.dll", SetLastError = true)]
+static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+
+[StructLayout(LayoutKind.Sequential)]
+struct RECT { public int Left, Top, Right, Bottom; }
+
+const uint SWP_NOSIZE = 0x0001;
+const uint SWP_NOMOVE = 0x0002;
+const uint SWP_NOZORDER = 0x0004;
+const uint SWP_NOACTIVATE = 0x0010;
+```
+
+Floating ウィンドウの HWND を探す処理は、ここでは省いています。
 
 ### SetWindowPosを1回呼ぶ
 
@@ -49,7 +90,7 @@ SetWindowPos(
     SWP_NOZORDER | SWP_NOACTIVATE | SWP_NOSIZE);
 ```
 
-一瞬は移動しても、Excel 側の後続処理で戻ることがあります。
+`SWP_NOSIZE` は「大きさは変えない」、`SWP_NOZORDER` は「重なり順は変えない」、`SWP_NOACTIVATE` は「前面に出して選択状態にしない」という指定です。一瞬は移動しても、Excel 側の後続処理で戻ることがあります。
 
 ### タイマーで複数回補正する
 
@@ -59,11 +100,11 @@ ApplyGeometryWithDelay(1500);
 ApplyGeometryWithDelay(3000);
 ```
 
-改善するケースはありますが、完全ではありません。環境、Office の状態、モニタ構成によって Excel 側の上書きタイミングが変わります。
+`ApplyGeometryWithDelay` は、指定したミリ秒の後に上の `SetWindowPos` をもう一度呼ぶ自作の関数（を想定した名前）です。改善するケースはありますが、完全ではありません。環境、Office の状態、モニタ構成によって Excel 側の上書きタイミングが変わります。3秒後に直しても、その後にまた戻されることがあります。
 
 ### WndProcで移動をブロックする
 
-`WM_WINDOWPOSCHANGING` を捕まえて、アドイン側以外の移動を止める方法も考えられます。
+`WM_WINDOWPOSCHANGING`（ウィンドウの位置や大きさが変わる直前に届く通知）を捕まえて、アドイン側以外の移動を止める方法も考えられます。
 
 ```csharp
 protected override void WndProc(ref Message m)
@@ -79,7 +120,7 @@ protected override void WndProc(ref Message m)
 }
 ```
 
-ただし、Excel 側の内部処理と衝突し、サイズ反映やドラッグ操作が不自然になることがあります。安定した解決策として扱うにはリスクがあります。
+`ApplyingOurself` は「いまアドイン自身が動かしている最中か」を表すフラグ、`WINDOWPOS` は Win32 の同名の構造体を C# に写したものです。この方法は、Excel 側の内部処理と衝突し、サイズ反映やドラッグ操作が不自然になることがあります。ユーザーが手でドラッグした移動まで止めてしまう場合もあり、安定した解決策として扱うにはリスクがあります。
 
 ## 実サイズはWin32 APIで見る
 
@@ -92,26 +133,30 @@ int width = rect.Right - rect.Left;
 int height = rect.Bottom - rect.Top;
 ```
 
+単位にも注意します。`GetWindowRect` が返すのは画面上のピクセル単位の座標ですが、`CustomTaskPane.Width` は[公式リファレンス](https://learn.microsoft.com/en-us/dotnet/api/microsoft.office.tools.customtaskpane.width?view=vsto-2022)でポイント単位と説明されています。そのまま比べると数字が合わないので、比べるときは単位をそろえます（画面の拡大率によっても換算の比率が変わります）。
+
 ただし、実サイズを取得できても、次回そのサイズへ確実に戻せるとは限りません。ここが <Term>CustomTaskPane</Term> Floating の重要な制約です。
 
 ## 判断基準
 
 ドック型の補助パネルとして使うなら、<Term>CustomTaskPane</Term> は適しています。Office の一部として自然に見え、キーボードフォーカスも比較的安定します。
 
-一方で、次の要件があるなら <Term>WinForms Form</Term> + <Term>ElementHost</Term> + <Term>WPF UserControl</Term> へ切り替える方が現実的です。
+- **CustomTaskPane が向いている場面**：Excel の右端や下端に貼り付けた補助パネルとして使う。位置やサイズは Excel 任せでよく、選択中のセルに合わせて内容を切り替えるような、Excel と一体の操作をしたい
+- **向かない場面**：次のような要件があるとき。<Term>WinForms Form</Term> + <Term>ElementHost</Term> + <Term>WPF UserControl</Term> へ切り替える方が現実的です
+  - 起動位置とサイズを厳密に復元したい
+  - 最大化ボタンが必要
+  - マルチモニタで表示先を制御したい
+  - Alt+F4 や閉じるボタンを通常のウィンドウとして扱いたい
+  - Excel とは並行するが、アプリ画面として独立した操作感にしたい
 
-- 起動位置とサイズを厳密に復元したい
-- 最大化ボタンが必要
-- マルチモニタで表示先を制御したい
-- Alt+F4 や閉じるボタンを通常のウィンドウとして扱いたい
-- Excel とは並行するが、アプリ画面として独立した操作感にしたい
+<Term>ElementHost</Term> は、WinForms のフォームの中に WPF の画面を載せるための部品です。フォーム自体はアドインが作った普通のウィンドウなので、位置やサイズを Excel に上書きされません。
 
 ## 注意点・ハマりポイント
 
 - Floating でも <Term>CustomTaskPane</Term> は Office 管理下の UI
 - `SetWindowPos` で一度動いても、Excel が後から上書きすることがある
 - `CustomTaskPane.Width` と実際のウィンドウ幅は一致しないことがある
-- Floating ウィンドウの `HWND` 取得タイミングを誤ると Excel 本体を動かす危険がある
+- Floating ウィンドウの `HWND` 取得タイミングを誤ると Excel 本体を動かす危険がある。たとえば、ペインのウィンドウがまだできていないうちに探すと、目当てでないウィンドウ（Excel 本体など）の番号をつかんでしまうことがあります。取得した HWND が本当にペインのものか、タイトルや大きさで確かめてから動かします
 - 最大化ボタンを後付けすると、Office 側のフレーム管理と衝突しやすい
 - 完全な位置制御が必要なら、早めに独立フォーム方式を検討する
 

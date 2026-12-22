@@ -5,46 +5,102 @@ slug: "userform-text-reconstruction"
 tags: ["Excel VBA", "UserForm", "VBIDE", "コード生成", "テスト"]
 description: "UserFormの設計情報とイベントコードから、別ブックでフォームを作り直すVBAコードを生成する設計です。コンテナ、既定値、タブ順、再生成テスト、対応できない情報を整理します。"
 date: "2026-10-28"
+updated: "2026-12-23"
 ---
 
-<Term>UserForm</Term>を通常のエクスポートで配ると、`.frm`とバイナリの`.frx`を一緒に管理する必要があります。フォームの配置やイベントをテキストでレビューしたい場合は、「フォームを作り直す標準モジュールのコード」へ変換する方法があります。
+<Term>UserForm</Term>を通常のエクスポートで配ると、`.frm`とバイナリの`.frx`を一緒に管理する必要があります。`.frx`は中身を文字で読めないため、Gitなどで差分を見たり、レビューで「どの部品をどこへ動かしたか」を確かめたりできません。フォームの配置やイベントをテキストでレビューしたい場合は、「フォームを作り直す標準モジュールのコード」へ変換する方法があります。
 
-これは単なるソースの書き出しではなく、設計情報を読み取り、部品を正しい順序で生成し、イベントコードも復元する変換ツールの設計です。
+これは単なるソースの書き出しではなく、設計情報を読み取り、部品を正しい順序で生成し、イベントコードも復元する変換ツールの設計です。この記事では、変換ツールが出力するコードの形と、その出力が正しいかを確かめる「往復変換」の検証方法をまとめます。
+
+**この記事の前提**
+
+- 対象：UserFormを含むExcel VBAのツールを、テキストで管理・レビューしたい人
+- 必要なもの：Windows版のデスクトップExcel（Microsoft 365など）。「VBA プロジェクト オブジェクト モデルへのアクセスを信頼する」がオンになっていること（ファイル → オプション → トラスト センター → トラスト センターの設定 → マクロの設定）
+- 動かす場所：VBE（Alt+F11で開くVBAの編集画面）の標準モジュール
+- 確認した時期：2026年12月。下の使用例は、この時期のMicrosoft 365版Excelで動くことを確かめています
+
+## 使う言葉
+
+- **デザイナー**：フォームの見た目を編集する画面と、その中身を表すオブジェクトです。VBAからは`VBComponent.Designer`で、フォーム上の部品（コントロール）の一覧を取れます
+- **VBComponent**：VBEの左側に並ぶ、標準モジュール・クラス・フォームの1つ1つです
+- **コンテナ**：Frame（枠）やMultiPage（タブ付きのページ）のように、中に別の部品を入れられる部品です
+- **往復変換**：フォーム → コード → フォーム → コードと一周させ、最初と最後のコードが同じになるかを見る検証です
 
 ## 設計情報と実行時の値を分ける
 
 既存フォームの配置・プロパティはVBComponentの`Designer`から読みます。フォーム本体のCaption・Width・Heightなどは`Properties`側から取得します。制作時には、既存フォームのPropertiesを読む前にデザイナーを開く必要があるケースが確認されました。元の表示状態を保存し、読み取り後に戻します。
 
-フォームの名前から部品を探せば、フォームのインスタンスを表示して`Initialize`を実行する必要がありません。変換の途中で業務コードが動かないようにします。
+フォームの名前から部品を探せば、フォームのインスタンスを表示して`Initialize`を実行する必要がありません。`UserForm1.Show`のようにフォームを実際に動かすと、`UserForm_Initialize`に書かれた業務の処理（シートの読み込みなど）まで走ってしまいます。デザイナーから読めば、変換の途中で業務コードが動きません。
 
 ## 生成コードを小さな段階へ分ける
 
-出力は、フォーム本体、Frame・MultiPageなどのコンテナ、その中のコントロール、イベントコードの順に組み立てます。次は出力されるコードの一部分です。これだけで変換ツール全体になるわけではありません。
+出力は、フォーム本体、Frame・MultiPageなどのコンテナ、その中のコントロール、イベントコードの順に組み立てます。コンテナを先に作るのは、中に入れる部品の追加先として、コンテナがすでに存在している必要があるためです。
+
+次は、変換ツールが出力するコードと同じ形の、そのまま動かせる例です。テキストボックスと「閉じる」ボタンを持つフォームを、新しいブックに作ります。変換ツール全体ではなく、「出力されたコードを実行するとフォームができる」ことを確かめるための最小の例です。
 
 ~~~vba
-Dim Component As Object
-Dim FormDesigner As Object
-Dim InputBox As Object
+Option Explicit
 
-Set Component = ThisWorkbook.VBProject.VBComponents.Add(3)
-Component.Name = "frmExample"
-Component.Properties("Caption").Value = "入力"
-Set FormDesigner = Component.Designer
-Set InputBox = FormDesigner.Controls.Add("Forms.TextBox.1", "txtValue")
-With InputBox
-    .Left = 12
-    .Top = 12
-    .Width = 160
-End With
+Public Sub CreateExampleForm()
+    Dim TargetBook As Workbook
+    Dim Component As Object
+    Dim FormDesigner As Object
+    Dim ValueBox As Object
+    Dim CloseButton As Object
+
+    ' 作り直す先は、新しく作った空のブックにする
+    Set TargetBook = Workbooks.Add
+
+    ' 3 は vbext_ct_MSForm（UserForm）を表す
+    Set Component = TargetBook.VBProject.VBComponents.Add(3)
+    Component.Name = "frmExample"
+    Component.Properties("Caption").Value = "入力"
+    Component.Properties("Width").Value = 200
+    Component.Properties("Height").Value = 100
+
+    Set FormDesigner = Component.Designer
+
+    Set ValueBox = FormDesigner.Controls.Add("Forms.TextBox.1", "txtValue")
+    With ValueBox
+        .Left = 12
+        .Top = 12
+        .Width = 160
+    End With
+
+    Set CloseButton = FormDesigner.Controls.Add("Forms.CommandButton.1", "cmdClose")
+    With CloseButton
+        .Caption = "閉じる"
+        .Left = 102
+        .Top = 36
+        .Width = 70
+        .Height = 24
+    End With
+
+    ' イベントコードはフォームのコードモジュールへ書き込む
+    Component.CodeModule.AddFromString _
+        "Private Sub cmdClose_Click()" & vbCrLf & _
+        "    Unload Me" & vbCrLf & _
+        "End Sub"
+
+    MsgBox TargetBook.Name & " に frmExample を作りました。", vbInformation
+End Sub
 ~~~
+
+使い方は次の通りです。
+
+1. 検証用のブックを開き、VBEで「挿入 → 標準モジュール」を選んで、上のコードを貼り付けます
+2. Excelの画面に戻り、「開発 → マクロ」から`CreateExampleForm`を実行します（VBEの画面から直接実行すると止まる場合があります。理由は後で説明します）
+3. 新しいブック（Book2など）ができ、「frmExample を作りました」と表示されれば成功です。新しいブックのVBEに`frmExample`があり、フォームのコードに`cmdClose_Click`が入っています
+
+「変数の宣言を強制する」をオンにしているVBEでは、作ったフォームのコードの先頭に`Option Explicit`が自動で入ります。後で説明する「イベントコードの復元」では、この自動で入る行と重ならないように気をつけます。
 
 VBProjectの変更には、Excel側でVBAプロジェクトオブジェクトモデルへのアクセスが許可されている必要があります。管理された環境ではポリシーに従い、検証用ブックで扱います。同名部品の置き換えは確認とバックアップを用意し、既存フォームを無条件に削除しません。
 
 ## 既定値を省略し、順序を安定させる
 
-既定値と違うプロパティだけを出すと、生成コードを読みやすくできます。既定値の一覧はフォーム・コントロール種別ごとに管理し、生成中に一時フォームを追加して調べる方法は避けます。
+既定値と違うプロパティだけを出すと、生成コードを読みやすくできます。たとえばテキストボックスなら、変更していない`BackColor`や`Font`まで毎回出すと、1つの部品で何十行にもなり、肝心の位置や名前が埋もれます。既定値の一覧はフォーム・コントロール種別ごとに管理し、生成中に一時フォームを追加して調べる方法は避けます。調べるたびにプロジェクトへ部品を足したり消したりすると、それ自体が失敗の原因になるためです。
 
-値の制約があるプロパティは順序も重要です。Min・Maxを設定してからValue、位置・大きさを設定してからAutoSize、最後にコンテナごとのTabIndexを小さい順に設定します。出力順の同点は元の順序で決め、何度生成しても差分が増えないようにします。
+値の制約があるプロパティは順序も重要です。Min・Maxを設定してからValue、位置・大きさを設定してからAutoSize、最後にコンテナごとのTabIndexを小さい順に設定します。たとえばスクロールバーで`Min`を-10、`Value`を-5にしたいとき、先に`Value`を設定すると、その時点の`Min`は既定の0なので「プロパティの値が無効です」というエラーになります（2026年12月のMicrosoft 365版Excelで確認）。`Min`を先に-10にしてから`Value`を設定すれば通ります。出力順の同点は元の順序で決め、何度生成しても差分が増えないようにします。
 
 ## イベントコードはコメントとして埋め込む
 
@@ -57,15 +113,27 @@ VBProjectの変更には、Excel側でVBAプロジェクトオブジェクトモ
 '@@END frmExample
 ~~~
 
-文字列リテラルへ大量のコードを埋め込むより、目印付きのコメント行なら引用符を重ねずに読めます。復元時は対象ブロックの行頭だけを外し、CodeModuleへ書き込みます。標準モジュールに自動追加される`Option Explicit`と重複しないようにします。
+文字列リテラル（`"..."`で囲んだ文字列）へ大量のコードを埋め込むより、目印付きのコメント行なら引用符を重ねずに読めます。復元時は`'@@BEGIN`から`'@@END`までの行を取り出し、各行の先頭の`'|`だけを外してCodeModuleへ書き込みます。標準モジュールに自動追加される`Option Explicit`と重複しないようにします。
 
-制作時には、VBEから実行中のマクロが自身のプロジェクトへ部品を追加すると、途中で止まるケースがありました。生成本体を引数なしのPublic Subにし、`Application.OnTime`でExcel側から実行する設計が対処になりました。予約の取消条件も設計します。[OnTimeの仕様](https://learn.microsoft.com/en-us/office/vba/api/excel.application.ontime)では、引数のない手続きの指定と予約取消について確認できます。
+制作時には、VBEから実行中のマクロが自身のプロジェクトへ部品を追加すると、途中で止まるケースがありました。生成本体を引数なしのPublic Subにし、`Application.OnTime`でExcel側から実行する設計が対処になりました。予約の取消条件も設計します。[OnTimeの仕様](https://learn.microsoft.com/en-us/office/vba/api/excel.application.ontime)では、引数のない手続きの指定と予約取消について確認できます。上の使用例で、作り直す先を新しいブックにしているのも、自分自身のプロジェクトを書き換えないためです。
 
 ## 別ブックで作り直してから再出力する
 
-検証は「出力できた」で終わらせず、元フォームの出力、空の別ブックへの再構成、再構成したフォームの再出力を比較します。改行、引用符、フォント、色、Frame、複数ページ、タブ順を含めます。COM経由の実行だけでは見つからない挙動もあるため、利用者が使うVBEやボタンからの実行も確認します。
+検証は「出力できた」で終わらせず、元フォームの出力、空の別ブックへの再構成、再構成したフォームの再出力を比較します。最初の出力と最後の出力が一致すれば、出力と作り直しの間で情報が落ちていないと分かります。
+
+<figure>
+  <img src="/articles/vba/userform-text-reconstruction/round-trip-check.png" alt="元のブックのフォームから生成コードAを出力し、空の別ブックで実行してフォームを作り直し、そこから生成コードBを出力してAとBを比べる流れの図" />
+  <figcaption>元のフォーム → 生成コードA → 作り直したフォーム → 生成コードB と一周させ、AとBを比べます。</figcaption>
+</figure>
+
+比べる中身には、改行、引用符、フォント、色、Frame、複数ページ、タブ順を含めます。たとえばCaptionに`"`や改行が入っていると、出力の段階で崩れやすくなります。COM経由（PowerShellなど外部のプログラムからExcelを動かす方法）の実行だけでは見つからない挙動もあるため、利用者が使うVBEやボタンからの実行も確認します。
 
 Picture・MouseIconの画像、特殊なActiveX、クラスの属性、参照設定は別途の対応が必要です。変換対象外を出力の先頭へ明記し、完全なfrm/frxの代替と誤解させないようにします。生成コードにはイベントの実行コードも含まれるため、取り込み前に内容を確認してください。
+
+## 向いている場面／向かない場面
+
+- **向いている場面**：テキストボックスやボタン、Frameが中心のフォームを、Gitで差分を見ながら管理したいとき。複数のブックへ同じフォームを配りたいとき
+- **向かない場面**：画像を多く貼ったフォームや、特殊なActiveXを使うフォーム（テキストにできない情報が多く、結局`.frx`が必要になります）。VBAプロジェクトへのアクセスを許可できない環境では、この方法自体が使えないため、通常のエクスポート（`.frm`と`.frx`）で管理します
 
 ## 関連記事
 

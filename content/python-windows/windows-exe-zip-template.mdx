@@ -5,13 +5,21 @@ slug: "windows-exe-zip-template"
 tags: ["Windows", "EXE配布", "ZIP配布", "PyInstaller", "リリース"]
 description: "インストーラーなしで小型Windowsツールを配布するときのZIP構成、同梱ファイル、除外すべきファイルを整理します。"
 date: "2026-05-09"
+updated: "2026-12-23"
 ---
 
 ## はじめに
 
 小型のWindowsツールは、インストーラーを作らずZIPで配布することがあります。<Term>PyInstaller</Term>製のPythonアプリ、<Term query="Electron アプリ">Electron</Term>アプリ、.NETの単体EXEなどではよくある形です。
 
-ただし、EXEだけを渡すと、使い方、設定初期化、アンインストール方法、ライセンス情報が伝わりません。利用者に安心して使ってもらうには、配布ZIPの中身も設計対象として扱う必要があります。
+ただし、EXEだけを渡すと、使い方、設定初期化、アンインストール方法、ライセンス情報が伝わりません。利用者に安心して使ってもらうには、配布ZIPの中身も設計対象として扱う必要があります。この記事では、ZIPの中身のひな形と、入れ忘れ・入れすぎを防ぎながらZIPを作るスクリプトを紹介します。
+
+**この記事の前提**
+
+- 対象：自作のWindowsツールを、インストーラーなしでZIPにして配りたい人
+- 必要なもの：ビルド済みのEXE（PyInstallerなら`dist`フォルダにできるもの）と、Windows PowerShell 5.1（Windowsに最初から入っているもの）
+- 動かす場所：ZIP作成のスクリプトは、開発フォルダの一番上に置いて、PowerShellから実行します
+- 確認した時期：2026年12月。スクリプトは架空のファイルで動作を確かめています
 
 ## こんな場面で使えます
 
@@ -23,7 +31,7 @@ date: "2026-05-09"
 
 ## 実装パターン
 
-配布ZIPは、バージョン番号付きフォルダを1つ作り、その中に実行に必要なファイルだけを入れます。
+配布ZIPは、バージョン番号付きフォルダを1つ作り、その中に実行に必要なファイルだけを入れます。フォルダごとZIPにしておくと、利用者が展開したときにファイルがデスクトップなどへ散らばりません。
 
 ```text
 ToolName-v1.0.0/
@@ -35,7 +43,6 @@ ToolName-v1.0.0/
   README.txt
   LICENSE.txt
   THIRD_PARTY_NOTICES.txt
-  配布前チェックリスト.txt
 ```
 
 必ずしも全ファイルが必要とは限りません。ランチャーEXEがないアプリなら `ToolLauncher.exe` は不要です。初期設定をアプリ側で自動生成するなら、`config.json` を同梱しない選択もあります。
@@ -51,19 +58,117 @@ ToolName-v1.0.0/
 | `README.txt` | 利用者向けの短い説明 |
 | `LICENSE.txt` | 自作部分のライセンス |
 | `THIRD_PARTY_NOTICES.txt` | 外部ライブラリの表記 |
-| `配布前チェックリスト.txt` | リリース前の確認用 |
+| `配布前チェックリスト.txt` | リリース前の確認用（開発者向け） |
+
+`THIRD_PARTY_NOTICES.txt` は、EXEの中に一緒に入っている外部のライブラリ（PyInstallerならPython本体や使ったパッケージ）のライセンス表記をまとめたファイルです。ライセンスによっては、配布物に表記を含めることが求められます。
+
+`配布前チェックリスト.txt` は開発者が使うものなので、利用者に見せる必要がなければZIPには入れず、開発フォルダに置いておきます。
+
+配布ZIPに入れる`README.txt`は、たとえば次のくらいの短さで十分です（内容は架空の例です）。
+
+```text
+ToolName v1.0.0
+
+■ 使い方
+1. このフォルダを好きな場所（例：ドキュメント）に置きます
+2. MainApp.exe をダブルクリックします
+   初回に「WindowsによってPCが保護されました」と出たら、
+   「詳細情報」→「実行」を選びます
+
+■ 設定を最初の状態に戻す
+config.json を削除し、config.sample.json をコピーして
+config.json という名前にします
+
+■ アンインストール
+このフォルダごと削除します。レジストリは使っていません
+
+■ 問い合わせ
+配布ページの問い合わせ欄からご連絡ください
+```
+
+## ZIPを作るスクリプト
+
+手作業でZIPを作ると、古いEXEを入れたり、開発用のファイルを混ぜたりしがちです。次のスクリプトは、決まったファイルだけを集め、入れてはいけないものを調べてからZIPにし、最後に別の場所へ展開して中身を表示します。
+
+開発フォルダの構成は次の形を想定しています。
+
+```text
+（開発フォルダ）/
+  Make-ReleaseZip.ps1
+  dist/
+    MainApp.exe          ← PyInstallerなどのビルド結果
+  release-files/
+    config.sample.json   ← ZIPに入れるEXE以外のファイル
+    README.txt
+    LICENSE.txt
+    THIRD_PARTY_NOTICES.txt
+```
+
+`Make-ReleaseZip.ps1` として、UTF-8（BOM付き）で保存します。BOMがないと、Windows PowerShell 5.1は日本語を読み違えてエラーになります。
+
+```powershell
+param(
+  [string]$AppName = 'ToolName',
+  [Parameter(Mandatory)][string]$Version   # 例: 1.0.0
+)
+
+$root = $PSScriptRoot
+$folderName = "$AppName-v$Version"
+$stage = Join-Path $root "release\$folderName"
+$zipPath = Join-Path $root "release\$folderName.zip"
+
+# 1. 前回の作業フォルダとZIPを消して、配布するファイルだけをコピーする
+Remove-Item $stage, $zipPath -Recurse -Force -ErrorAction SilentlyContinue
+New-Item -ItemType Directory -Path $stage -Force | Out-Null
+Copy-Item (Join-Path $root 'dist\MainApp.exe') $stage
+Copy-Item (Join-Path $root 'release-files\*') $stage
+
+# 2. 入れてはいけないものが混ざっていないか調べる
+$bad = Get-ChildItem $stage -Recurse -Force |
+  Where-Object { $_.Name -match '^(build|__pycache__|\.git|\.venv|venv)$|\.(pyc|log)$' }
+if ($bad) { throw "配布に入れないファイルがあります: $($bad.FullName -join ', ')" }
+
+$hit = Get-ChildItem $stage -Recurse -File -Include *.json, *.txt, *.ini |
+  Select-String -Pattern 'C:\\+Users\\+', 'password', 'token'
+if ($hit) { throw "個人パスや秘密情報らしき文字があります: $($hit -join ' / ')" }
+
+# 3. バージョン名のフォルダごとZIPにする
+Compress-Archive -Path $stage -DestinationPath $zipPath
+
+# 4. 別の場所に展開して、中身を確かめる
+$check = Join-Path $env:TEMP "$folderName-check"
+Remove-Item $check -Recurse -Force -ErrorAction SilentlyContinue
+Expand-Archive $zipPath -DestinationPath $check
+Get-ChildItem (Join-Path $check $folderName) | Select-Object Name, Length
+Write-Output "作成しました: $zipPath"
+Write-Output "展開して確認するフォルダ: $check"
+```
+
+実行するときは、PowerShellで開発フォルダへ移動してから次のように入力します。
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\Make-ReleaseZip.ps1 -Version 1.0.0
+```
+
+成功すると、展開したフォルダの中身の一覧と「作成しました」が表示され、`release\ToolName-v1.0.0.zip` ができます。`config.json` に `C:\Users\` で始まるパスや `password`・`token` という文字が入っていたり、`__pycache__` が混ざっていたりすると、ZIPを作らずにエラーで止まります。調べる文字は、自分のツールに合わせて足してください。最後に、表示された確認用フォルダでEXEを起動し、動くことを確かめます。
 
 ## 注意点・ハマりポイント
 
 - **開発用フォルダを入れない**: `build/`、`__pycache__/`、`.git/`、仮想環境、テストデータは配布ZIPに入れません。
-- **個人設定を入れない**: `config.json` に個人パス、顧客名、社内URL、秘密情報がないか検索します。
+- **個人設定を入れない**: `config.json` に個人パス、顧客名、社内URL、秘密情報がないか検索します。上のスクリプトの検査は最低限の目印です。顧客名や社内URLなど、ツールごとに気をつける言葉は自分で足します。
 - **ZIP名にバージョンを入れる**: `ToolName-v1.0.0.zip` のようにしておくと、利用者も開発者も版を区別しやすくなります。
-- **EXEを更新したらZIPも作り直す**: `dist` のEXEだけ差し替えて、配布ZIPが古いままになるミスに注意します。
+- **EXEを更新したらZIPも作り直す**: `dist` のEXEだけ差し替えて、配布ZIPが古いままになるミスに注意します。スクリプトで毎回作り直すと防げます。
 - **READMEはGitHub用と配布用を分ける**: 配布ZIP内のREADMEは、利用者がすぐ動かすための短い説明にします。
+- **ZIPの中のファイル名は半角英数にしておく**: 古い展開ツールでは、日本語のファイル名が文字化けすることがあります。
 
-## 実際の活用事例
+## よくある構成の例
 
-Windows向けの小型デスクトップツールをZIP配布する際、本体EXE、ランチャーEXE、設定サンプル、README、ライセンス、外部ライブラリ表記を1フォルダにまとめました。インストーラーなしでも、利用者が導入、設定、削除まで判断できる構成になります。
+Windows向けの小型デスクトップツールなら、本体EXE、ランチャーEXE、設定サンプル、README、ライセンス、外部ライブラリ表記を1フォルダにまとめる形が基本になります。インストーラーなしでも、利用者が導入、設定、削除まで判断できる構成になります。
+
+## 使う場面／使わない場面
+
+- **使う場面**：ファイルを置くだけで動き、レジストリやWindowsのサービスを使わない小型ツール。社内や少人数に配るツール
+- **使わない場面**：スタートメニューへの登録、ファイルの関連付け、自動更新、管理者権限が必要なツール。こうした場合はインストーラー（Inno Setup や MSIX など）を作る方が、利用者の手間も削除の漏れも減らせます
 
 ## まとめ
 
