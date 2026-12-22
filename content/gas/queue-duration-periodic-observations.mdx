@@ -5,17 +5,30 @@ slug: "queue-duration-periodic-observations"
 tags: ["GAS", "時系列", "リトルの法則", "推定", "純粋関数"]
 description: "開始・終了の明細がなく、進行中件数と累計完了数だけ分かる場合の分析方法です。区間内完了件数の下限、在庫時間の近似、観測欠損や境界条件による限界を整理します。"
 date: "2026-11-02"
+updated: "2026-12-23"
 ---
 
-問い合わせやチケットの処理状況を調べるとき、個別の開始・終了時刻がなくても、「現在進行中の件数P」と「累計完了数S」だけ取得できる場合があります。定期観測したこの二つから、どこまで判断できるでしょうか。
+問い合わせやチケットの処理状況を調べるとき、1件ずつの開始・終了時刻は取れなくても、「いま進行中の件数P」と「これまでに完了した件数の累計S」だけは取れる場合があります。たとえば、管理画面に「対応中 3件／完了 105件」とだけ表示されるような場面です。これを10分おきなどに記録しておくと、そこからどこまで言えるでしょうか。
 
-<Term>Google Apps Script</Term>で観測を保存し、計算部分を純粋なJavaScript関数にすると、架空の時系列を使って前提を検証できます。ここでは、件数の下限と時間の推定を分けて扱います。
+この記事では、記録した二つの数から「区間内で始まり終わった件数の下限」と「1件あたりの所要時間のおおよその値」を出す方法と、その限界をまとめます。<Term>Google Apps Script</Term>で観測を保存し、計算部分を<Term>純粋関数</Term>（同じ入力なら必ず同じ結果を返し、シートなどを書き換えない関数）にしておくと、架空の数字で前提を確かめられます。
+
+**この記事の前提**
+
+- 対象：個別の明細がない処理状況の数字から、処理の速さを見積もりたい人
+- 必要なもの：P と S を定期的に記録した表（時刻・P・S の3列）。記録には GAS の時間主導型トリガーなどを使います
+- 動かす場所：計算の関数はふつうの JavaScript です。GAS のエディタでも Node.js でも動きます
+- 確認した時期：2026年12月。結果は推定で、実際に測った所要時間の代わりにはなりません
 
 ## 区間内で始まり終わった件数の下限
 
 前回の進行中件数をP0、今回までの完了増分をCとすると、`max(0, C - P0)`件以上は区間内で開始して完了しています。区間開始時点の仕事だけでは、C件すべてを説明できないためです。
 
 例えば、開始時点で2件、区間中の完了が5件なら、少なくとも3件はその区間内で始まり終わっています。ただし、Sが一つの完了につき一度増え、Pと同じ対象範囲を数えていることが前提です。
+
+<figure>
+  <img src="/articles/gas/queue-duration-periodic-observations/queue-interval.png" alt="9時と9時10分の2回の観測の間に5件が完了し、開始前から続いていた2件では説明しきれないので、少なくとも3件は区間内で始まり終わったことを示す時間軸の図" />
+  <figcaption>観測で分かるのは両端のPとSだけです。開始前から続いていた仕事はP0件しかないので、それを超える完了は、区間の中で始まった仕事のはずです。</figcaption>
+</figure>
 
 ~~~js
 function analyzeInterval(previous, current, maxGapMinutes) {
@@ -41,7 +54,59 @@ function analyzeInterval(previous, current, maxGapMinutes) {
 }
 ~~~
 
-`at`はミリ秒の時刻です。観測が大きく空いた区間、累計値のリセット、対象範囲の変更は除外し、除外数と理由を結果に添えます。
+`at`はミリ秒の時刻です。`sampledPendingMinutes` は、区間の両端のPの平均に区間の長さ（分）を掛けた値で、「その区間に仕事が進行中だった延べ時間」の近似です（台形で面積を求めるのと同じ考え方）。観測が大きく空いた区間、累計値のリセット、対象範囲の変更は除外し、除外数と理由を結果に添えます。
+
+### 使用例：観測の列をまとめて計算する
+
+上の `analyzeInterval` と同じファイルに、次の関数を足します。GAS のエディタなら `runExample` を選んで実行し、実行ログを見ます。Node.js なら、2つの関数を1つのファイルに入れて、最後に `runExample();` を書き足して実行します。
+
+~~~js
+function summarizeObservations(observations, maxGapMinutes) {
+  let completed = 0;
+  let lowerBound = 0;
+  let pendingMinutes = 0;
+  const excluded = [];
+  for (let i = 1; i < observations.length; i++) {
+    const r = analyzeInterval(observations[i - 1], observations[i], maxGapMinutes);
+    if (!r.usable) {
+      excluded.push(i); // 何番目の区間を外したか
+      continue;
+    }
+    completed += r.completed;
+    lowerBound += r.completedWithinIntervalLowerBound;
+    pendingMinutes += r.sampledPendingMinutes;
+  }
+  return {
+    completed,
+    completedWithinIntervalLowerBound: lowerBound,
+    pendingMinutesPerCompletion: completed > 0 ? pendingMinutes / completed : null,
+    excludedIntervals: excluded,
+  };
+}
+
+function runExample() {
+  const t = (hhmm) => new Date('2026-12-01T' + hhmm + ':00+09:00').getTime();
+  const observations = [            // 架空の観測
+    { at: t('09:00'), pending: 2, completed: 100 },
+    { at: t('09:10'), pending: 3, completed: 105 },
+    { at: t('09:20'), pending: 1, completed: 109 },
+    { at: t('10:20'), pending: 0, completed: 112 }, // 60分空いた観測
+  ];
+  console.log(JSON.stringify(summarizeObservations(observations, 15)));
+}
+~~~
+
+次のように出れば成功です。
+
+~~~text
+{"completed":9,"completedWithinIntervalLowerBound":4,"pendingMinutesPerCompletion":5,"excludedIntervals":[3]}
+~~~
+
+読み方は次のとおりです。
+
+- 3番目の区間（9:20〜10:20）は、許した間隔の15分を超えたので外しています
+- 残り2区間で完了は9件、そのうち少なくとも4件（1区間目3件＋2区間目1件）は区間内で始まり終わっています
+- 進行中の延べ時間は 25分＋20分＝45分で、完了9件で割ると1件あたり約5分です。これは次の節の条件つきの参考値です
 
 ## 新規とキャンセルは別々には求められない
 
@@ -51,7 +116,7 @@ function analyzeInterval(previous, current, maxGapMinutes) {
 
 ## 在庫時間を完了数で割るときの条件
 
-<Term>リトルの法則</Term>は、平均の系内件数L、到着・完了の率、平均滞在時間Wの関係を扱います。[Little本人による解説](https://pubsonline.informs.org/doi/abs/10.1287/opre.1110.0940)が理論の参考になります。
+<Term>リトルの法則</Term>は、平均の系内件数L、到着・完了の率λ（1分あたりの件数など）、平均滞在時間Wの間に `L = λW` が成り立つ、という関係です。たとえば、平均して2件が進行中で、1分に0.4件ずつ完了しているなら、1件あたりの平均滞在時間は 2 ÷ 0.4 = 5分と見積もれます。[Little本人による解説](https://pubsonline.informs.org/doi/abs/10.1287/opre.1110.0940)が理論の参考になります。
 
 観測したPを台形で積分し、完了数で割ると「観測された在庫時間／完了数」が得られます。ただし、有限期間では開始前から残っていた仕事と、終了時点で未完了の仕事の影響があります。定期観測の間に出入りした仕事も捉えきれません。
 
@@ -59,9 +124,14 @@ function analyzeInterval(previous, current, maxGapMinutes) {
 
 ## FIFOとLIFOは仮定を変えたシナリオとして使う
 
-古い仕事から完了するFIFO、新しい仕事から完了するLIFOを仮定して比較すると、結果が順序の仮定にどれだけ依存するかを調べられます。ただし、到着時刻を区間の中点へ置くなどの近似も含むため、必ず真の所要時間を挟む数学的な上下限とは限りません。
+古い仕事から完了するFIFO（先入れ先出し）、新しい仕事から完了するLIFO（後入れ先出し）を仮定して比較すると、結果が順序の仮定にどれだけ依存するかを調べられます。ただし、到着時刻を区間の中点へ置くなどの近似も含むため、必ず真の所要時間を挟む数学的な上下限とは限りません。
 
 結果には観測間隔、欠損率、初期の持ち越し件数、採用した仮定を添えます。個別取引の実時間を直接測定した結果と混同しない表示が重要です。
+
+## 使う場面／使わない場面
+
+- **使う場面**：明細が取れない処理の流れを、おおまかに見張りたいとき。「最近、1件あたりの時間が延びていないか」のように、同じ方法で出した値の移り変わりを見る用途に向きます
+- **使わない場面**：1件ずつの所要時間や、約束した期限を守れたかを判断したいとき。この場合は、開始と終了の時刻を記録する仕組みを先に作ります。観測の間隔より短い仕事が多いときも、Pに表れないので所要時間を小さく見積もります
 
 ## 関連記事
 

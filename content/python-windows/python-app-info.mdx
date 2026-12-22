@@ -5,15 +5,23 @@ slug: "python-app-info"
 tags: ["Python", "Windows", "デスクトップアプリ", "バージョン管理", "保守"]
 description: "バージョン、開発元URL、ブログURL、GitHub URLなどをapp_info.pyにまとめ、UIやREADMEの更新漏れを減らす方法です。"
 date: "2026-05-09"
+updated: "2026-12-23"
 ---
 
 ## はじめに
 
 配布用のデスクトップアプリでは、バージョン番号、開発元URL、GitHub URL、解説ブログURLなどの情報を複数の場所に表示することがあります。
 
-最初は設定画面に直接文字列を書くだけで済みます。しかし、README、About画面、ヘルプメニュー、更新履歴などに同じ情報が増えていくと、リリース時にどこか1箇所だけ古いまま残りがちです。
+最初は設定画面に直接文字列を書くだけで済みます。しかし、README、About画面（アプリの情報を出す画面）、ヘルプメニュー、更新履歴などに同じ情報が増えていくと、リリース時にどこか1箇所だけ古いまま残りがちです。
 
-小さなPythonアプリでも、共通情報を `app_info.py` に集約しておくと、更新箇所が明確になります。
+小さなPythonアプリでも、共通情報を `app_info.py` という1つのファイルに集めておくと、「リリースのときはこのファイルを直せばよい」と更新箇所がはっきりします。
+
+**この記事の前提**
+
+- 対象：Pythonで作ったWindows向けのデスクトップツールを配布していて、バージョンやURLを画面に出している人
+- 必要なもの：Python 3（下の例は標準ライブラリの tkinter だけを使います）
+- 動かす場所：アプリのフォルダに `app_info.py` を置き、画面を作るファイルから import します
+- 確認した時期：2026年12月（Python 3.12、Windows 11）
 
 ## こんな場面で使えます
 
@@ -27,9 +35,10 @@ date: "2026-05-09"
 
 ### app_info.pyを作る
 
-アプリ共通情報だけを集めたファイルを用意します。
+アプリ共通情報だけを集めたファイルを用意します。URLは例です。
 
 ```python
+# app_info.py
 APP_NAME = 'My Tool'
 APP_VERSION = '1.0.0'
 
@@ -43,25 +52,44 @@ GITHUB_URL = 'https://github.com/example/my-tool'
 
 ### UI側でimportして使う
 
-設定画面やAbout画面では、文字列を直書きせず `app_info.py` から読み込みます。
+設定画面やAbout画面では、文字列を直書きせず `app_info.py` から読み込みます。次の `main.py` を `app_info.py` と同じフォルダに保存し、`python main.py` で動かします。
 
 ```python
+# main.py
+import tkinter as tk
 import webbrowser
-from app_info import APP_VERSION, BLOG_URL, DEVELOPER_URL, GITHUB_URL
 
-version_label.config(text=f'v{APP_VERSION}')
+from app_info import (
+    APP_NAME, APP_VERSION, DEVELOPER_NAME,
+    DEVELOPER_URL, BLOG_URL, GITHUB_URL,
+)
 
-def open_developer_site():
-    webbrowser.open(DEVELOPER_URL)
 
-def open_blog():
-    webbrowser.open(BLOG_URL)
+def main():
+    root = tk.Tk()
+    root.title(f'{APP_NAME} v{APP_VERSION}')
 
-def open_github():
-    webbrowser.open(GITHUB_URL)
+    tk.Label(root, text=f'{APP_NAME}  v{APP_VERSION}').pack(padx=20, pady=(16, 4))
+    tk.Label(root, text=f'開発元：{DEVELOPER_NAME}').pack(padx=20)
+
+    for text, url in [
+        ('開発元のサイト', DEVELOPER_URL),
+        ('解説ブログ', BLOG_URL),
+        ('GitHub', GITHUB_URL),
+    ]:
+        tk.Button(root, text=text, width=20,
+                  command=lambda u=url: webbrowser.open(u)).pack(padx=20, pady=4)
+
+    root.mainloop()
+
+
+if __name__ == '__main__':
+    main()
 ```
 
-ボタンの遷移先も同じ定数を使えば、URL変更時にUI側を探し回る必要がなくなります。
+ウィンドウのタイトルと1行目に「My Tool v1.0.0」と出て、3つのボタンでそれぞれのURLがブラウザで開けば成功です。`app_info.py` の `APP_VERSION` を `'1.1.0'` に変えて起動し直すと、タイトルとラベルの両方が変わります。
+
+ボタンの遷移先も同じ定数を使えば、URL変更時にUI側を探し回る必要がなくなります。`lambda u=url:` のように既定値で受け取っているのは、ループの最後のURLが全部のボタンに入ってしまうのを防ぐためです。
 
 ## 設計のポイント
 
@@ -76,12 +104,18 @@ def open_github():
 
 - **READMEは自動更新されない**: `app_info.py` を作っても、README内のバージョン表記は別管理です。リリースチェックリストに入れておきます。
 - **URLは古くなりやすい**: UIから開くURLは、リリース前に実際にブラウザで開いて確認します。
-- **将来の出典は検討余地あり**: 本格的に管理するなら、`pyproject.toml` やビルド設定を出典にして自動反映する方法もあります。
+- **バージョンの元を1つにする方法もある**: 本格的に管理するなら、`pyproject.toml` に書いたバージョンを正として、ビルドのときに `app_info.py` へ反映する方法もあります。PyInstaller などでEXEにする場合は、実行時に `pyproject.toml` を読めないことがあるので、ビルド前に書き込む形が扱いやすいです。
 - **公開用と社内用を混ぜない**: 社内メモや案件固有URLを入れると、配布物に混ざる危険があります。
 
-## 実際の活用事例
+## 活用例
 
-Windows向けPythonツールで、設定画面のバージョン表示、開発元リンク、GitHubリンク、解説ブログリンクを1ファイルに集約しました。リリース前の確認対象が明確になり、画面ごとのURL更新漏れを防ぎやすくなりました。
+Windows向けのPythonツールで、設定画面のバージョン表示、開発元リンク、GitHubリンク、解説ブログリンクを `app_info.py` に集めると、リリース前に確かめるファイルが1つに決まります。画面ごとのURLの更新漏れも防ぎやすくなります。
+
+## 使う場面／使わない場面
+
+- **使う場面**：バージョンやURLを2か所以上（画面、README、ヘルプなど）に出している小〜中規模のツール
+- **使わない場面**：画面が1つで、バージョンもURLも1か所にしか出さないツール。ファイルを分けるほどの効果はありません
+- **代わりの手**：パッケージとして配布し、`pyproject.toml` でバージョンを管理しているなら、そちらを正にして `importlib.metadata.version()` で読む方法も考えられます
 
 ## まとめ
 

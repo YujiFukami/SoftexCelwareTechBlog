@@ -3,8 +3,9 @@ title: "スマホ対応フォント設定 - 全OS対応のfont-family指定【GA
 category: "gas"
 slug: "mobile-font-setting"
 tags: ["GAS", "CSS", "フォント", "スマホ対応", "クロスプラットフォーム"]
-description: "iOS/Android/Windows/Macすべてで美しい日本語を表示するfont-family設定。Webフォント不要で高速。"
+description: "iOS/Android/Windows/Macで、それぞれの標準フォントで日本語を読みやすく表示するfont-family設定。Webフォント不要で読み込み待ちがなく、lang属性で中国語の字形が混ざるのも防ぎます。"
 date: "2026-04-15"
+updated: "2026-12-23"
 ---
 
 ## はじめに
@@ -13,7 +14,14 @@ Webアプリのフォント設定、なんとなく `font-family: sans-serif;` �
 
 それでも表示はされますが、OSによってフォントがバラバラになったり、iPhoneで画面を回転させたときにフォントサイズがおかしくなったりと、地味な問題が起きがちです。
 
-この記事では、**iOS / Android / Windows / Mac すべてで美しい日本語を表示する `font-family` 設定**を紹介します。Google Fontsなどの外部Webフォントを読み込まず、各OSのシステムフォントを使うため、表示速度にも影響しません。GASに限らず、あらゆるWebアプリで使える汎用テクニックです。
+この記事では、**iOS / Android / Windows / Mac で日本語を読みやすく表示する `font-family` 設定**を紹介します。Google Fontsなどの外部Webフォントを読み込まず、各OSにもともと入っているフォント（システムフォント）を使うため、フォントの読み込み待ちが起きません。GASに限らず、ほかのWebアプリでも使える汎用テクニックです。
+
+**この記事の前提**
+
+- 対象：GASのWebアプリ（<Term>HTML Service</Term>で作る画面）や、ふつうのWebページの文字の見た目を整えたい人
+- 必要な知識：HTMLとCSSの基本（`<style>` タグにCSSを書ける）
+- 動かす場所：画面のHTMLファイル。GASなら `index.html` などの `<style>` タグの中です
+- 確認した時期：2026年12月。どのフォントが選ばれるかは、OSやブラウザの版で変わることがあります
 
 ## こんな場面で使えます
 
@@ -24,7 +32,7 @@ Webアプリのフォント設定、なんとなく `font-family: sans-serif;` �
 
 ## 実装コード
 
-以下のCSSをHTMLファイルの `<style>` タグ内に追加します。
+以下のCSSをHTMLファイルの `<style>` タグ内に追加します。貼ったら、スマホとPCの両方で画面を開き、文字の形が端末に合ったものになっていれば成功です。
 
 ```css
 body {
@@ -38,7 +46,42 @@ body {
 }
 ```
 
-たった数行ですが、これだけで全OSに対応できます。
+たった数行ですが、主なOSではこれで、その端末で読みやすいフォントが選ばれます。
+
+### 使用例：GASのWebアプリに入れる
+
+GASなら、エディタで `index.html` を作り、次の内容にします。`<body lang="ja">` の `lang` については後で説明します。
+
+```html
+<!DOCTYPE html>
+<html lang="ja">
+  <head>
+    <base target="_top">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <style>
+      body {
+        font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'Hiragino Sans', sans-serif;
+        -webkit-text-size-adjust: 100%;
+      }
+    </style>
+  </head>
+  <body lang="ja">
+    <h1>在庫の確認</h1>
+    <p>直角・骨格・写真 ABC 123</p>
+  </body>
+</html>
+```
+
+`コード.gs` には、この画面を返す関数を書きます。
+
+```js
+function doGet() {
+  return HtmlService.createHtmlOutputFromFile('index')
+    .addMetaTag('viewport', 'width=device-width, initial-scale=1');
+}
+```
+
+Webアプリとしてデプロイし、URLをスマホとPCで開きます。GASでは `<meta name="viewport">` がHTMLに書いただけでは効かない場合があるため、`addMetaTag` でも付けています。
 
 ### 各フォントの役割
 
@@ -52,7 +95,20 @@ body {
 | `Hiragino Sans` | macOS / iOS | ヒラギノ角ゴシック。日本語の表示品質が高いフォントです |
 | `sans-serif` | 全環境 | 上記のいずれにも該当しない場合のフォールバック |
 
-Androidでは `sans-serif` の指定により、端末に内蔵されている Noto Sans JP が自動的に選択されます。特別な指定は不要です。
+`Segoe UI` には日本語の文字が入っていないため、Windowsでは英数字だけが `Segoe UI` になり、日本語の文字は `sans-serif` に任されます。そのときに使われるのは、ブラウザが日本語用に決めているフォントです（版によって メイリオ、游ゴシック、Noto Sans JP などが選ばれます）。
+
+Androidでは `sans-serif` の指定により、端末に入っている日本語のフォント（多くの端末では Noto Sans CJK JP）が選ばれます。特別な指定は不要です。
+
+### 日本語のページだと伝える（lang）
+
+同じ漢字でも、日本語と中国語では形が少し違うものがあります。ページが日本語だとブラウザに伝わらないと、端末やブラウザの設定によっては、日本語の文に中国語の字形が混ざることがあります。
+
+<figure>
+  <img src="/articles/gas/mobile-font-setting/font-lang.png" alt="同じfont-familyで、lang属性をjaにした場合とzh-CNにした場合を並べ、直・角・骨・令などの漢字の形が変わる様子を比べた画像" />
+  <figcaption>同じCSSで、lang の指定だけを変えて Windows の Chrome で表示したものです（2026年12月）。「直」「骨」「令」などの形が変わります。</figcaption>
+</figure>
+
+`<html lang="ja">` を付けておきます。GASのWebアプリでは、書いた `<html>` の属性がそのまま使われない場合もあるため、上の使用例のように `<body lang="ja">` にも付けておくと確実です。
 
 ## 使い方・カスタマイズ
 
@@ -80,12 +136,18 @@ GASのWebアプリでは、`body` に設定しておけば基本的にすべて�
 
 ## 注意点・ハマりポイント
 
-- **フォントの順番を変えないでください**。`-apple-system` を先頭に書くことで、Apple端末で最適なフォントが選ばれます。順番を変えると意図しないフォントが適用される場合があります
-- Androidは明示的なフォント指定がなくても `sans-serif` で Noto Sans JP が自動選択されますが、これは端末にフォントが内蔵されている前提です。極端に古い端末では表示が異なる可能性があります
+- **フォントの順番を変えないでください**。`-apple-system` を先頭に書くことで、Apple端末ではその端末の標準のフォントが選ばれます。順番を変えると意図しないフォントが適用される場合があります
+- Androidは明示的なフォント指定がなくても `sans-serif` で日本語のフォントが選ばれますが、これは端末に日本語のフォントが入っている前提です。古い端末やメーカー独自のフォントを使う端末では、見た目が異なる可能性があります
 - Webフォント（Google Fontsなど）を併用する場合は、このシステムフォントスタックの**前に**Webフォントを追加してください
+
+## 使う場面／使わない場面
+
+- **使う場面**：業務用のWebアプリなど、見た目をどの端末でもそろえることより、速く表示して読みやすいことを大事にしたいとき
+- **使わない場面**：ブランドの決まったフォントがあるなど、どの端末でも同じ形の文字を見せたいとき。その場合はWebフォントを読み込み、この指定はその後ろの予備として使います
 
 ## まとめ
 
-- **5つのフォント指定**で iOS / Android / Windows / Mac すべてに対応できる
-- 外部Webフォント不要で**ページ読み込みが高速**
+- **5つのフォント指定**で、iOS / Android / Windows / Mac それぞれの標準のフォントが選ばれる
+- 外部Webフォントを読み込まないので、**フォントの読み込み待ちが起きない**
+- `lang="ja"` で、日本語の文に中国語の字形が混ざるのを防ぐ
 - `-webkit-text-size-adjust: 100%` で **iOS の画面回転時のフォントサイズ崩れ**を防止できる

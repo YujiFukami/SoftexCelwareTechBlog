@@ -5,15 +5,23 @@ slug: "deferred-sheet-writeback"
 tags: ["Excel VBA", "高速化", "Worksheet_Change", "差分更新", "データ設計"]
 description: "入力のたびにDBシートを更新して遅くなるブックで、変更を業務キーと値の組として保留し、保存や表示切替の前にまとめて反映する設計です。反映失敗、数式列、未保存データの扱いも解説します。"
 date: "2026-10-30"
+updated: "2026-12-23"
 ---
 
 <Term>Excel VBA</Term>で一つのセルを入力するたびに待たされる場合、書き込む行数より、書き込みをきっかけに起きる再計算が時間を使っていることがあります。表示シートの変更をすぐDBシートへ転記する構成では、入力の回数だけ保存処理が走ります。
 
-この場合は、入力時に「何を変更したか」を記録し、保存や表示切替の前にまとめて反映する設計が使えます。入力処理と書き込み処理を分けることで、操作中の待ち時間を減らします。
+この場合は、入力時に「何を変更したか」を記録し、保存や表示切替の前にまとめて反映する設計が使えます。入力処理と書き込み処理を分けることで、操作中の待ち時間を減らします。後半に、そのまま動かせる小さな例も載せます。
+
+**この記事の前提**
+
+- 対象：入力用の表示シートと、データをためる「DBシート」（1行1件で値をためておくシート）を分けたブックを作っている人
+- 必要なもの：Windows版のExcel（マクロ有効ブック `.xlsm`）と、<Term>Scripting.Dictionary</Term>を使える環境
+- 動かす場所：標準モジュール、入力シートのシートモジュール、`ThisWorkbook` モジュールの3か所に分けて貼ります
+- 確認した時期：2026年12月。Microsoft 365 のExcel（Windows）で、後半の例の動きを確かめました
 
 ## まず書き込みと再計算を分けて測る
 
-計測対象を、入力イベント、DBの読み取り、書き込み、再計算に分けます。調査したブックでは、入力ごとの全体書き込みに約0.85秒、変更の記録だけなら約55ms、一件追加の一括反映は約195msでした。特定ブックでの実測であり、同じ改善率を保証する値ではありません。
+計測対象を、入力イベント、DBの読み取り、書き込み、再計算に分けます。調査したブック（2026年10月）では、入力ごとの全体書き込みに約0.85秒、変更の記録だけなら約55ms、一件追加の一括反映は約195msでした。特定ブックでの実測であり、同じ改善率を保証する値ではありません。
 
 揮発性関数や広い参照範囲も調べます。[MicrosoftのExcel性能ガイド](https://learn.microsoft.com/en-us/office/vba/excel/concepts/excel-performance/excel-tips-for-optimizing-performance-obstructions)には、再計算とVBAからの読み書きを減らす考え方がまとめられています。
 
@@ -63,11 +71,157 @@ Excelのシート書き込みは、一般的なDBトランザクションと同�
 
 値専用のDBシートと、数式を含むシートは区別します。値で上書きする差分出力を数式列へ使うと数式が消えます。比較も、数値・文字列・日付・空欄・エラー値をどう扱うかを定義します。文字列化して同じなら等価というルールが、すべての表で正しいわけではありません。
 
+## 動かせる小さな例
+
+ここまでの考え方を、いちばん小さな形にまとめた例です。入力シートで変えたセルを記録し、保存するときにDBシートへまとめて反映します。値は架空のものです。
+
+用意するもの：
+
+- 新しいブックに「DB」と「入力」の2枚のシートを作ります
+- どちらのシートにも、A1:C4 に次の表を入れます（入力シートはDBの写しとして始めます）
+
+| 商品ID | 在庫数 | メモ |
+|---|---|---|
+| P-001 | 10 | |
+| P-002 | 5 | |
+| P-003 | 0 | |
+
+標準モジュールに貼るコードです。前の節の `RecordChange` を、シートモジュールから呼べるよう `Public` にしています。
+
+~~~vba
+Option Explicit
+
+' 未反映の変更（キー → Array(レコードID, 項目ID, 値)）
+Private Pending As Object
+
+Public Sub RecordChange(ByVal RecordId As String, _
+                        ByVal FieldId As String, ByVal NewValue As Variant)
+    If Pending Is Nothing Then Set Pending = CreateObject("Scripting.Dictionary")
+    Dim Key As String
+    Key = CStr(Len(RecordId)) & ":" & RecordId & FieldId
+    Pending.Item(Key) = Array(RecordId, FieldId, NewValue)
+End Sub
+
+Public Function PendingCount() As Long
+    If Not Pending Is Nothing Then PendingCount = Pending.Count
+End Function
+
+' 保留した変更をDBシートへまとめて反映する。成功したら True
+Public Function ApplyPending(ByVal Db As Worksheet) As Boolean
+    If PendingCount() = 0 Then
+        ApplyPending = True
+        Exit Function
+    End If
+
+    On Error GoTo Failed
+    Dim Data As Variant
+    Dim LastRow As Long, LastCol As Long
+    LastRow = Db.Cells(Db.Rows.Count, 1).End(xlUp).Row
+    LastCol = Db.Cells(1, Db.Columns.Count).End(xlToLeft).Column
+    Data = Db.Range("A1", Db.Cells(LastRow, LastCol)).Value   ' 値だけのDBシートを想定
+
+    ' レコードID → 行、項目ID（見出し）→ 列 の対応を作る
+    Dim RowOf As Object, ColOf As Object
+    Set RowOf = CreateObject("Scripting.Dictionary")
+    Set ColOf = CreateObject("Scripting.Dictionary")
+    Dim r As Long, c As Long
+    For r = 2 To UBound(Data, 1)
+        RowOf(CStr(Data(r, 1))) = r
+    Next
+    For c = 2 To UBound(Data, 2)
+        ColOf(CStr(Data(1, c))) = c
+    Next
+
+    ' 1. 書く前に、全件の行と列が見つかるか確かめる
+    Dim Key As Variant, Change As Variant
+    For Each Key In Pending.Keys
+        Change = Pending(Key)
+        If Not RowOf.Exists(Change(0)) Or Not ColOf.Exists(Change(1)) Then
+            Debug.Print "反映先が見つかりません: " & Change(0) & " / " & Change(1)
+            Exit Function                       ' 戻り値は False のまま
+        End If
+    Next
+
+    ' 2. 配列の上で書き換える
+    For Each Key In Pending.Keys
+        Change = Pending(Key)
+        Data(RowOf(Change(0)), ColOf(Change(1))) = Change(2)
+    Next
+
+    ' 3. 一度にまとめて書き、成功したら保留を空にする
+    Db.Range("A1").Resize(UBound(Data, 1), UBound(Data, 2)).Value = Data
+    Pending.RemoveAll
+    ApplyPending = True
+    Exit Function
+
+Failed:
+    Debug.Print "反映に失敗しました: " & Err.Description   ' 保留は残る
+End Function
+~~~
+
+「入力」シートのシートモジュール（シート見出しを右クリック →「コードの表示」）に貼るコードです。
+
+~~~vba
+Private Sub Worksheet_Change(ByVal Target As Range)
+    Dim LastRow As Long
+    LastRow = Me.Cells(Me.Rows.Count, "A").End(xlUp).Row
+    If LastRow < 2 Then Exit Sub
+
+    Dim Area As Range
+    Set Area = Intersect(Target, Me.Range("B2:C" & LastRow))
+    If Area Is Nothing Then Exit Sub
+
+    Dim Cell As Range
+    For Each Cell In Area.Cells        ' 貼り付けも1セルずつ記録する
+        RecordChange CStr(Me.Cells(Cell.Row, "A").Value), _
+                     CStr(Me.Cells(1, Cell.Column).Value), Cell.Value
+    Next
+
+    Application.EnableEvents = False
+    Me.Range("E1").Value = "未反映 " & PendingCount() & " 件"
+    Application.EnableEvents = True
+End Sub
+~~~
+
+`ThisWorkbook` モジュールに貼るコードです。
+
+~~~vba
+Private Sub Workbook_BeforeSave(ByVal SaveAsUI As Boolean, Cancel As Boolean)
+    If ApplyPending(Me.Worksheets("DB")) Then
+        Application.EnableEvents = False
+        Me.Worksheets("入力").Range("E1").Value = "未反映 0 件"
+        Application.EnableEvents = True
+    Else
+        MsgBox "DBへの反映に失敗したため、保存を止めました。" & vbCrLf & _
+               "入力した内容は残っています。", vbExclamation
+        Cancel = True
+    End If
+End Sub
+~~~
+
+確かめ方：
+
+1. マクロ有効ブック（`.xlsm`）として保存します
+2. 入力シートの B2 を 13、C3 を「入荷待ち」に変えます。E1 に「未反映 2 件」と出て、DBシートはまだ変わっていません
+3. Ctrl+S で保存します。DBシートの B2 が 13、C3 が「入荷待ち」になり、E1 が「未反映 0 件」に戻れば成功です
+4. 試しに入力シートの C1 を「備考」に変えてから C2 を書き換え、保存してみます。DBに「備考」の列がないので、メッセージが出て保存が止まり、未反映の件数はそのまま残ります
+
+この例では、DBシートは値だけのシートとして扱い、表全体を一度に書き戻しています。数式を含む列がある場合や、DBの行を追加・削除する場合は、前の節までの注意（差分の範囲、行の確定）を組み込みます。
+
+なお、この例を作るときに確かめた環境（2026年12月）では、保存前のイベントの中で `CurrentRegion` を使うと、表全体ではなく A1 だけが返ることがありました。そのため、この例では最終行と最終列から範囲を決めています。
+
 ## 未反映のデータを失わない運用にする
 
 モジュール変数は、VBAのリセットや異常終了で消えます。画面に値が残ることと、DBへ反映済みであることは別です。未反映件数を表示し、反映失敗時の再試行を用意します。異常終了にも耐える必要がある場合は、保留変更を別の作業領域へ永続化する設計が必要です。
 
 イベントや計算モードは変更前の値を保存し、エラー時にも戻します。テストでは連続入力、貼り付け、年月切替、保存失敗、行削除、直接DBを修正した場合を確認します。
+
+上の例でも、VBAのエディタでコードを書き換えたり、実行を止めたりすると、保留中の変更は消えます。消えた分は画面には残っていますが、DBには反映されません。
+
+## 使う場面／使わない場面
+
+- **使う場面**：1セル入力するたびに待たされ、その原因がDBへの書き込みと、それに続く再計算だと測って分かったとき。入力の回数が多く、反映は保存や切り替えのときで足りる業務に向きます
+- **使わない場面**：入力した瞬間にDBへ反映されていないと困るとき（ほかの人やほかのシートがすぐに読む場合など）や、遅さの原因が書き込みではなく重い数式にあるときです。後者は、先に数式の見直し（揮発性関数や参照範囲を絞る）を行います
 
 ## 関連記事
 

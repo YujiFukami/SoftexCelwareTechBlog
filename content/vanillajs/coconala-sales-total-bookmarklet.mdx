@@ -5,6 +5,7 @@ slug: "coconala-sales-total-bookmarklet"
 tags: ["JavaScript", "Chrome", "ブックマークレット", "DOM", "Set", "業務効率化", "ココナラ取引管理"]
 description: "Chromeブックマークレットで、ココナラ取引管理の取引中ページに表示されている販売金額を合計し、件数と合計額をアラート表示する実装例です。"
 date: "2026-06-04"
+updated: "2026-12-23"
 image: "/articles/vanillajs/coconala-sales-total-bookmarklet/workflow.jpg"
 ---
 
@@ -12,7 +13,14 @@ image: "/articles/vanillajs/coconala-sales-total-bookmarklet/workflow.jpg"
 
 ココナラの取引管理画面で、取引中の案件に表示されている販売金額をざっと合計したい場面があります。画面上の金額を目で追って電卓に入れることもできますが、件数が増えると見落としや二重計上が起きやすくなります。
 
-この記事では、<Term>Chrome</Term>の<Term>ブックマークレット</Term>として<Term>JavaScript</Term>を登録し、取引管理ページに表示されている販売金額を1クリックで合計する実装例を整理します。前回の分析データ取得用ブックマークレットとは違い、今回は<Term>クリップボード</Term>へコピーせず、件数と合計金額をその場でアラート表示するシンプルな用途です。
+この記事では、<Term>Chrome</Term>の<Term>ブックマークレット</Term>として<Term>JavaScript</Term>を登録し、取引管理ページに表示されている販売金額を1クリックで合計する実装例を整理します。分析データを<Term>クリップボード</Term>へコピーするタイプのブックマークレットとは違い、件数と合計金額をその場でアラート（ブラウザの小さな確認画面）に出すだけのシンプルな用途です。
+
+**この記事の前提**
+
+- 対象：ココナラで出品していて、取引中の案件の販売金額の合計をすぐ知りたい人
+- 必要なもの：パソコン版の Chrome と、ココナラ（出品者）にログインできるアカウント
+- 動かす場所：ブックマークバーに登録し、自分で開いた取引管理の「取引中」ページでクリックします。自動で定期的に動かすものではありません
+- 確認した時期：2026年12月。ココナラの画面の作り（HTMLのクラス名）が変わると動かなくなります
 
 ## 完成イメージ
 
@@ -20,7 +28,7 @@ image: "/articles/vanillajs/coconala-sales-total-bookmarklet/workflow.jpg"
   <a href="/articles/vanillajs/coconala-sales-total-bookmarklet/workflow.jpg" target="_blank" rel="noopener noreferrer">
     <img src="/articles/vanillajs/coconala-sales-total-bookmarklet/workflow.jpg" alt="ココナラ取引管理画面の販売金額をブックマークレットで合計表示する流れ" className="h-auto w-full" />
   </a>
-  <figcaption>取引管理画面を開いた状態でブックマークレットをクリックすると、画面上の販売金額を集計して合計金額と件数を表示します。</figcaption>
+  <figcaption>取引管理画面を開いた状態でブックマークレットをクリックすると、画面上の販売金額を集計して合計金額と件数を表示します（金額はぼかしています。画像ではブックマークの名前を「総額計算」にしています）。</figcaption>
 </figure>
 
 大まかな流れは次の通りです。
@@ -40,6 +48,15 @@ image: "/articles/vanillajs/coconala-sales-total-bookmarklet/workflow.jpg"
 
 登録後は、ココナラの取引管理ページを開いた状態で、ブックマークバーに追加された「販売金額合計」をクリックします。
 
+うまく動くと、次のようなアラートが出ます（金額は架空の例です）。
+
+```text
+販売金額合計: 20,500円
+（3件）
+```
+
+取引管理ページ以外で押したときや、画面の作りが変わって金額が見つからないときは、「取得に失敗しました。販売金額の要素が見つかりませんでした。」と出ます。
+
 ## 手動で設定する方法
 
 ドラッグ登録が使いにくい場合は、手動でブックマークを作成し、URL欄に `javascript:` から始まるコードを貼り付けます。
@@ -48,7 +65,7 @@ image: "/articles/vanillajs/coconala-sales-total-bookmarklet/workflow.jpg"
   <a href="/articles/vanillajs/coconala-sales-total-bookmarklet/manual-install.jpg" target="_blank" rel="noopener noreferrer">
     <img src="/articles/vanillajs/coconala-sales-total-bookmarklet/manual-install.jpg" alt="Chromeのブックマーク編集画面にJavaScriptコードを貼り付ける手順" className="h-auto w-full" />
   </a>
-  <figcaption>URL欄には通常のWebページURLではなく、`javascript:` から始まるブックマークレット用コードを貼り付けます。</figcaption>
+  <figcaption>URL欄には通常のWebページURLではなく、`javascript:` から始まるブックマークレット用コードを貼り付けます。画像のメモ帳に写っているのは別のブックマークレットのコードで、名前も「総額計算」になっています。手順の流れだけ参考にし、貼り付けるのは下の「コピー可能なコード」です。</figcaption>
 </figure>
 
 Chromeでは貼り付け時に先頭の `javascript:` が消えることがあります。手動で登録する場合は、貼り付け後にURL欄の先頭が `javascript:` になっているか確認してください。
@@ -87,7 +104,7 @@ const num = t => {
 };
 ```
 
-同じ取引カード内に複数の金額要素が見つかった場合に二重計上しないよう、親カードを<Term>Set</Term>で管理します。すでに見たカードならスキップし、初めて見たカードだけ合計に加えます。
+取引カード（1件の取引を表す枠）の中には、PC向けとスマホ向けの表示ブロックが両方入っていることがあり、同じ金額の要素が2つ見つかる場合があります。特に、上のコードで価格クラス全体を探す側に回ったときに起こりえます。そこで二重計上しないよう、親カードを<Term>Set</Term>（重複しない値の集まり）で管理します。すでに見たカードならスキップし、初めて見たカードだけ合計に加えます。
 
 ```javascript
 const seen = new Set();
@@ -104,6 +121,29 @@ for (const priceEl of priceEls) {
   count++;
 }
 ```
+
+### ログインせずに動きを確かめる
+
+コードを直したときは、本物の画面で試す前に、同じクラス名を持つ試験用のHTMLで動きを確かめると安心です。次の内容を `test.html` として保存し、末尾の `<script>` の中に「改行なしコード」から先頭の `javascript:` を除いたものを貼ってから、Chromeで開きます。金額は架空の値です。
+
+```html
+<!doctype html><meta charset="utf-8"><title>試験用</title>
+<div class="d-providerTalkroomCassette">
+  <div class="d-providerTalkroomCassetteBlock-pc"><span class="d-providerTalkroomCassettePrice_price">5,500円</span></div>
+  <div class="d-providerTalkroomCassetteBlock-sp"><span class="d-providerTalkroomCassettePrice_price">5,500円</span></div>
+</div>
+<div class="d-providerTalkroomCassette">
+  <div class="d-providerTalkroomCassetteBlock-pc"><span class="d-providerTalkroomCassettePrice_price">3,000円</span></div>
+</div>
+<div class="d-providerTalkroomCassette">
+  <div class="d-providerTalkroomCassetteBlock-pc"><span class="d-providerTalkroomCassettePrice_price">12,000円</span></div>
+</div>
+<script>
+  // ここに、改行なしコードから「javascript:」を除いたものを貼る
+</script>
+```
+
+1件目のカードにはPC向けとスマホ向けの両方に `5,500円` がありますが、PC向けだけが数えられ、「販売金額合計: 20,500円（3件）」と出れば成功です。
 
 ## 既存ブックマークレット記事との違い
 
@@ -126,7 +166,13 @@ for (const priceEl of priceEls) {
 - 画面構造が変わると、取得対象のクラス名が変わり、動かなくなる可能性がある
 - 外部へ送信する処理がないか、登録前にコード内容を確認する
 
-今回のコードは、表示中ページの販売金額テキストを読み取り、合計してアラート表示する処理に限定しています。外部サーバーへ送信する処理は入れていません。
+このコードは、表示中ページの販売金額テキストを読み取り、合計してアラート表示する処理に限定しています。外部サーバーへ送信する処理は入れていません。また、数えるのは画面に読み込まれている取引だけです。一覧に出ていない取引は合計に入りません。
+
+## 使う場面／使わない場面
+
+- **使う場面**：取引中の案件がいくつかあり、見込みの売上をその場でざっと確かめたいとき
+- **使わない場面**：確定した売上の集計や、帳簿・確定申告に使う数字が欲しいとき。手数料や取り消しを含めた正確な金額は、ココナラの売上管理の画面で確かめます
+- **使わない場面**：一覧を何ページもめくって集計したいときや、決まった時刻に自動で集計したいとき。このコードは、自分で開いた1画面を、自分でクリックしたときだけ動く作りです
 
 ## 関連記事
 
@@ -141,4 +187,4 @@ for (const priceEl of priceEls) {
 
 ブックマークレットを使うと、既存のWeb画面に小さなJavaScript処理を差し込む感覚で、日々の確認作業を軽くできます。
 
-今回の例では、取引管理ページに表示されている販売金額を読み取り、重複を避けながら合計し、件数と合計金額を1クリックで確認できるようにしました。大きなシステム改修までは不要でも、画面上の情報を少し集計したい場面では、ブラウザ上の小さな自動化テクニックとして役立ちます。
+この例では、取引管理ページに表示されている販売金額を読み取り、重複を避けながら合計し、件数と合計金額を1クリックで確認できるようにしました。大きなシステム改修までは不要でも、画面上の情報を少し集計したい場面では、ブラウザ上の小さな自動化テクニックとして役立ちます。

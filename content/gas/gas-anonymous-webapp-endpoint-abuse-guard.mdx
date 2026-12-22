@@ -5,11 +5,24 @@ slug: "gas-anonymous-webapp-endpoint-abuse-guard"
 tags: ["GAS", "Webアプリ", "セキュリティ", "LockService", "スクリプトプロパティ"]
 description: "配布するアプリから匿名で意見を送る受け口を、GASのWebアプリ（アクセス「全員」）で公開するときの守り方を解説します。URLや合言葉が知られる前提で、できることの絞り方、回数制限、通知、シートへの安全な書き込みが分かります。"
 date: "2026-12-08"
+updated: "2026-12-23"
 ---
 
 配布するアプリ（Excelアドインなど）から、名前を出さずに意見を送ってもらう受け口を作りたいことがあります。手軽なのは、<Term>Google Apps Script</Term>の<Term>Webアプリ</Term>をアクセス「全員（匿名を含む）」で公開する方法です。
 
-ただし、配ったアプリの中身は読まれます。この記事では、URLも合言葉も知られる前提で、荒らされにくくする守り方をまとめます。
+ただし、配ったアプリの中身は読まれます。この記事では、URLも合言葉も知られる前提で、荒らされにくくする守り方をまとめます。最後に、ここで説明する守りを全部入れた、貼ってそのまま動かせるコードも載せます。
+
+**この記事の前提**
+
+- 対象：配ったアプリやツールから、名前を出さずに意見や不具合の報告を受け取りたい人
+- 必要なもの：Googleアカウント（無料のアカウントでも可）と、受け取りを書き込むGoogleスプレッドシート
+- 動かす場所：スプレッドシートの「拡張機能 → Apps Script」で開くエディタ（シートに付いたスクリプト）。公開は<Term>Webアプリ</Term>として行います
+- 確認した時期：2026年12月。Apps Scriptの上限やメールの仕様は変わることがあるので、公開前に公式の資料も確かめてください
+
+<figure>
+  <img src="/articles/gas/gas-anonymous-webapp-endpoint-abuse-guard/guard-flow.png" alt="配ったアプリからGASの受け口へ送られた内容が、形・合言葉・文字数・回数の順に確かめられ、通ったものだけがシートに1行足され、持ち主にメールで知らされる流れの図" />
+  <figcaption>受け口の中の流れです。だめなものは途中で「ok: false」だけを返して終わり、通ったものだけがシートとメールに進みます。読む・消す・直す道は作りません。</figcaption>
+</figure>
 
 ## 前提：秘密はアプリに入れられない
 
@@ -65,8 +78,10 @@ function countUp_(key, limit) {
 }
 ~~~
 
+数える順にも意味があります。送り主ごとの上限を先に、全体の上限を最後に数えます。逆にすると、1人が何度も送るだけで全体の枠を使い切り、ほかの人が送れなくなります。また、全体の上限に達したあとは、送り主ごとのキーを作る前に断ります。送り主の番号を毎回変えて送られても、キーが増え続けないようにするためです（完全な例のコードを参照）。
+
 - <Term>CacheService</Term>は最長6時間しか持たないので、1日の数には使えません。
-- 日が変わったら、前の日のキーを消します。消さないとプロパティがたまり続けます。
+- 日が変わったら、前の日のキーを消します。消さないとプロパティがたまり続けます。スクリプトプロパティには、合計の大きさに上限があります。
 
 ## 4. 知らせの宛先は公開した人に固定する
 
@@ -80,7 +95,7 @@ function countUp_(key, limit) {
 ## 5. シートに書くときの注意
 
 - 日時の列のほかは、書式なしテキスト（`@`）にしてから書きます。
-- 先頭が `=` `+` `-` `@` の値には、頭に `'` を付けます。`=HYPERLINK(…)` のような値も文字のまま入ります。
+- 先頭が `=` `+` `-` `@` の値には、頭に `'` を付けます。`=HYPERLINK(…)` のような値も、数式ではなく文字として入ります。書式なしテキストのセルでは、付けた `'` が見えたまま残ることがあります。中身は安全なので、そのままにしておきます。
 - 最後の行は `getLastRow()` ではなく、A列の `getNextDataCell(SpreadsheetApp.Direction.UP)` で求めます。書式だけ入った行に引きずられません。
 
 ## 6. 試しと本物を、同じ公開のまま分ける
@@ -113,6 +128,178 @@ URLに `?t=1` を付けたときは「試し」シートに書き、回数も別
 - **最初の1回は、持ち主がエディタで関数（トリガーを作る関数など）を実行して許可を出します**。これをしないと、呼び出した側にGoogleの許可画面のHTMLが返ります。
 - 本番は試し用とは別のデプロイにします。直すときは `clasp redeploy` で同じデプロイIDを更新し、URLを変えません。
 
+## 守りを全部入れた完全な例
+
+ここまでの守りを1つにまとめたコードです。スプレッドシートの「拡張機能 → Apps Script」で開いたエディタの `コード.gs` を、これで置き換えます。合言葉や上限の値は架空のものなので、自分の値に変えてください。
+
+用意するもの：
+
+- シートを2枚作り、名前を「意見」と「試し」にします。どちらも1行目に「受付日時」「送り主」「本文」の見出しを入れます
+- `appsscript.json` は前の「7. 公開の手順」の形にします
+
+~~~js
+/**
+ * @OnlyCurrentDoc
+ */
+const CONFIG = {
+  PASSPHRASE: 'sample-aikotoba-2026', // 架空の合言葉。アプリにも同じ値を入れる
+  MAX_BODY: 2000,                     // 本文の上限（文字）
+  LIMIT_SENDER_MINUTE: 1,             // 送り主1人・1分
+  LIMIT_SENDER_DAY: 5,                // 送り主1人・1日
+  LIMIT_ALL_DAY: 200,                 // 全体・1日
+  MAIL_PER_DAY: 20,                   // 1日に送る知らせの上限
+  TZ: 'Asia/Tokyo',
+};
+
+function doPost(e) {
+  const test = !!(e && e.parameter && e.parameter.t === '1');
+  let result;
+  try {
+    result = receive_(e, test);
+  } catch (err) {
+    console.error(err);
+    result = { ok: false, reason: 'busy' }; // 中の様子は返さない
+  }
+  return ContentService.createTextOutput(JSON.stringify(result))
+    .setMimeType(ContentService.MimeType.JSON);
+}
+
+function receive_(e, test) {
+  // 1. 形
+  let data;
+  try {
+    data = JSON.parse(e.postData.contents);
+  } catch (err) {
+    return { ok: false, reason: 'format' };
+  }
+  if (!data || typeof data.key !== 'string' || typeof data.body !== 'string' ||
+      typeof data.sender !== 'string' || !/^[0-9a-f]{32}$/.test(data.sender)) {
+    return { ok: false, reason: 'format' };
+  }
+  // 2. 合言葉
+  if (data.key !== CONFIG.PASSPHRASE) return { ok: false, reason: 'key' };
+  // 3. 文字数
+  if (data.body.length === 0 || data.body.length > CONFIG.MAX_BODY) {
+    return { ok: false, reason: 'length' };
+  }
+  // 4. 回数
+  const now = new Date();
+  const day = Utilities.formatDate(now, CONFIG.TZ, 'yyyyMMdd');
+  const minute = Utilities.formatDate(now, CONFIG.TZ, 'yyyyMMddHHmm');
+  const p = (test ? 'T_' : 'P_') + day + '_';
+  const props = PropertiesService.getScriptProperties();
+  // 全体の上限に達していたら、送り主ごとのキーを作る前に断る
+  if (Number(props.getProperty(p + 'all') || 0) >= CONFIG.LIMIT_ALL_DAY) {
+    return { ok: false, reason: 'limit' };
+  }
+  // 送り主の上限を先に、全体の上限を最後に数える
+  if (!countUp_(p + 'd_' + data.sender, CONFIG.LIMIT_SENDER_DAY) ||
+      !countUp_(p + 'm_' + minute + '_' + data.sender, CONFIG.LIMIT_SENDER_MINUTE) ||
+      !countUp_(p + 'all', CONFIG.LIMIT_ALL_DAY)) {
+    return { ok: false, reason: 'limit' };
+  }
+
+  appendRow_(test ? '試し' : '意見', [now, data.sender, data.body]);
+  notify_(test, day, data.body);
+  return { ok: true };
+}
+
+function countUp_(key, limit) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    const props = PropertiesService.getScriptProperties();
+    const n = Number(props.getProperty(key) || 0);
+    if (n >= limit) return false;
+    props.setProperty(key, String(n + 1));
+    return true;
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+function appendRow_(sheetName, values) {
+  const lock = LockService.getScriptLock();
+  lock.waitLock(10000);
+  try {
+    const sheet = SpreadsheetApp.getActive().getSheetByName(sheetName);
+    // 最後の行は A列を下から上へたどって求める（書式だけの行に引きずられない）
+    let maxRows = sheet.getMaxRows();
+    if (sheet.getRange(maxRows, 1).getValue() !== '') {
+      sheet.insertRowsAfter(maxRows, 100);
+      maxRows += 100;
+    }
+    const row = sheet.getRange(maxRows, 1)
+      .getNextDataCell(SpreadsheetApp.Direction.UP).getRow() + 1;
+    const safe = values.map((v, i) => (i === 0 ? v : toText_(v)));
+    sheet.getRange(row, 2, 1, safe.length - 1).setNumberFormat('@');
+    sheet.getRange(row, 1, 1, safe.length).setValues([safe]);
+  } finally {
+    lock.releaseLock();
+  }
+}
+
+// 数式として読まれないよう、先頭が = + - @ の値には ' を付ける
+function toText_(v) {
+  const s = String(v);
+  return /^[=+\-@]/.test(s) ? "'" + s : s;
+}
+
+function notify_(test, day, body) {
+  const key = (test ? 'T_' : 'P_') + day + '_mail';
+  if (!countUp_(key, CONFIG.MAIL_PER_DAY)) {
+    countUp_((test ? 'T_' : 'P_') + day + '_skipped', Number.MAX_SAFE_INTEGER);
+    return; // 上限を超えた分は、翌朝のまとめで知らせる
+  }
+  const to = Session.getEffectiveUser().getEmail(); // 宛先は公開した人に固定
+  const subject = (test ? '【試し】' : '') + '新しい意見が届きました';
+  MailApp.sendEmail(to, subject, body); // 本文は文字だけ
+}
+
+// 毎朝の時間トリガーで動かす：前の日の「ほかN件」を知らせ、古いキーを消す
+function morningSummary() {
+  const props = PropertiesService.getScriptProperties();
+  const today = Utilities.formatDate(new Date(), CONFIG.TZ, 'yyyyMMdd');
+  const all = props.getProperties();
+  Object.keys(all).forEach((k) => {
+    const m = /^([TP])_(\d{8})_skipped$/.exec(k);
+    if (m && m[2] !== today) {
+      MailApp.sendEmail(Session.getEffectiveUser().getEmail(),
+        (m[1] === 'T' ? '【試し】' : '') + m[2] + 'のほか' + all[k] + '件',
+        '知らせを送らなかった意見が ' + all[k] + ' 件あります。シートを確認してください。');
+    }
+  });
+  Object.keys(all).forEach((k) => {
+    const m = /^[TP]_(\d{8})_/.exec(k);
+    if (m && m[1] !== today) props.deleteProperty(k);
+  });
+}
+
+// 最初に持ち主がエディタで1回実行する（許可を出し、毎朝のトリガーを作る）
+function setup() {
+  ScriptApp.getProjectTriggers()
+    .filter((t) => t.getHandlerFunction() === 'morningSummary')
+    .forEach((t) => ScriptApp.deleteTrigger(t));
+  ScriptApp.newTrigger('morningSummary').timeBased().everyDays(1).atHour(7).create();
+}
+~~~
+
+動かし方：
+
+1. エディタで `setup` を選んで実行し、許可の画面で許可します。毎朝7時台に動く `morningSummary` のトリガーができます
+2. 「7. 公開の手順」のとおりにデプロイし、URLの末尾が `/exec` のアドレスを控えます
+3. アプリの代わりに、手元から試しで1件送ります（bash の例。`<デプロイID>` は自分の値に置き換えます）
+
+~~~bash
+curl -sL -H "Content-Type: text/plain" \
+  -d '{"key":"sample-aikotoba-2026","sender":"0123456789abcdef0123456789abcdef","body":"試しの意見です"}' \
+  "https://script.google.com/macros/s/<デプロイID>/exec?t=1"
+~~~
+
+`{"ok":true}` が返り、「試し」シートに1行増え、件名に【試し】の付いたメールが届けば成功です。同じ送り主で1分以内にもう一度送ると `{"ok":false,"reason":"limit"}` が返ります。
+
+このコードでは、1分以内に送り直して断られた分も、その送り主の1日5件に数えます。ボタンの連打で1日の枠が減らないよう、アプリの側で二重送信を止めておきます。
+
 ## アプリの側のポイント
 
 | 項目 | やり方 |
@@ -135,6 +322,11 @@ URLに `?t=1` を付けたときは「試し」シートに書き、回数も別
 - 許可を出す前に呼ぶと、JSONではなく許可画面のHTMLが返ります。アプリ側で「JSONでない返事」を失敗として扱っておくと、原因に早く気づけます。
 - CacheServiceで1日の回数を数えると、6時間で消えて上限が効かなくなります。
 - 宛先や件名を送られた値から組み立てると、踏み台になります。
+
+## 使う場面／使わない場面
+
+- **使う場面**：配ったツールから、少ない件数の意見や不具合の報告を、名前なしで受け取りたいとき。サーバーを用意せず、Googleアカウントだけで始められます
+- **使わない場面**：送り主を確かめる必要があるとき（ログインが要る）、1日に数百件を超えて受け取りたいとき、個人情報を含む内容を受け取るときです。Googleフォームや、認証のある別の仕組みを先に考えます
 
 ## 関連記事
 

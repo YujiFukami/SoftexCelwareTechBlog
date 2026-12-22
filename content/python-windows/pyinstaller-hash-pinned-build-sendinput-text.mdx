@@ -5,11 +5,19 @@ slug: "pyinstaller-hash-pinned-build-sendinput-text"
 tags: ["PyInstaller", "GitHub Actions", "pip-tools", "SendInput", "ctypes", "サプライチェーン"]
 description: "GitHub ActionsでEXEを作るときに、pipの部品をハッシュつきで固め、actionsをコミットSHAで固定する手順をまとめます。更新が止まったkeyboard部品を外し、SendInputで日本語や絵文字を入力する方法も紹介します。"
 date: "2026-12-15"
+updated: "2026-12-23"
 ---
 
-GitHub ActionsでWindows用のEXEを作っていると、作るたびに入る部品が変わりうる点が気になります。乗っ取られた版が混ざると、配布物にそのまま入ってしまいます。
+GitHub ActionsでWindows用のEXEを作っていると、作るたびに入る部品（pipで入れるパッケージ）が変わりうる点が気になります。乗っ取られた版が混ざると、配布物にそのまま入ってしまいます。
 
-この記事では、<Term>PyInstaller</Term>で配布するツールについて、部品をハッシュつきで固定する方法、actionsをコミットのSHAで固定する方法、部品の弱点をOSVで調べる方法をまとめます。あわせて、更新が止まった文字入力の部品を外し、Windows標準の<Term>SendInput</Term>で置き換えた例も紹介します。
+この記事では、<Term>PyInstaller</Term>で配布するツールについて、部品をハッシュ（ファイルの指紋のような値）つきで固定する方法、actions（GitHub Actionsで呼び出す部品）をコミットのSHAで固定する方法、部品の弱点（脆弱性）をOSVで調べる方法をまとめます。あわせて、更新が止まった文字入力の部品を外し、Windows標準の<Term>SendInput</Term>で置き換える例も紹介します。
+
+**この記事の前提**
+
+- 対象：PythonのツールをPyInstallerでEXEにし、GitHub ActionsでビルドしてGitHub Releasesで配っている人
+- 必要なもの：Python 3.12（この記事の例）、pip-tools、GitHubのリポジトリ。文字入力の部分はWindowsでだけ動きます
+- 動かす場所：pip-compileは手元のPC、`--require-hashes`の入れ方とSHA固定はワークフローのYAML、SendInputはツール本体のPythonコード
+- 確認した時期：2026年12月。版の番号は記事を書いた時点のものなので、使うときは最新の版に置き換えます
 
 ## 何が困るのか
 
@@ -23,7 +31,7 @@ GitHub ActionsでWindows用のEXEを作っていると、作るたびに入る�
 
 ## 部品をハッシュつきで固める（pip-tools）
 
-ビルド用の部品一覧を`.in`ファイルに書き、pip-toolsでハッシュつきの一覧を作ります。
+ビルド用の部品一覧を`.in`ファイルに書き、pip-toolsでハッシュつきの一覧を作ります。pip-toolsは、`.in`に書いた部品と、その部品が使う部品まで全部をたどり、版とハッシュを書き出してくれる道具です。
 
 ~~~text
 # requirements-build.in
@@ -43,7 +51,8 @@ pip-compile --generate-hashes --allow-unsafe -o requirements-build.txt requireme
 ~~~
 
 - `--allow-unsafe`を付けないと、setuptoolsなどが一覧から抜けます。その結果、`--require-hashes`で落ちます。
-- `--no-deps`を付けると、一覧に無い部品が勝手に入るのを止められます。
+- `--require-hashes`だけでも、ハッシュの無い部品が要るとpipはエラーで止まります。`--no-deps`も付けると、pipが一覧の外へ部品を探しに行かなくなり、「一覧に書いたものだけを入れる」ことがよりはっきりします。
+- 出力された`requirements-build.txt`には、部品ごとに`--hash=sha256:...`の行が並びます。これもリポジトリに入れます。
 
 ## actionsをコミットのSHAで固める
 
@@ -65,19 +74,21 @@ jobs:
           python-version: "3.12.10"          # 細かい版まで固定
 ~~~
 
-SHAは次のコマンドで引けます。注釈つきタグの場合は、返ってきたobjectをもう1回たどります。
+SHAは次のコマンドで引けます。返ってきた`object.type`が`commit`なら、`object.sha`がそのままコミットのSHAです。`tag`（注釈つきタグ）なら、もう1回たどります。
 
 ~~~bash
-gh api repos/<owner>/<repo>/git/ref/tags/<tag>
+gh api repos/<owner>/<repo>/git/ref/tags/<tag> --jq '.object'
+# type が "tag" のときだけ、上で出た sha を使ってもう1回
+gh api repos/<owner>/<repo>/git/tags/<上で出たsha> --jq '.object.sha'
 ~~~
 
 - 書き込み権限は、Releaseを作るジョブだけに付けます。
-- 出て数日以内の版は避けます。乗っ取りの多くは数日のうちに見つかるためです。
+- 出て数日以内の版は避けます。乗っ取られた版は、数日のうちに見つかって取り下げられる例が多いためです（必ずそうなるとは限りません）。
 - ZIPのSHA256を`.sha256`ファイルと<Term>GitHub Releases</Term>の本文に載せると、受け取った人が確かめられます。
 
 ## 部品の弱点をOSVで調べる
 
-OSVのAPIに、部品名と版を送ります。
+OSV（Googleなどが運営する、オープンソースの脆弱性情報のデータベース）のAPIに、部品名と版を送ります。キーは要りません。
 
 ~~~bash
 curl -s -X POST https://api.osv.dev/v1/query \
@@ -123,7 +134,8 @@ class _U(ctypes.Union):
 class INPUT(ctypes.Structure):
     _fields_ = [("type", wintypes.DWORD), ("u", _U)]
 
-_send = ctypes.windll.user32.SendInput
+_user32 = ctypes.WinDLL("user32", use_last_error=True)   # get_last_error() を効かせる
+_send = _user32.SendInput
 _send.argtypes = (wintypes.UINT, ctypes.POINTER(INPUT), ctypes.c_int)
 _send.restype = wintypes.UINT
 
@@ -154,16 +166,34 @@ def send_text(text, delay=0.01):
             time.sleep(delay)
 ~~~
 
-- 日本語や絵文字も、<Term>IME</Term>を通さずにそのまま入ります。tkinterの入力欄で、`'あいう ABC\n2行目😀'`が入ることを確かめました。
-- 絵文字はUTF-16で2単位になるため、1単位ずつ送ります。
-- 部品を1つ減らせたので、EXEも28MBから19MBに小さくなりました。
+試すときは、上のコードを`sendtext.py`として保存し、同じファイルの末尾に次を足して`python sendtext.py`で動かします。3秒のあいだにメモ帳などの入力欄をクリックしておくと、そこへ文字が入ります。SendInputは「今いちばん手前にあるウィンドウ」へ送るので、ほかの画面を手前にしたままにしないよう気をつけます。
+
+~~~python
+if __name__ == "__main__":
+    print("3秒後に入力します。入力欄をクリックしてください")
+    time.sleep(3)
+    send_text("あいう ABC\n2行目😀")
+~~~
+
+メモ帳に「あいう ABC」と「2行目😀」の2行が入れば成功です。
+
+- 日本語や絵文字も、<Term>IME</Term>（日本語入力の仕組み）を通さずにそのまま入ります。この環境では、tkinterの入力欄に`'あいう ABC\n2行目😀'`が入りました（2026年12月、Windows 11）。
+- 絵文字はUTF-16（Windowsが内部で使う文字の表し方）で2単位になるため、1単位ずつ送ります。
+- `ctypes.windll.user32`のままでは`ctypes.get_last_error()`が常に0になり、失敗の理由が分かりません。`use_last_error=True`を付けて読み込みます。
+- このツールでは、部品を1つ減らせたことで、EXEが28MBから19MBに小さくなりました。減り方はツールによって違います。
 
 ## つまずきどころ
 
 - `MOUSEINPUT`を定義しないと、unionの大きさが足りません。`ctypes.sizeof(INPUT)`が実際の大きさと合わず、SendInputが失敗します。
 - 改行を`KEYEVENTF_UNICODE`で送ると、アプリによっては無視されます。改行とタブは`VK_RETURN`、`VK_TAB`のキーとして送ります。
 - ホットキーの直後に送るときは、0.3秒ほど待ちます。押した修飾キーが離れる前に送ると、Ctrlなどと組み合わさってしまいます。
-- 設定ファイルの読み込みで、コマンド実行やファイルを開く動作が含まれていたら、一覧を出して確認します。既定は「いいえ」にします。他人から受け取った設定ファイル経由で、意図しない実行が起きるのを防ぐためです。
+- 文字入力ツールのように、設定ファイルに「コマンドを実行する」「ファイルを開く」といった動作を書ける作りの場合は、読み込むときにその動作の一覧を出して確認します。確認の既定は「いいえ」にします。他人から受け取った設定ファイル経由で、意図しない実行が起きるのを防ぐためです。
+
+## 使う場面／使わない場面
+
+- **使う場面**：GitHub ActionsでEXEを作り、他の人に配っているとき。配る相手が多いほど、部品とactionsを固める効果が大きくなります
+- **使わない場面**：自分のPCだけで使う試作。ハッシュの一覧は部品を更新するたびに作り直しが要るので、手間の方が大きくなりがちです
+- **SendInputが向かない場面**：キーの押し下げを監視する（ホットキーを受け取る）機能も必要なとき。SendInputは「送る」だけなので、受け取る側は別の方法（`RegisterHotKey`など）が要ります
 
 ## 関連記事
 

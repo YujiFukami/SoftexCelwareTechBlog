@@ -5,15 +5,34 @@ slug: "splitter-drag-canvas-preview-resize"
 tags: ["JavaScript", "Canvas", "Pointer Events", "CSS", "レイアウト"]
 description: "上下2段の画面で区切り線をドラッグしても、Canvasの絵が固定サイズのまま広がらない問題の直し方です。CSS変数で高さを持ち、Canvasは使える領域から毎回計算し、Pointer Eventsでマウスとタッチの両方に対応します。左メニューの開閉の作り方も紹介します。"
 date: "2026-11-25"
+updated: "2026-12-23"
 ---
 
-上段に画像のプレビュー、下段に編集用のグリッドを置いた画面で、区切り線のドラッグを直したときの記録です。修正前は、次の問題がありました。
+上段に画像のプレビュー、下段に編集用のグリッドを置いた画面では、間の区切り線（スプリッター）をドラッグして、上下の高さの配分を変えられると便利です。ところが、作り方によっては次のような問題が起きます。
 
-- 区切り線をドラッグしても、入れ物の高さだけが変わり、Canvasの絵は固定サイズのまま。広げると空白ができ、縮めると絵が切れる
-- `mousedown`と`mousemove`だけで実装していて、タッチで動かない
-- 下のグリッドの自動拡大が、ほぼ幅0の要素を基準にしていて、最小のマス目に張り付いていた
+- 区切り線をドラッグしても、入れ物の高さだけが変わり、<Term>Canvas</Term>の絵は固定サイズのまま。広げると空白ができ、縮めると絵が切れる
+- `mousedown`と`mousemove`だけで作っていると、スマホやタブレットのタッチで動かない
+- 下のグリッドを「表示領域いっぱいに自動で拡大する」処理が、ほぼ幅0の要素を基準にしてしまい、最小のマス目に張り付く
+
+この記事では、これらを直す作り方と、左メニューの開閉を後から足すときの作り方をまとめます。最後に、1つの HTML ファイルで動く見本を載せます。
+
+**この記事の前提**
+
+- 対象：画像のプレビューや編集画面など、上下（または左右）に分かれた画面を、ライブラリなしの JavaScript で作っている人
+- 必要な知識：Canvas 2D の基本（`drawImage`）と、CSS の flex レイアウト
+- 動かす場所：ブラウザ（HTML ファイルをそのまま開けば動きます）
+- 確認した時期：2026年12月、デスクトップ版の Chrome で確認しました
+
+<figure>
+  <img src="/articles/vanillajs/splitter-drag-canvas-preview-resize/splitter-before-after.png" alt="区切り線を下げて上段を広げたときの比較画像。左の修正前は、Canvasの絵が最初の小さい大きさのままで、下に空白が残っている。右の修正後は、絵が縦横の比を保ったまま上段いっぱいに広がっている" />
+  <figcaption>上段の高さを 240px から 400px に広げたときの見え方です。左は入れ物だけが広がって絵が取り残され、右は広げるたびに絵を描き直しています（最後の見本をヘッドレスの Chrome で撮影）。</figcaption>
+</figure>
 
 ## 1. 高さはCSS変数、Canvasは使える領域から毎回計算する
+
+上段の高さは、CSS 変数（`--preview-h` のように名前を付けて CSS に渡す値）で持ちます。JavaScript は変数の値を書き換えるだけにし、レイアウトは CSS に任せます。
+
+Canvas は、CSS で大きさを変えても中の絵は描き直されません。そこで、高さが変わるたびに「今、絵に使える幅と高さ」を測り直し、その大きさで描き直します。次の2つは、実際の画面からの抜粋です（`dropZone`・`clamp` などの準備は、最後の見本に同じ形で載せています。見本では `origCanvas` を `canvas` という名前にしています）。
 
 ~~~css
 #drop-zone { height: var(--preview-h, 300px); display: flex; flex-direction: column; }
@@ -32,9 +51,11 @@ function previewArea() {  // プレビュー1枚に使える幅と高さ
 }
 ~~~
 
+`min-height: 0` は、flex の中の要素が「中身の大きさより小さくならない」既定の動きを止める指定です。これがないと、上段を縮めても Canvas の大きさに押されて縮みません。
+
 ## 2. Pointer Eventsでドラッグし、描き直しはrAFで間引く
 
-Pointer Eventsを使うと、マウスとタッチを同じ処理で扱えます。
+Pointer Events（マウス・タッチ・ペンをまとめて扱えるイベント）を使うと、マウスとタッチを同じ処理で扱えます。これも抜粋です。
 
 ~~~js
 handle.addEventListener("pointerdown", (e) => {
@@ -52,9 +73,16 @@ handle.addEventListener("pointerup", end);          // 高さを保存し、下�
 handle.addEventListener("dblclick", resetToDefault);
 ~~~
 
+要点は次の3つです。
+
+- `setPointerCapture` は、ドラッグ中に指やマウスが区切り線の外へ出ても、`pointermove` を区切り線で受け取り続けるための指定です
+- 区切り線の CSS に `touch-action: none` を付けます。付けないと、タッチで動かしたときにブラウザがページのスクロールとして扱い、ドラッグが途中で切れます
+- `pointermove` は1秒に何十回も来るので、そのたびに描き直すと重くなります。`requestAnimationFrame`（rAF：次に画面を描く直前に1回だけ呼んでもらう仕組み）に予約し、前の予約は取り消すことで、描き直しを1フレームに1回までに間引きます
+- 見本では `pointercancel`（電話の着信などで、ブラウザがドラッグを途中で打ち切ったとき）にも `end` をつないでいます。つながないと、ドラッグ中の状態が残ることがあります
+
 ## 3. 「描き直し」と「作り直し」を分ける
 
-元の更新処理は、プレビューの描画とグリッドの作り直しが一体になっていて、呼ぶと手で編集したマスが消えていました。絵だけを描き直す処理と、グリッドを作り直す処理に分け、リサイズのときは絵だけを描き直します。
+プレビューの描画とグリッドの作り直しが1つの関数になっていると、リサイズのたびに呼ぶことで、手で編集したマスが消えてしまいます。絵だけを描き直す処理と、グリッドを作り直す処理に分け、リサイズのときは絵だけを描き直します。
 
 トリミングの枠は、表示の座標ではなく元画像のピクセル座標で持ちます。表示の座標で持つと、拡大縮小のたびにずれます。
 
@@ -73,6 +101,143 @@ handle.addEventListener("dblclick", resetToDefault);
 - 主なボタンは`position: sticky; bottom: -8px; margin-top: auto;`でパネルの下に常に表示する
 
 flexの主領域には`min-width: 0`を付けます。付けないと、折り返さない文字などの中身に押し広げられ、ページ全体が画面幅を超えます。
+
+## まとめて動かす見本
+
+1〜2の部分だけを取り出した、最小の見本です。メモ帳などに貼って `splitter-demo.html` のような名前で保存し、ブラウザで開きます。元画像の代わりに、400×250 の絵をその場で描いて使っています。
+
+~~~html
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>区切り線のドラッグでCanvasを追従させる見本</title>
+<style>
+  html, body { margin: 0; height: 100%; font-family: sans-serif; }
+  .app { display: flex; flex-direction: column; height: 100%; }
+
+  /* 上段：高さは CSS 変数で持つ */
+  #drop-zone {
+    height: var(--preview-h, 240px);
+    display: flex; flex-direction: column;
+    padding: 8px; box-sizing: border-box; background: #f3f5f8;
+  }
+  #preview-row { flex: 1; min-height: 0; display: flex; }
+  .preview-box { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: center; }
+  .label { font-size: 12px; color: #555; margin-bottom: 4px; }
+  #preview { display: block; }
+
+  /* 区切り線：touch-action: none でタッチのスクロールを止め、ドラッグに使う */
+  #resize-handle { height: 10px; background: #c9d1dc; cursor: row-resize; touch-action: none; }
+  #resize-handle:hover { background: #9fb0c4; }
+
+  /* 下段：残りの高さを全部使う */
+  #grid-wrap { flex: 1 1 0; min-height: 0; overflow: auto; padding: 8px; }
+</style>
+</head>
+<body>
+<div class="app">
+  <div id="drop-zone">
+    <div id="preview-row">
+      <div class="preview-box">
+        <div class="label">プレビュー（区切り線をドラッグ／ダブルクリックで元の高さ）</div>
+        <canvas id="preview"></canvas>
+      </div>
+    </div>
+  </div>
+  <div id="resize-handle" title="ドラッグで高さを変える"></div>
+  <div id="grid-wrap">下段（編集用のグリッドなどを置く場所）</div>
+</div>
+
+<script>
+  const DEFAULT_H = 240, MIN_H = 120, MIN_BOTTOM = 80;
+  const dropZone = document.getElementById('drop-zone');
+  const canvas = document.getElementById('preview');
+  const handle = document.getElementById('resize-handle');
+
+  // 見本の元画像（400×250 の架空の絵）。実際のアプリでは読み込んだ画像を使う
+  const src = document.createElement('canvas');
+  src.width = 400; src.height = 250;
+  (() => {
+    const c = src.getContext('2d');
+    const g = c.createLinearGradient(0, 0, 400, 250);
+    g.addColorStop(0, '#4f8fd6'); g.addColorStop(1, '#8fd6a6');
+    c.fillStyle = g; c.fillRect(0, 0, 400, 250);
+    c.fillStyle = '#fff'; c.font = 'bold 40px sans-serif'; c.textAlign = 'center';
+    c.fillText('元画像 400×250', 200, 140);
+  })();
+
+  // プレビューに使える幅と高さ（毎回、今の入れ物の大きさから計算する）
+  function previewArea() {
+    const box = canvas.closest('.preview-box');
+    const zs = getComputedStyle(dropZone);
+    const padY = parseFloat(zs.paddingTop) + parseFloat(zs.paddingBottom);
+    const labelH = box.querySelector('.label').offsetHeight + 4;
+    return { maxW: box.clientWidth, maxH: dropZone.clientHeight - padY - labelH };
+  }
+
+  // 絵だけを描き直す（縦横の比を保って、使える領域に収める）
+  function layoutPreview() {
+    const { maxW, maxH } = previewArea();
+    const scale = Math.max(0, Math.min(maxW / src.width, maxH / src.height));
+    const w = Math.floor(src.width * scale), h = Math.floor(src.height * scale);
+    const dpr = window.devicePixelRatio || 1;
+    canvas.style.width = w + 'px';
+    canvas.style.height = h + 'px';
+    canvas.width = Math.max(1, Math.round(w * dpr));   // 画面の細かさに合わせ、ぼやけないようにする
+    canvas.height = Math.max(1, Math.round(h * dpr));
+    canvas.getContext('2d').drawImage(src, 0, 0, canvas.width, canvas.height);
+  }
+
+  // 上段の高さを、上下どちらも最低限残る範囲に収める
+  function clamp(h) {
+    const max = window.innerHeight - handle.offsetHeight - MIN_BOTTOM;
+    return Math.round(Math.min(Math.max(h, MIN_H), Math.max(MIN_H, max)));
+  }
+  function setHeight(h) { dropZone.style.setProperty('--preview-h', clamp(h) + 'px'); }
+
+  // 区切り線のドラッグ（Pointer Events でマウスもタッチも同じ処理）
+  let id = null, y0 = 0, h0 = 0, raf = 0;
+  handle.addEventListener('pointerdown', (e) => {
+    id = e.pointerId; y0 = e.clientY; h0 = dropZone.offsetHeight;
+    try { handle.setPointerCapture(id); } catch {}  // 線の外へ出ても move を受け取り続ける
+    e.preventDefault();
+  });
+  handle.addEventListener('pointermove', (e) => {
+    if (e.pointerId !== id) return;
+    setHeight(h0 + e.clientY - y0);
+    cancelAnimationFrame(raf);                 // 描き直しは1フレームに1回まで
+    raf = requestAnimationFrame(layoutPreview);
+  });
+  function end(e) {
+    if (e.pointerId !== id) return;
+    id = null;
+    localStorage.setItem('preview-h', dropZone.offsetHeight);  // 次に開いたときも同じ高さにする
+    layoutPreview();
+  }
+  handle.addEventListener('pointerup', end);
+  handle.addEventListener('pointercancel', end);
+  handle.addEventListener('dblclick', () => {
+    setHeight(DEFAULT_H);
+    localStorage.removeItem('preview-h');
+    layoutPreview();
+  });
+  window.addEventListener('resize', () => { setHeight(dropZone.offsetHeight); layoutPreview(); });
+
+  setHeight(Number(localStorage.getItem('preview-h')) || DEFAULT_H);
+  layoutPreview();
+</script>
+</body>
+</html>
+~~~
+
+開くと、上段に「元画像 400×250」の絵、下段に灰色の区切り線と下段の領域が出ます。区切り線を下へドラッグすると、上段が広がり、絵も縦横の比を保ったまま大きくなります。上へドラッグすると絵が小さくなり、上段が 120px より小さくはなりません。手を離した高さは <Term>localStorage</Term> に保存されるので、開き直しても同じ高さになり、区切り線をダブルクリックすると 240px に戻ります。
+
+## 使う場面／使わない場面
+
+- **使う場面**：Canvas で描くプレビューと、操作パネルや表を上下（左右）に並べ、利用者に配分を変えさせたい画面
+- **使わない場面**：中身が画像（`img`）や文字だけなら、CSS の `object-fit: contain` や `max-height: 100%` で収まるので、描き直しの処理はいりません。また、区切り線以外にも大きさの変わるきっかけ（ウィンドウ、パネルの開閉、タブの切り替え）が多い画面では、`ResizeObserver`（要素の大きさが変わったら知らせてくれる仕組み）で入れ物を見張り、変わったら描き直す形にすると、呼び忘れを減らせます
 
 ## 関連記事
 

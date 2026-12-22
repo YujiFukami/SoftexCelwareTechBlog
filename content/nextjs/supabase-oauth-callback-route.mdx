@@ -5,15 +5,23 @@ slug: "supabase-oauth-callback-route"
 tags: ["Next.js", "Supabase", "OAuth", "Middleware", "認証"]
 description: "Google OAuthログイン後に1回目だけ保護ページへ入れない問題を、Next.js App Routerのcallback routeで解決する実装パターンを解説します。"
 date: "2026-10-28"
+updated: "2026-12-23"
 ---
 
 ## はじめに
 
 <Term>Next.js</Term> App Router と <Term>Supabase</Term> で Google ログインを実装するとき、認証後の戻り先をどこにするかは重要です。
 
-戻り先を `/input` のような認証必須ページに直接指定すると、Google から戻った直後にセッションCookieがまだ確定しておらず、<Term>Middleware</Term> が未ログイン扱いにして `/login` へ戻してしまうことがあります。
+戻り先を `/input` のような認証必須ページに直接指定すると、Google から戻った直後にはまだセッションの Cookie（ログイン中であることを示す値）ができておらず、<Term>Middleware</Term> が未ログイン扱いにして `/login` へ戻してしまうことがあります。「1回目のログインだけ失敗し、2回目は入れる」という分かりにくい症状になります。
 
-この記事では、<Term>OAuth</Term> の戻り先に専用の callback route を挟み、`exchangeCodeForSession` のあとで保護ページへ移動させる実装パターンを紹介します。
+この記事では、<Term>OAuth</Term> の戻り先に専用の callback route（ログインから戻ってきたときだけ通る、画面を持たない URL）を挟み、`exchangeCodeForSession` のあとで保護ページへ移動させる実装パターンを紹介します。
+
+**この記事の前提**
+
+- 対象：Next.js App Router と Supabase Auth で Google ログインを作っていて、ログイン後に保護ページへ入れないことがある人
+- 必要なもの：`@supabase/ssr` を入れた Next.js のプロジェクトと、Supabase のプロジェクト（Google ログインを有効にしたもの）
+- 動かす場所：ログインボタンはブラウザで動く部品（`"use client"`）、callback route と Middleware はサーバー側で動きます
+- 確認した時期：2026年12月。Next.js 16 からは `middleware.ts` が `proxy.ts` という名前に変わりました（中身の書き方は同じで、古い名前も当面は動きます）。この記事では Middleware と呼びます
 
 ## こんな場面で使えます
 
@@ -27,9 +35,14 @@ date: "2026-10-28"
 
 ## 解決する問題
 
-Googleログイン後、Supabaseからアプリへ戻るときには `code` が付いたURLへ遷移します。
+Googleログイン後、Supabaseからアプリへ戻るときには `code` が付いたURLへ遷移します。`@supabase/ssr` の既定の方式（PKCE：ログインの結果を、一度きりの `code` として受け渡す方式）では、この `code` はまだ「ログインしてよい」という引換券のようなもので、アプリ側でセッションに交換して初めて Cookie ができます。
 
 この `code` をセッションへ交換する前に認証必須ページへ入ろうとすると、<Term>Middleware</Term> はまだログイン済みと判断できません。その結果、ユーザーはログインしたはずなのに `/login` へ戻されます。
+
+<figure>
+  <img src="/articles/nextjs/supabase-oauth-callback-route/oauth-callback-flow.png" alt="ログインの流れを2段で比べた図。上の段は戻り先を /input に直接指定した場合で、Middleware がセッションのCookieを見つけられず /login へ戻される。下の段は /auth/callback を挟んだ場合で、callback route が exchangeCodeForSession でCookieを保存してから /input へ送るので、Middleware がログイン済みと判断して /input が開く" />
+  <figcaption>上は戻り先に保護ページを直接指定した場合、下は callback route を挟んだ場合です。違いは「Middleware に止められる前に、code を Cookie に交換できるか」です（流れを簡単にした図）。</figcaption>
+</figure>
 
 解決策は、次の流れにすることです。
 
@@ -42,18 +55,33 @@ Googleログイン後、Supabaseからアプリへ戻るときには `code` が�
 
 ### ログイン開始側
 
-ログインボタン側では、`redirectTo` に保護ページを直接指定しません。callback route を挟み、遷移先は `next` パラメータで渡します。
+ログインボタン側では、`redirectTo` に保護ページを直接指定しません。callback route を挟み、遷移先は `next` パラメータで渡します。たとえば `app/login/LoginButton.tsx` として、次のように作ります。
 
 ```tsx
-const { error } = await supabase.auth.signInWithOAuth({
-  provider: "google",
-  options: {
-    redirectTo: `${location.origin}/auth/callback?next=/input`,
-  },
-})
+"use client"
+
+import { createBrowserClient } from "@supabase/ssr"
+
+const supabase = createBrowserClient(
+  process.env.NEXT_PUBLIC_SUPABASE_URL!,
+  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
+)
+
+export function LoginButton() {
+  async function login() {
+    const { error } = await supabase.auth.signInWithOAuth({
+      provider: "google",
+      options: {
+        redirectTo: `${location.origin}/auth/callback?next=${encodeURIComponent("/input")}`,
+      },
+    })
+    if (error) alert("ログインを始められませんでした: " + error.message)
+  }
+  return <button onClick={login}>Googleでログイン</button>
+}
 ```
 
-この形にすると、Googleログイン後はまず `/auth/callback` に戻ります。
+この形にすると、Googleログイン後はまず `/auth/callback` に戻ります。`next` に `?` や `&` を含むパスを渡すこともあるので、`encodeURIComponent` で包んでおきます。環境変数の名前は、Supabase の画面で表示されるキーの種類（anon key か publishable key か）に合わせてください。
 
 ### callback routeを作る
 
@@ -90,11 +118,40 @@ export async function GET(request: NextRequest) {
 }
 ```
 
+`createClient` は、サーバー側で Supabase を使うための共通の関数です。まだ無い場合は、Supabase の公式の例と同じ形で `lib/supabase/server.ts` に作ります。`exchangeCodeForSession` が作ったセッションは、ここの `setAll` を通って Cookie に保存されます。
+
+```ts
+import { createServerClient } from "@supabase/ssr"
+import { cookies } from "next/headers"
+
+export async function createClient() {
+  const cookieStore = await cookies()
+  return createServerClient(
+    process.env.NEXT_PUBLIC_SUPABASE_URL!,
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
+    {
+      cookies: {
+        getAll() {
+          return cookieStore.getAll()
+        },
+        setAll(cookiesToSet) {
+          try {
+            cookiesToSet.forEach(({ name, value, options }) => cookieStore.set(name, value, options))
+          } catch {
+            // Server Component から呼ばれたときは Cookie を書けないので無視する（Middleware 側で更新する）
+          }
+        },
+      },
+    },
+  )
+}
+```
+
 `next.startsWith("/")`だけでは、`//example.net`やバックスラッシュを使った値が外部サイトへのURLとして解釈される場合があります。先頭の条件に加え、URLとして解決した後のoriginが自分のサイトと一致することも確認します。遷移先が少数なら許可リストにするとさらに明確です。
 
 ### middlewareでcallback routeを公開ページにする
 
-callback route を認証ガードの対象にすると、`code` を交換する前にログインページへ戻されます。`/auth/callback` は公開ページとして扱います。
+callback route を認証ガード（未ログインなら `/login` へ戻す処理）の対象にすると、`code` を交換する前にログインページへ戻されます。`/auth/callback` は公開ページとして扱います。次は Middleware の中の、公開ページを判定する部分の抜粋です（`url` は `request.nextUrl` です。セッションを読む処理や、未ログイン時に `/login` へ送る処理は省いています）。
 
 ```ts
 const isPublicPage =
@@ -107,37 +164,44 @@ const isPublicPage =
 
 ## SupabaseとGoogle側の設定
 
-アプリ側のコードが正しくても、認証プロバイダー側のRedirect URLが未登録だとログインは成功しません。
+アプリ側のコードが正しくても、戻り先の URL が登録されていないとログインは成功しません。登録する場所は2つあり、それぞれに入れる URL が違うので注意します。
 
-本番環境では、次のようなcallback URLを登録します。
+| 登録する場所 | 入れる URL | 意味 |
+|---|---|---|
+| Supabase の管理画面（Authentication → URL Configuration の Redirect URLs） | `https://example.com/auth/callback` | ログイン後に Supabase がアプリへ戻してよい URL |
+| Google Cloud の OAuth クライアント（承認済みのリダイレクト URI） | `https://（プロジェクトID）.supabase.co/auth/v1/callback` | Google が Supabase へ戻してよい URL |
 
-```text
-https://example.com/auth/callback
-```
+Google 側に入れるのは、アプリの `/auth/callback` ではなく、Supabase の callback URL です（Supabase の Google の設定画面に表示されます）。Google から一度 Supabase に戻り、そこから `redirectTo` で指定したアプリの URL に戻る、という順番だからです。
 
-ローカル開発で確認する場合は、必要に応じてこちらも登録します。
+ローカル開発で確認する場合は、Supabase の Redirect URLs に次も登録します。
 
 ```text
 http://localhost:3000/auth/callback
 ```
 
-URLのパスは、アプリ側の `app/auth/callback/route.ts` と一致させます。
+`redirectTo` の URL が Redirect URLs に無いと、Supabase は既定の Site URL（多くの場合トップページ）へ戻すため、callback route を通りません。URLのパスは、アプリ側の `app/auth/callback/route.ts` と一致させます。
 
 ## 注意点
 
 - 認証必須ページを `redirectTo` に直接指定しない
 - `/auth/callback` を <Term>Middleware</Term> の認証ガード対象にしない
 - `next`はサイト内の相対パスに限定し、解決後のoriginも確認する
-- SupabaseとGoogle Cloud側のRedirect URLを本番URLで登録する
-- ローカル確認用のRedirect URLも必要に応じて登録する
+- Supabase の Redirect URLs にはアプリの `/auth/callback` を、Google Cloud にはSupabaseの `/auth/v1/callback` を登録する
+- ローカル確認用のRedirect URLも必要に応じて Supabase 側に登録する
+- Vercel などの前段を通る環境で、`request.url` のドメインが公開中のものと違って見える場合は、Supabase の公式の例のように `x-forwarded-host` ヘッダーを見て戻り先を組み立てる
 
 特に「1回目だけログインできない」という症状は、フロントエンドの状態管理よりも、callback route と <Term>Middleware</Term> の順序を疑うと早く解決できることがあります。
 
-## らくログタスクでの実績
+## 使う場面／使わない場面
 
-らくログタスクでは、Googleログイン時に1回目だけ保護ページへ入れず、2回目はログインできる症状がありました。
+- **使う場面**：`@supabase/ssr` でサーバー側の Cookie を使ってログイン状態を見ていて、Middleware で保護ページを守っているアプリ。Google 以外の OAuth（GitHub など）やメールのマジックリンクでも、`code` を受け取る形なら同じ作りが使えます
+- **使わない場面**：画面がすべてブラウザ側だけで動き、サーバー側でログイン状態を見ない構成なら、ブラウザ側の Supabase（`createBrowserClient`）が URL の `code` を受け取って処理できるため、callback route は必須ではありません。ただし、その場合も Middleware で保護ページを守るなら、この記事の形にします
 
-戻り先を `/auth/callback?next=/input` に変更し、callback route で `exchangeCodeForSession(code)` を実行してから `/input` へ送ることで、初回ログインから正しく保護ページへ入れるようにしました。
+## らくログタスクでの実例
+
+らくログタスクでも、Googleログイン時に1回目だけ保護ページへ入れず、2回目はログインできる症状がありました。
+
+戻り先を `/auth/callback?next=/input` に変更し、callback route で `exchangeCodeForSession(code)` を実行してから `/input` へ送る形にしたところ、初回ログインから保護ページへ入れるようになりました。
 
 ## 関連リンク
 

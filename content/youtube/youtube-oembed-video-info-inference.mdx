@@ -5,11 +5,19 @@ slug: "youtube-oembed-video-info-inference"
 tags: ["YouTube", "oEmbed", "YouTube Data API", "Node.js", "TypeScript", "データ整理"]
 description: "APIキーがまだ無い段階で、公式のoEmbedを使ってYouTube動画のタイトルとチャンネル名を集め、URL一覧を整理する方法です。返りの状態の見分け方、URLの正規化、確かさと理由を持つ推定、Data APIへの移り方を説明します。"
 date: "2026-12-15"
+updated: "2026-12-23"
 ---
 
-他の人が公開しているYouTube動画のURL一覧を、「どのチームの、いつ、どこの、何の動画か」に整理したいことがあります。例えば、あるイベントに出ている複数チームの動画をまとめる場合です。ところが、<Term>YouTube Data API</Term>のキーがまだ手元にありませんでした。
+他の人が公開しているYouTube動画のURL一覧を、「どのチームの、いつ、どこの、何の動画か」に整理したいことがあります。例えば、あるイベントに出ている複数チームの動画をまとめる場合です。ところが、<Term>YouTube Data API</Term>のキー（APIを使うための鍵）は、申請や設定がすむまで手に入らないことがあります。
 
-この記事では、キーなしで使える公式の <Term>oEmbed</Term> で情報を集め、タイトルから推定して整理する方法を説明します。動画のダウンロードや、規約の外の方法での取得はしません。
+この記事では、キーなしで使える公式の <Term>oEmbed</Term>（埋め込み用の情報を返す仕組み）で情報を集め、タイトルから推定して整理する方法を説明します。動画のダウンロードや、規約の外の方法での取得はしません。
+
+**この記事の前提**
+
+- 対象：公開されているYouTube動画のURLを数十〜数百本集めていて、タイトルやチャンネル名で整理したい人
+- 必要なもの：<Term>Node.js</Term> 24（`.ts` のファイルをそのまま動かせる版）。APIキーは要りません
+- 動かす場所：自分のPCのコマンドライン
+- 確認した時期：2026年12月。oEmbed の返す状態（HTTPのステータス）は公式に細かく説明されておらず、この記事の表は実際に試した結果です
 
 ## oEmbed でタイトルとチャンネル名を取る
 
@@ -31,13 +39,70 @@ if (res.ok) {
 
 ここが一番のつまずきどころです。エラーをまとめて「見られない」にすると、まだ見られる動画を落としてしまいます。
 
-| 状態 | 意味 | 扱い |
+| 状態 | 考えられること | 扱い |
 |---|---|---|
 | 200 | 取れた | 情報を保存する |
-| 404 | 動画が無い（削除、非公開など） | 「見られない」 |
-| 401、403 | 埋め込みが禁止の動画 | 「情報が取れていない」 |
+| 404、400 | 動画が見つからない（削除された、IDが誤っているなど） | 「見つからない」の候補 |
+| 401、403 | 埋め込みが禁止の動画、非公開の動画など | 「情報が取れていない」 |
 
-401 と 403 は、動画そのものはあるが埋め込みが禁止されている場合に返ります。「見られない」にしてはいけません。「情報が取れていない」として残し、キーが手に入ったら Data API の `videos.list` で取り直します。`videos.list` は1回で50本まで、1単位で引けます。
+401 は、動画そのものはあっても埋め込みが禁止されているときに返ることが多いようです。「見られない」にしてはいけません。「情報が取れていない」として残し、キーが手に入ったら Data API の `videos.list` で取り直します。`videos.list` は1回で50本まで、1単位で引けます。
+
+存在しないIDを試すと、この環境（2026年12月）では 404 のほか 400 が返ることもありました。どちらもすぐ消さず、「見つからない」の候補として残し、Data API で確かめてから外すと安全です。
+
+### 試せる形にまとめる
+
+ここまでの取り方と、次の節で説明するURLの正規化（`toVideoId`）をまとめると、次のようになります。`oembed-check.ts` として保存し、URLやIDを並べて動かします。
+
+~~~ts
+// oembed-check.ts  使い方: node oembed-check.ts URLやID ...
+function pick(s: string): string | null {
+  const id = s.slice(0, 11);
+  return /^[\w-]{11}$/.test(id) ? id : null;
+}
+
+export function toVideoId(input: string): string | null {
+  const s = input.trim();
+  if (/^[\w-]{11}$/.test(s)) return s;
+  let u: URL;
+  try { u = new URL(s); } catch { return null; }
+  const host = u.hostname.replace(/^(www|m)\./, "");
+  if (host === "youtu.be") return pick(u.pathname.slice(1));
+  if (host !== "youtube.com") return null;
+  const v = u.searchParams.get("v");
+  if (v) return pick(v);
+  const m = u.pathname.match(/^\/(shorts|embed|live)\/([\w-]{11})/);
+  return m ? m[2] : null;
+}
+
+async function lookup(id: string) {
+  const watchUrl = `https://www.youtube.com/watch?v=${id}`;
+  const res = await fetch(
+    `https://www.youtube.com/oembed?format=json&url=${encodeURIComponent(watchUrl)}`
+  );
+  if (res.ok) {
+    const { title, author_name } = await res.json();
+    return { id, state: "ok", title, author_name };
+  }
+  if (res.status === 404 || res.status === 400) return { id, state: "not_found?", http: res.status };
+  return { id, state: "unknown", http: res.status }; // 401・403 など
+}
+
+const seen = new Set<string>();
+for (const arg of process.argv.slice(2)) {
+  const id = toVideoId(arg);
+  if (!id) { console.log({ input: arg, state: "bad_url" }); continue; }
+  if (seen.has(id)) continue;   // 同じ動画は1回だけ
+  seen.add(id);
+  console.log(await lookup(id));
+  await new Promise((r) => setTimeout(r, 500)); // 間をあけて呼ぶ
+}
+~~~
+
+~~~bash
+node oembed-check.ts "https://youtu.be/<動画ID>?si=xxxx" "https://www.youtube.com/watch?v=<動画ID>" "https://example.com/x"
+~~~
+
+公開されている動画なら `{ id: '…', state: 'ok', title: '…', author_name: '…' }` のように出ます。上の例では、1本目と2本目は同じ動画なので2本目は飛ばされ、3本目は YouTube のURLではないので `bad_url` になります。
 
 ## URL の形をそろえて二重登録を防ぐ
 
@@ -51,6 +116,8 @@ if (res.ok) {
 | 埋め込み | `https://www.youtube.com/embed/ID` |
 | ライブ | `https://www.youtube.com/live/ID` |
 | モバイル | `https://m.youtube.com/watch?v=ID&pp=...` |
+
+次の関数は、上の `oembed-check.ts` に入れたものと同じです。
 
 ~~~ts
 export function toVideoId(input: string): string | null {
@@ -128,7 +195,7 @@ const hitShort = (text: string, name: string) =>
 
 チャンネルの全動画が欲しいときは、`channels.list` でアップロードの再生リストを調べ、`playlistItems.list` で読むほうがずっと安く済みます。`channels.list` は `forHandle` で `@` から始まるハンドルからも引けます。
 
-探した言葉と日時は `_runs.jsonl` に1行ずつ残し、次は続きから探します。
+`search.list` で探すときは、探した言葉と日時を `_runs.jsonl` のような記録ファイルに1行ずつ残し、次は続きから探します。同じ言葉で何度も探して単位を使い切るのを防げます。
 
 ## 規約で気をつけること
 
@@ -137,13 +204,19 @@ const hitShort = (text: string, name: string) =>
 
 ## 補足：Node.js 24 で TypeScript をそのまま動かす
 
-この道具は<Term>Node.js</Term> 24 で、`.ts` のファイルをビルドなしで動かしています。Node.js が型の部分を消して実行するためです。
+上の `oembed-check.ts` は、<Term>Node.js</Term> 24 で `.ts` のファイルをビルドなしで動かしています。Node.js が型の部分を消して実行するためです。
 
 - `enum` など、型を消すだけでは動かない書き方は使えません。tsconfig に `erasableSyntaxOnly` を入れて、使うと気づけるようにします。
-- import は `.ts` まで書きます。tsconfig に `allowImportingTsExtensions` を入れます。
-- テストは `node --test "test/**/*.test.ts"` で動かします。`node --test test/` と書くと、フォルダをモジュールとして読もうとして失敗します。
+- import は `.ts` まで書きます。tsconfig に `allowImportingTsExtensions` を入れます（`noEmit` も一緒に必要です）。
+- テストは `node --test "test/**/*.test.ts"` で動かします。この環境では、`node --test test/` と書くと、フォルダをモジュールとして読もうとして失敗しました。
 
 型の検査だけは typescript が要ります。リポジトリに入れたくないときは、別のフォルダに `typescript` と `@types/node` を入れ、`tsc -p tsconfig.json --typeRoots <別のフォルダ>/node_modules/@types` のように指して検査できます。
+
+## 使う場面／使わない場面
+
+- **使う場面**：APIキーがまだ無く、まずはタイトルとチャンネル名だけで一覧を整理したいとき。数十〜数百本くらいまでの整理
+- **使わない場面**：公開日、再生時間、再生回数などが必要なとき。oEmbed では取れないので、最初から Data API の `videos.list` を使います
+- **使わない場面**：何千本もの動画をくり返し調べるとき。oEmbed は大量の呼び出しを想定した窓口ではないので、間をあけて少しずつ呼ぶか、Data API に移ります
 
 ## 関連記事
 

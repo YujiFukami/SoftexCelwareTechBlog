@@ -5,33 +5,161 @@ slug: "range-overlay-highlight-no-change"
 tags: ["VSTO", "C#", "WinForms", "Excel", "UI"]
 description: "名前定義の範囲などを目立たせたいとき、セルの色や図形を使うとブックが変更ありになり、元に戻す履歴も消えます。Excelのウィンドウの上に、透明でクリックを素通しするウィンドウを重ねて枠を描く方法と、位置の計算、スクロールへの追従を説明します。"
 date: "2026-12-03"
+updated: "2026-12-23"
 ---
 
 名前定義の範囲などのセル範囲を目立たせたいとき、セルの色、条件付き書式、図形を使うと、ブックが「変更あり」になり、Excelの元に戻す履歴も消えます。範囲を選択して見せる方法では、利用者の今の選択が消え、名前ごとの色分けもできません。
 
-そこで、<Term>VSTO</Term>アドインで、Excelのウィンドウの上に**透明でクリックを素通しするWinFormsのウィンドウ**を重ね、範囲の位置に色付きの枠とラベルを描くことにしました。ブックには何も書き込みません。
+そこで、<Term>VSTO</Term>アドインで、Excelのウィンドウの上に**透明でクリックを素通しするWinFormsのウィンドウ**を重ね、範囲の位置に色付きの枠とラベルを描く方法を説明します。ブックには何も書き込まないので、強調を出しても消しても、ブックは「変更なし」のままです。
+
+**この記事の前提**
+
+- 対象：C#でExcelのVSTOアドインを作っていて、ブックを汚さずにセル範囲を目立たせたい人
+- 必要なもの：Visual Studio、VSTOのExcelアドインのプロジェクト（.NET Framework 4.x）、デスクトップ版のExcel
+- 動かす場所：アドインの中で、WinFormsのフォームとして重ねます。枠を描くフォームのコードは下に抜粋を載せます
+- 確認した時期：2026年12月（Windows 11、Microsoft 365 のデスクトップ版Excel）
 
 ## 1. 重ねるウィンドウの作り方
 
 - `BackColor`と`TransparencyKey`を同じ色（マゼンタ）にする。この色の部分は透明になり、クリックも下へ抜ける
-- `CreateParams`の拡張スタイルに、`WS_EX_LAYERED`、`WS_EX_TRANSPARENT`、`WS_EX_TOOLWINDOW`、`WS_EX_NOACTIVATE`を付ける
-- `ShowWithoutActivation`を`true`にし、`WndProc`で`WM_NCHITTEST`に`HTTRANSPARENT`を返す
-- 表示後に`SetWindowLongPtr(overlay, GWLP_HWNDPARENT, excelHwnd)`で、Excelのウィンドウの持ち物にする。Excelと一緒に前後し、他のアプリの上には出なくなる
-- 描画のアンチエイリアスは切る。透明の色と混ざって、ピンクのにじみが出るため。文字も`SingleBitPerPixelGridFit`で描く
+- `CreateParams`の拡張スタイルに、`WS_EX_LAYERED`、`WS_EX_TRANSPARENT`、`WS_EX_TOOLWINDOW`、`WS_EX_NOACTIVATE`を付ける。順に「透明色を使える」「マウスを素通しする」「タスクバーやAlt+Tabに出さない」「表示してもアクティブにならない」という意味です
+- `ShowWithoutActivation`を`true`にし、`WndProc`で`WM_NCHITTEST`に`HTTRANSPARENT`を返す。マウスがどこにあるかを聞かれたときに「ここには何もない」と答え、クリックを下のExcelへ通します
+- 表示後に`SetWindowLongPtr(overlay, GWLP_HWNDPARENT, excelHwnd)`で、Excelのウィンドウの持ち物（オーナー）にする。Excelと一緒に前後し、他のアプリの上には出なくなる
+- 描画のアンチエイリアス（線のふちをなめらかにする処理）は切る。透明の色と混ざって、ピンクのにじみが出るため。文字も`SingleBitPerPixelGridFit`で描く
+
+ここまでをまとめたフォームは、次のようになります（抜粋）。範囲の位置を画面の座標に直す処理と、タイマーでの追従は省いています。それぞれ次の節で説明します。
+
+```csharp
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Text;
+using System.Runtime.InteropServices;
+using System.Windows.Forms;
+
+// 強調する1つの範囲（画面の座標で持つ）
+public class HighlightBox
+{
+    public Rectangle ScreenRect;
+    public Color Color;
+    public string Label;
+}
+
+// Excel の上に重ねる、透明でクリックを素通しするウィンドウ
+public class OverlayForm : Form
+{
+    const int WS_EX_LAYERED = 0x00080000;
+    const int WS_EX_TRANSPARENT = 0x00000020;
+    const int WS_EX_TOOLWINDOW = 0x00000080;
+    const int WS_EX_NOACTIVATE = 0x08000000;
+    const int WM_NCHITTEST = 0x0084;
+    const int HTTRANSPARENT = -1;
+    const int GWLP_HWNDPARENT = -8;
+
+    [DllImport("user32.dll", EntryPoint = "SetWindowLongPtrW")]
+    static extern IntPtr SetWindowLongPtr64(IntPtr hWnd, int nIndex, IntPtr value);
+    [DllImport("user32.dll", EntryPoint = "SetWindowLongW")]
+    static extern int SetWindowLong32(IntPtr hWnd, int nIndex, int value);
+
+    readonly List<HighlightBox> boxes = new List<HighlightBox>();
+
+    public OverlayForm()
+    {
+        FormBorderStyle = FormBorderStyle.None;
+        ShowInTaskbar = false;
+        StartPosition = FormStartPosition.Manual;
+        BackColor = Color.Magenta;          // この色の部分は透明になり、クリックも下へ抜ける
+        TransparencyKey = Color.Magenta;
+        DoubleBuffered = true;
+    }
+
+    protected override bool ShowWithoutActivation { get { return true; } }
+
+    protected override CreateParams CreateParams
+    {
+        get
+        {
+            CreateParams cp = base.CreateParams;
+            cp.ExStyle |= WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE;
+            return cp;
+        }
+    }
+
+    protected override void WndProc(ref Message m)
+    {
+        if (m.Msg == WM_NCHITTEST)
+        {
+            m.Result = (IntPtr)HTTRANSPARENT;   // クリックを下のウィンドウへ通す
+            return;
+        }
+        base.WndProc(ref m);
+    }
+
+    // 表示した後に呼ぶ。Excel のウィンドウの持ち物にする
+    public void AttachTo(IntPtr excelHwnd)
+    {
+        if (IntPtr.Size == 8) SetWindowLongPtr64(Handle, GWLP_HWNDPARENT, excelHwnd);
+        else SetWindowLong32(Handle, GWLP_HWNDPARENT, excelHwnd.ToInt32());
+    }
+
+    public void SetBoxes(IEnumerable<HighlightBox> items)
+    {
+        boxes.Clear();
+        boxes.AddRange(items);
+        Invalidate();
+    }
+
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        Graphics g = e.Graphics;
+        g.SmoothingMode = System.Drawing.Drawing2D.SmoothingMode.None;       // にじみ防止
+        g.TextRenderingHint = TextRenderingHint.SingleBitPerPixelGridFit;
+        foreach (HighlightBox b in boxes)
+        {
+            Rectangle r = RectangleToClient(b.ScreenRect);
+            using (Pen pen = new Pen(b.Color, 3))
+            using (Brush brush = new SolidBrush(b.Color))
+            {
+                g.DrawRectangle(pen, r);
+                g.DrawString(b.Label, Font, brush, r.Left, r.Top - Font.Height - 2);
+            }
+        }
+    }
+}
+```
+
+使うときは、フォームの大きさをExcelのウィンドウと同じにして表示し、Excelの持ち物にします。
+
+```csharp
+var overlay = new OverlayForm();
+overlay.Bounds = excelWindowRect;                 // Excel のウィンドウの画面上の四角（GetWindowRect などで取る）
+overlay.Show();
+overlay.AttachTo(new IntPtr(Globals.ThisAddIn.Application.Hwnd));
+overlay.SetBoxes(new[] {
+    new HighlightBox { ScreenRect = rectOnScreen, Color = Color.Blue, Label = "売上範囲" }
+});
+```
+
+表示しても入力のカーソルがExcelに残り、枠の上をクリックしても下のセルが選べれば、重ね方はうまくいっています。このフォームだけを単体のWinFormsアプリで表示すると、透明の背景に青い枠とラベルだけが見え、アクティブにならないことをこの環境で確かめました。
 
 ## 2. 位置の計算
 
-- `ActiveWindow.Panes`は、**番号で**回す。`foreach`はCOMの列挙に対応しておらず、`InvalidCastException`になる。`Areas`も同じ
+- `ActiveWindow.Panes`は、**番号で**回す（`Panes[1]`、`Panes[2]`…）。Pane（ペイン）は、ウィンドウ枠の固定や分割で区切られた表示の区画です。この環境では`foreach`で回すと`InvalidCastException`になりました。`Areas`（飛び地の範囲の1つずつ）も同じです
 - Paneごとに、`Intersect(area, pane.VisibleRange)`で範囲が見えているかを調べる
 - 見えていれば、**範囲の外枠をまるごと**`pane.PointsToScreenPixelsX`と`PointsToScreenPixelsY`で画面の座標にし、**Paneの見えている部分で切り抜いて**描く
 
-「見えている部分との重なり」の形で描くと、ウィンドウ枠の固定の線や、画面の端に余計な線が出ました。外枠をまるごと変換してから切り抜くと、正しく描けます。
+「見えている部分との重なり」をPaneごとに枠として描くと、ウィンドウ枠の固定の線や、画面の端に余計な線が出ます。外枠をまるごと変換してから切り抜くと、正しく描けます。
+
+<figure>
+  <img src="/articles/vsto/range-overlay-highlight-no-change/clip-compare.png" alt="ウィンドウ枠を固定したシートで、範囲の枠を2通りに描いた比較のイメージ図。左は固定の線と画面の端に余計な線が出て2つの枠に見え、右は1つの枠に見えて画面の外へ続く" />
+  <figcaption>左は、Paneごとに「見えている部分との重なり」を枠として描いたもの。固定の線のところで枠が2つに割れ、画面の右端にも縦線が出ます。右は、範囲の外枠をまるごと画面の座標に直してから、Paneの見えている部分で切り抜いたものです（イメージ図）。</figcaption>
+</figure>
 
 ## 3. スクロールへの追従
 
-- スクロールのイベントはないので、60msごとに位置を計算し、**変わったときだけ**描き直す
+- Excelにはスクロールを知らせるイベントがないので、60msごとに位置を計算し、**変わったときだけ**描き直す
 - アクティブなシートが対象のシートでなければ描かない。Excelが最小化されていたら隠す
-- Excelがセルの編集中などでCOMの呼び出しを拒んだら、その回は飛ばす
+- Excelがセルの編集中などでCOMの呼び出しを拒んだら（例外になったら）、その回は飛ばして次の回にまた試す
 
 ## 4. 選択を変えずに、見えていない範囲へスクロールする
 
@@ -39,13 +167,19 @@ date: "2026-12-03"
 
 ## 確かめたこと
 
-スクロール、拡大率150%、ウィンドウ枠の固定とスクロールの組み合わせ、別のシートへの切り替え、飛び地の範囲、画面外の範囲を試しました。強調を表示しても、ブックの`Saved`は`True`のままでした。
+この環境（2026年12月）では、スクロール、拡大率150%、ウィンドウ枠の固定とスクロールの組み合わせ、別のシートへの切り替え、飛び地の範囲、画面外の範囲を試しました。強調を表示しても、ブックの`Saved`（保存後に変更がないかを表すプロパティ）は`True`のままでした。
 
 ## そのほかの注意点
 
 - **最初の表示位置**：浮いたウィンドウ（一覧など）の最初の位置は、`Screen.FromHandle(excelHwnd)`の画面で決めます。モニターが複数あるPCで`Screen.PrimaryScreen`を使うと、Excelと離れた画面に出ます
 - **テストの撮影で前面に出すとき**：試験用のExcelを`SetForegroundWindow`で前に出すと、利用者のキー入力が試験用のExcelに入ってしまいます。`SetWindowPos`で一番上に表示するだけにし（アクティブにしない）、撮影したら元に戻します
-- **UI Automationでのチェックボックス**：`TogglePattern.Toggle()`では、WPFのCheckBoxの`Click`イベントが来ません。切り替えは`Checked`と`Unchecked`のイベントで受けます
+- **UI Automationでのチェックボックス**：自動テストでUI Automationを使う場合、`TogglePattern.Toggle()`では、WPFのCheckBoxの`Click`イベントが来ません。切り替えは`Checked`と`Unchecked`のイベントで受けます
+
+## 使う場面／使わない場面
+
+- **使う場面**：名前定義の範囲や入力欄の場所を、一時的に色分けして見せたいとき。ブックを変えたくない、元に戻す履歴を消したくないとき
+- **使わない場面**：強調を印刷やPDFに残したいときや、ブックを受け取った人にも見せたいとき。重ねたウィンドウは画面にだけ出るものなので、セルの色や条件付き書式を使います
+- **使わない場面**：アドインを入れられない環境（Mac版、Web版のExcel）。VSTOはWindowsのデスクトップ版のExcelでだけ動きます
 
 ## 関連記事
 

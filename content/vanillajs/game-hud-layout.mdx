@@ -5,13 +5,21 @@ slug: "game-hud-layout"
 tags: ["CSS", "ゲームUI", "HUD", "モーダル", "レイアウト"]
 description: "スコア・タイマー・コンボのHUDレイアウト + 背景ブラー付き結果モーダルのゲームUIパターン。"
 date: "2026-04-17"
+updated: "2026-12-23"
 ---
 
 ## はじめに
 
 ゲーム画面でスコア・残り時間・コンボ数を常時表示したい、でも数値が大きく変わっても崩れない安定したレイアウトが必要、しかもモバイルでも見やすく…となると地味に悩みます。
 
-Flexbox ベースで小ラベル + 大数値の **HUD（Heads-Up Display）** と、`backdrop-filter` を使った背景ブラー付きの **結果モーダル** のセットパターンを紹介します。
+Flexbox ベースで小ラベル + 大数値の **HUD（Heads-Up Display：プレイ中の画面に重ねて、スコアなどを常に見せる表示）** と、`backdrop-filter` を使った背景ブラー付きの **結果モーダル**（ゲーム終了時に画面の上に重ねて出す結果の枠）のセットパターンを紹介します。最後に、1つの HTML ファイルに保存すればそのまま動く見本も載せます。
+
+**この記事の前提**
+
+- 対象：ブラウザで動くミニゲームや学習アプリに、スコア・残り時間・コンボの表示と結果画面を付けたい人
+- 必要な知識：HTML・CSS の基本と、JavaScript で要素の文字やクラスを変える程度
+- 動かす場所：ブラウザ（HTML ファイルをそのまま開けば動きます。ライブラリは使いません）
+- 確認した時期：2026年12月、デスクトップ版の Chrome で確認しました。`backdrop-filter` は今の主なブラウザで使えますが、古いブラウザではぼかしだけが効かず、暗い背景だけになります
 
 ## こんな場面で使えます
 
@@ -21,6 +29,8 @@ Flexbox ベースで小ラベル + 大数値の **HUD（Heads-Up Display）** �
 - 数値の変動に合わせたアニメーション演出
 
 ## 実装コード
+
+以下のコードでは、色を `var(--primary)` のような CSS 変数（`:root` などで名前を付けておく色の値）で指定しています。変数の定義は、最後の「まとめて動かす見本」に載せています。
 
 ### HUD（画面上部に常時表示）
 
@@ -67,6 +77,9 @@ Flexbox ベースで小ラベル + 大数値の **HUD（Heads-Up Display）** �
   font-size: 1.6rem;
   font-weight: 800;
   color: var(--primary);
+  font-variant-numeric: tabular-nums;  /* 数字の幅をそろえ、値が変わっても横に揺れない */
+  min-width: 3ch;                      /* 3桁ぶんの幅を最初から確保する */
+  text-align: center;
 }
 
 /* 色分けバリエーション */
@@ -79,16 +92,28 @@ Flexbox ベースで小ラベル + 大数値の **HUD（Heads-Up Display）** �
 }
 ```
 
+「数値が変わっても崩れない」ために効いているのは、最後の3行です。多くの文字の形（フォント）では「1」が「8」より細いので、`111` と `888` で幅が変わり、値が変わるたびに隣の項目ごと横に揺れます。`font-variant-numeric: tabular-nums` は数字をすべて同じ幅で描く指定で、`min-width: 3ch` は「0 の文字3つぶん」の幅を先に取っておく指定です。4桁以上になるゲームなら、`4ch` のように増やします。
+
 ### JS — コンボアニメーション
 
+正解したときにコンボの数字を一瞬大きくする処理です。大きさはクラスの付け外しで切り替え、変化の速さは CSS に書きます。
+
+```css
+.hud-value--combo { transition: transform .1s; }
+.hud-value--combo.is-flash { transform: scale(1.4); }
+```
+
 ```javascript
+let flashTimer = 0;
 function flashCombo() {
   const el = document.getElementById('hud-combo');
-  el.style.transform = 'scale(1.4)';
-  el.style.transition = 'transform .1s';
-  setTimeout(() => { el.style.transform = ''; }, 150);
+  el.classList.add('is-flash');
+  clearTimeout(flashTimer);  // 連打されたら、前の「戻す予約」を取り消す
+  flashTimer = setTimeout(() => el.classList.remove('is-flash'), 150);
 }
 ```
+
+`clearTimeout` を入れておくと、素早く連続で正解したときに、前の回の「150ms 後に戻す」が途中で効いて縮んでしまうことを防げます。
 
 ### 結果モーダル（ゲーム終了後）
 
@@ -126,12 +151,15 @@ function flashCombo() {
   justify-content: center;
   z-index: 200;
   opacity: 0;
+  visibility: hidden;      /* 隠れている間は、Tabキーでも中のボタンに入れない */
   pointer-events: none;
-  transition: opacity .3s;
+  transition: opacity .3s, visibility 0s .3s;  /* 閉じるときは、薄くなり終わってから隠す */
 }
 .result-overlay.show {
   opacity: 1;
-  pointer-events: all;
+  visibility: visible;
+  pointer-events: auto;
+  transition: opacity .3s;                     /* 開くときは、すぐ操作できるようにする */
 }
 
 .result-card {
@@ -165,8 +193,174 @@ function flashCombo() {
 - **ラベルは小さい uppercase + letter-spacing**: これだけで一気にゲームUI感が出ます
 - **数値は `font-weight: 800`** で大きく: 瞬時に読める視認性が重要
 - **色分けで意味づけ**: スコア=主色、タイマー=赤（緊張）、コンボ=緑（達成感）
-- **モーダルの `pointer-events: none` + opacity 0**: DOMに常に存在させ、表示時は `.show` で切替（ちらつきなし）
-- **`backdrop-filter: blur(8px)`**: これだけでゲームUI感が大幅に増します
+- **モーダルは DOM に置いたまま、`.show` で切り替える**: `display: none` で消すとふわっと出る演出（opacity の変化）が付けられないため、`opacity: 0` で透明にしておき、`.show` を付けたときに 0.3 秒かけて表示します
+- **透明なだけでは、まだ押せる**: `opacity: 0` の要素は見えないだけで、そこにあります。`pointer-events: none` でクリックを通し、`visibility: hidden` で Tab キーの移動や読み上げの対象から外します。`pointer-events` だけだと、キーボードで見えない「Play Again」ボタンに入れてしまいます
+- **`visibility` は開くときと閉じるときで切り替えの時間を変える**: 閉じるときは 0.3 秒待ってから隠し（`visibility 0s .3s`）、開くときはすぐ見える状態にします。開いた直後に `focus()` でボタンへ移る処理も、これで効きます
+- **`backdrop-filter: blur(8px)`**: 後ろの画面をぼかすだけで、ゲームUI感が大幅に増します
+
+## まとめて動かす見本
+
+ここまでの部品を1つにまとめた見本です。メモ帳などに貼って `hud-demo.html` のような名前で保存し、ブラウザで開きます。
+
+```html
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>HUDと結果モーダルの見本</title>
+<style>
+  :root {
+    --bg: #11151c;           /* 背景 */
+    --text: #e8edf4;         /* 本文の文字 */
+    --text-muted: #8a96a8;   /* 小さいラベル */
+    --primary: #4fc3f7;      /* 主色（スコア） */
+    --primary-dim: rgba(79, 195, 247, .35);
+    --accent: #ff5c5c;       /* タイマー */
+    --success: #5ce08a;      /* コンボ */
+  }
+  body { margin: 0; padding: 24px; background: var(--bg); color: var(--text); font-family: sans-serif; }
+
+  .score-hud { display: flex; justify-content: center; gap: 32px; margin-bottom: 24px; }
+  .hud-item { display: flex; flex-direction: column; align-items: center; gap: 2px; }
+  .hud-label { font-size: .7rem; text-transform: uppercase; letter-spacing: 1.5px; color: var(--text-muted); }
+  .hud-value {
+    font-size: 1.6rem;
+    font-weight: 800;
+    color: var(--primary);
+    font-variant-numeric: tabular-nums;  /* 数字の幅をそろえ、桁が変わっても横に揺れない */
+    min-width: 3ch;                      /* 3桁ぶんの幅を最初から確保する */
+    text-align: center;
+  }
+  .hud-value--timer { color: var(--accent); }
+  .hud-value--combo { color: var(--success); transition: transform .1s; }
+  .hud-value--combo.is-flash { transform: scale(1.4); }
+  @media (max-width: 640px) {
+    .score-hud { gap: 18px; }
+    .hud-value { font-size: 1.3rem; }
+  }
+
+  .result-overlay {
+    position: fixed; inset: 0;
+    background: rgba(0, 0, 0, .7);
+    backdrop-filter: blur(8px);
+    display: flex; align-items: center; justify-content: center;
+    z-index: 200;
+    opacity: 0;
+    visibility: hidden;      /* 隠れている間は、Tabキーでも中のボタンに入れない */
+    pointer-events: none;
+    transition: opacity .3s, visibility 0s .3s;  /* 閉じるときは、薄くなり終わってから隠す */
+  }
+  .result-overlay.show {
+    opacity: 1;
+    visibility: visible;
+    pointer-events: auto;
+    transition: opacity .3s;                     /* 開くときは、すぐ操作できるようにする */
+  }
+  .result-card {
+    background: var(--bg); border: 1px solid var(--primary); border-radius: 24px;
+    padding: 40px; max-width: 400px; width: 90%; box-sizing: border-box;
+    box-shadow: 0 0 60px var(--primary-dim); text-align: center;
+  }
+  .result-title { font-size: 1.4rem; font-weight: 800; margin-bottom: 20px; }
+  .result-stats { display: grid; grid-template-columns: 1fr 1fr; gap: 16px; margin-bottom: 32px; }
+  .result-stat__value { font-size: 1.8rem; font-weight: 800; font-variant-numeric: tabular-nums; }
+  .result-stat__label { font-size: .75rem; color: var(--text-muted); text-transform: uppercase; letter-spacing: 1px; }
+  .result-actions { display: flex; gap: 12px; justify-content: center; }
+  .result-actions button { padding: 10px 18px; border-radius: 8px; font-weight: 700; cursor: pointer; }
+  .btn-primary { background: var(--primary); color: #00131c; border: 0; }
+  .btn-secondary { background: transparent; color: var(--text); border: 1px solid var(--text-muted); }
+  .game-area { text-align: center; }
+  .game-area button { padding: 12px 20px; margin: 4px; font-size: 1rem; border-radius: 8px; }
+</style>
+</head>
+<body>
+  <div class="score-hud">
+    <div class="hud-item"><span class="hud-label">Time Left</span><span id="hud-timer" class="hud-value hud-value--timer">10</span></div>
+    <div class="hud-item"><span class="hud-label">Score</span><span id="hud-score" class="hud-value">0</span></div>
+    <div class="hud-item"><span class="hud-label">Combo</span><span id="hud-combo" class="hud-value hud-value--combo">0</span></div>
+  </div>
+
+  <div class="game-area">
+    <button id="btn-hit">正解（+100点）</button>
+    <button id="btn-miss">ミス</button>
+  </div>
+
+  <div id="result-overlay" class="result-overlay">
+    <div class="result-card" role="dialog" aria-modal="true" aria-labelledby="result-title">
+      <div id="result-title" class="result-title">Result</div>
+      <div class="result-stats">
+        <div><div id="res-score" class="result-stat__value">0</div><div class="result-stat__label">Score</div></div>
+        <div><div id="res-acc" class="result-stat__value">0%</div><div class="result-stat__label">Accuracy</div></div>
+      </div>
+      <div class="result-actions">
+        <button class="btn-primary" id="btn-save">Save</button>
+        <button class="btn-secondary" id="btn-again">Play Again</button>
+      </div>
+    </div>
+  </div>
+
+<script>
+  const state = { time: 10, score: 0, combo: 0, hit: 0, miss: 0, timerId: 0 };
+  const $ = (id) => document.getElementById(id);
+
+  // コンボの数字を一瞬大きくする。連打されても、最後の1回から150ms後に戻す
+  let flashTimer = 0;
+  function flashCombo() {
+    const el = $('hud-combo');
+    el.classList.add('is-flash');
+    clearTimeout(flashTimer);
+    flashTimer = setTimeout(() => el.classList.remove('is-flash'), 150);
+  }
+
+  function renderHud() {
+    $('hud-timer').textContent = state.time;
+    $('hud-score').textContent = state.score;
+    $('hud-combo').textContent = state.combo;
+  }
+
+  function showResult() {
+    const total = state.hit + state.miss;
+    $('res-score').textContent = state.score;
+    $('res-acc').textContent = (total ? Math.round(state.hit / total * 100) : 0) + '%';
+    $('result-overlay').classList.add('show');
+    $('btn-again').focus();   // 開いたら、モーダルの中のボタンに移る
+  }
+
+  function start() {
+    Object.assign(state, { time: 10, score: 0, combo: 0, hit: 0, miss: 0 });
+    $('result-overlay').classList.remove('show');
+    renderHud();
+    clearInterval(state.timerId);
+    state.timerId = setInterval(() => {
+      state.time -= 1;
+      renderHud();
+      if (state.time <= 0) { clearInterval(state.timerId); showResult(); }
+    }, 1000);
+  }
+
+  $('btn-hit').addEventListener('click', () => {
+    state.hit += 1; state.combo += 1; state.score += 100;
+    renderHud(); flashCombo();
+  });
+  $('btn-miss').addEventListener('click', () => {
+    state.miss += 1; state.combo = 0; renderHud();
+  });
+  $('btn-again').addEventListener('click', start);
+  $('btn-save').addEventListener('click', () => alert('ここで保存処理を呼びます（見本なので何もしません）'));
+
+  start();
+</script>
+</body>
+</html>
+```
+
+開くと、上に「TIME LEFT 10 / SCORE 0 / COMBO 0」が並び、残り時間が1秒ずつ減ります。「正解」を押すとスコアが100ずつ増え、コンボの数字が一瞬大きくなります。数字の桁が増えても、3つの項目は横に揺れません。0秒になると背景がぼけて結果の枠が出て、Score と Accuracy（正解の割合）が表示されます。「Play Again」で最初からやり直せます。
+
+## 使う場面／使わない場面
+
+- **使う場面**：数値が2〜4個の HUD と、終了時に1枚だけ出す結果画面。ライブラリなしの小さなゲームや学習アプリ
+- **使わない場面**：1秒に何十回も描き直すアクションゲームで、HUD を Canvas の中に描いている場合は、HTML を重ねるより Canvas に直接描く方がそろえやすいです。また、確認や入力など、ゲーム以外のふつうのダイアログを作るなら、Esc キーやフォーカスの管理をブラウザが受け持つ `<dialog>` 要素を先に検討します
 
 ## 実際の活用事例
 
@@ -176,4 +370,5 @@ function flashCombo() {
 
 - HUDは **flex + gap** で項目数に柔軟、小ラベル+大数値でゲームUIらしく
 - 色分け（主色/赤/緑）で **数値の意味を瞬時に伝える**
-- モーダルは **`backdrop-filter: blur` + `.show` トグル** でちらつきなしの演出
+- 数字は **`tabular-nums` + `min-width`** で、桁が変わっても揺らさない
+- モーダルは **`backdrop-filter: blur` + `.show` トグル** でふわっと出し、隠れている間は **`visibility: hidden`** で操作できないようにする

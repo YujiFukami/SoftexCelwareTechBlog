@@ -5,68 +5,164 @@ slug: "deliverable-excel-vba-structure-check"
 tags: ["RAG", "oletools", "openpyxl", "Python", "開発事例", "公開リスク"]
 description: "過去の案件から開発事例を作るとき、連絡履歴の文章だけで機能を書くと、実装していない機能が混ざります。成果物のxlsmをExcelで開かずにシート構成とVBAの手続きを一覧にし、確認できた機能だけを書く方法と、固有名の誤検出を減らす工夫を説明します。"
 date: "2026-11-11"
+updated: "2026-12-23"
 ---
 
-過去の案件から、AI相談窓口向けの開発事例（<Term>RAG</Term>の資料）を作るときの手順です。連絡履歴の文章だけで機能を書くと、「相談はあったが実装していない機能」や「後日の別の取引で作った機能」が事例に混ざります。
+過去の案件から開発事例を書くとき、お客様とのやり取りの文章だけを元にすると、「相談はあったが実装していない機能」や「後日の別の依頼で作った機能」が事例に混ざります。AIの相談窓口に読ませる資料（<Term>RAG</Term>の資料）にすると、その間違いがそのまま回答に出てしまいます。
 
-成果物の`.xlsm`を1つずつ<Term>Excel</Term>で開けば確認できますが、時間がかかり、マクロの自動実行や個人情報の表示という危険もあります。そこで、Excelを起動せずに<Term>Python</Term>で読み取り専用の解析をします。
+成果物の`.xlsm`を1つずつ<Term>Excel</Term>で開けば確認できますが、時間がかかり、マクロが自動で動いたり、画面に個人情報が出たりする危険もあります。この記事では、Excelを起動せずに<Term>Python</Term>で成果物を読み取り、実装を確かめられた機能だけを事例に書く方法と、事例から固有名を除く照合の工夫を紹介します。
+
+**この記事の前提**
+
+- 対象：Excel VBAの成果物を多く納めていて、それを開発事例やAI向けの資料にまとめたい人
+- 必要なもの：Python 3.10以降、<Term>openpyxl</Term> と <Term>oletools</Term>（`pip install openpyxl oletools`）
+- 動かす場所：手元のパソコンのコマンド。成果物のファイルは読むだけで、書き換えません
+- 確認した時期：2026年11〜12月（Windows、Python 3.12、oletools 0.60系）
 
 ## 解析する内容
 
-- <Term>openpyxl</Term>（`read_only=True`）で、シート名、使用範囲、先頭数行の見出しだけを取る
-- <Term>oletools</Term>の`VBA_Parser`で、VBAのモジュール名、行数、`Sub`と`Function`の名前を一覧にする
-- 手続きの本文から、`ExportAsFixedFormat`（PDF出力）、`Outlook.Application`、`XMLHTTP`、`QueryTables`などを使っているかだけを判定する
+1つのファイルから、次の3つだけを取り出します。セルの値や顧客データは読みません。
 
-事例の本文には、手続きの一覧で存在を確認できた機能だけを書きます。
+- <Term>openpyxl</Term>（`read_only=True`）で、シート名と使用範囲（どのセルまで使っているか）
+- <Term>oletools</Term>の`VBA_Parser`で、VBAのモジュール名、行数、`Sub`と`Function`の名前の一覧
+- 手続きの本文に、`ExportAsFixedFormat`（PDF出力）、`Outlook.Application`（メール）、`XMLHTTP`（Web通信）、`QueryTables`（外部データの取り込み）などの呼び出しがあるか
+
+事例の本文には、この一覧で存在を確認できた機能だけを書きます。たとえば「PDFで出力する」と書くなら、`ExportAsFixedFormat` を使う手続きが見つかっていることを確かめます。
+
+## 解析のスクリプト
+
+次の `inspect_xlsm.py` を、成果物のフォルダとは別の場所に保存します。
 
 ~~~python
+"""成果物の .xlsm を Excel で開かずに、シート構成と VBA の手続きを一覧にする。
+
+使い方: python -I inspect_xlsm.py 成果物.xlsm
+"""
 import re
 import sys
 import warnings
 
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")  # Windowsでの文字化け対策
-warnings.filterwarnings("ignore")
+warnings.filterwarnings("ignore")  # openpyxlの「拡張機能は読めません」などの警告を消す
 
 import openpyxl
 from oletools.olevba import VBA_Parser
 
-wb = openpyxl.load_workbook(path, read_only=True, keep_vba=False)
-for ws in wb.worksheets:
-    print(ws.title, ws.calculate_dimension())
+# 本文に、この呼び出しがあれば「その機能を使っている」とみなす
+FEATURES = {
+    "PDF出力": r"ExportAsFixedFormat",
+    "Outlookでメール": r"Outlook\.Application",
+    "Web通信": r"XMLHTTP|WinHttp",
+    "外部データの取り込み": r"QueryTables",
+}
+PROC_RE = re.compile(
+    r"^\s*(?:Public\s+|Private\s+|Friend\s+)?(?:Static\s+)?(?:Sub|Function)\s+(\w+)",
+    re.M | re.I,
+)
 
-vp = VBA_Parser(path)
-if vp.detect_vba_macros():
-    for (_, _, name, code) in vp.extract_macros():
-        procs = re.findall(r"^\s*(?:Public |Private )?(?:Sub|Function)\s+(\w+)", code, re.M)
-        print(name, len(code.splitlines()), procs)
+
+def main(path):
+    print("== シート ==")
+    wb = openpyxl.load_workbook(path, read_only=True, keep_vba=False)
+    try:
+        for ws in wb.worksheets:
+            print(f"{ws.title}\t{ws.calculate_dimension()}")
+    finally:
+        wb.close()
+
+    print("== VBA ==")
+    vp = VBA_Parser(path)
+    try:
+        if not vp.detect_vba_macros():
+            print("(マクロなし)")
+            return
+        for _, _, name, code in vp.extract_macros():
+            procs = PROC_RE.findall(code)
+            used = [k for k, pat in FEATURES.items() if re.search(pat, code, re.I)]
+            print(f"{name}\t{len(code.splitlines())}行\t手続き: {', '.join(procs) or '-'}"
+                  f"\t使用: {', '.join(used) or '-'}")
+    finally:
+        vp.close()
+
+
+if __name__ == "__main__":
+    if len(sys.argv) != 2:
+        sys.exit("使い方: python -I inspect_xlsm.py 成果物.xlsm")
+    main(sys.argv[1])
 ~~~
 
-実行は`python -I`（隔離モード）で行い、案件フォルダにあるファイルを読み込んで実行しないようにします。
+実行は`python -I`（隔離モード）で行います。隔離モードでは、今いるフォルダのPythonファイルを読み込まないので、成果物と一緒に置かれていたファイルが勝手に実行されることを防げます。
+
+~~~bat
+python -I inspect_xlsm.py C:\work\deliverables\sample-tool.xlsm
+~~~
+
+架空の見本ファイルで実行すると、次のように出ます。行数にはVBAの見えない属性行も含まれるので、Excelの画面で見る行数より少し多くなります。
+
+~~~text
+== シート ==
+入力	A1:H120
+設定	A1:C12
+== VBA ==
+ThisWorkbook.cls	10行	手続き: -	使用: -
+Mod01_出力.bas	186行	手続き: S_PDF出力, S_メール送信, F_出力先フォルダ	使用: PDF出力, Outlookでメール
+Mod02_取込.bas	94行	手続き: S_CSV取込, F_列番号	使用: -
+~~~
+
+この例なら、「PDFで出力し、Outlookでメールを送る」「CSVを取り込む」は事例に書けます。やり取りの中で相談されていても、一覧に見当たらない機能は書きません。
 
 ## 解析結果の扱い
 
-成果物には、実在の氏名、取引先名、口座、検査値などが入っていることがよくあります。解析結果はチャットや公開資料に貼りません。見えた固有名は「照合用の禁止語」に追加し、事例の本文に出ていないことを機械的に照合します。
+成果物には、実在の氏名、取引先名、口座、検査値などが入っていることがよくあります。シート名や手続き名にも固有名が入っていることがあるので、解析結果はチャットや公開資料にそのまま貼りません。見えた固有名は「照合用の禁止語」の一覧に足し、事例の本文に出ていないことを機械的に照合します。
 
 ## 敬称から名前を拾うときの誤検出を減らす
 
-禁止語を「〇〇様」の形から抽出すると、「仕様」「様式」「同様」の「様」を敬称と誤認し、「の仕」のような語が禁止語になります。次の2つで、誤検出がほぼ消えました。
+禁止語を「〇〇様」の形から抽出すると、「仕様」「様式」「同様」の「様」を敬称と誤認し、「の仕」のような語が禁止語になります。次の2つの工夫で、手元の資料では誤検出がほぼなくなりました。
 
 ~~~js
 const re = /([\p{L}\p{N}_・]{2,24})(?<![仕同模多])様(?![々式子相])/gu;
+
+for (const s of ["山田太郎様からのご依頼", "この仕様で", "同様に", "様式A", "多様な", "お客様"]) {
+  console.log(s, [...s.matchAll(re)].map((m) => m[1]));
+}
 ~~~
 
-- 「様」の直前が仕・同・模・多のもの、直後が々・式・子・相のものを除く
+- 「様」の直前が仕・同・模・多のもの（仕様・同様・模様・多様）、直後が々・式・子・相のもの（様々・様式・様子・様相）を除く
 - 「お客」「利用者」「会員」「顧客」など、役割を表す一般名詞を除外語にする
+
+Node.jsで実行すると、次のように出ます。名前だけが拾われ、「仕様」などは拾われません。`お客` は除外語の一覧で落とします。
+
+~~~text
+山田太郎様からのご依頼 [ '山田太郎' ]
+この仕様で []
+同様に []
+様式A []
+多様な []
+お客様 [ 'お客' ]
+~~~
+
+ただし、この正規表現はひらがなも文字として数えるので、「担当の山田様」からは「担当の山田」が拾われます。禁止語として長すぎるだけで照合の漏れにはなりませんが、一覧を人が見直すときに読みにくくなります。
 
 ## 照合で気をつけること
 
-- **値だけを照合する**：記録を`JSON.stringify`した全体で照合すると、`category`などの項目名に3文字程度の英字の利用者名が一致して、誤検出になります。値を再帰的に集めてから照合します
-- **規則を変えたら古い記録も再照合する**：変更のない記録を読み飛ばす作りだと、禁止語の規則を変えても古い記録は照合されません。テストで1件の記録の指紋を消して再照合させ、検出と非検出の両方を確かめます
-- **数字の言い回し**：「1日」「1年」などの機能説明の数字が、自動チェックで期間の数字として拾われることがあります。必要がなければ言い換えます
-- **動作環境の制約を書く**：ブラウザ版ExcelやMacで動かない機能（Windows APIなど）は、制約の欄に書きます
+- **値だけを照合する**：記録を`JSON.stringify`した全体で照合すると、`category`などの項目名に、3文字程度の英字の禁止語（ローマ字の名前など）が一致して誤検出になります。値を再帰的に集めてから照合します
+- **規則を変えたら古い記録も再照合する**：変更のない記録を読み飛ばす作りだと、禁止語の規則を変えても古い記録は照合されません。テストで1件の記録の指紋（内容から作ったハッシュ値）を消して再照合させ、検出と非検出の両方を確かめます
+- **数字の言い回し**：「1日」「1年」などの機能説明の数字が、自動チェックで期間や日付の数字として拾われることがあります。必要がなければ言い換えます
+- **動作環境の制約を書く**：ブラウザ版ExcelやMacで動かない機能（Windows APIなど）は、事例の「制約」の欄に書きます
+
+## 使う場面／使わない場面
+
+- **使う場面**：成果物がたくさんあり、1つずつExcelで開いて確かめる時間がないとき。マクロを動かさずに中身を確かめたいとき
+- **使わない場面**：処理の本体が別ファイルのアドインにあり、成果物にはVBAがほとんどないものや、手続きの名前から機能が読み取れないもの。この場合は、安全な環境で実際に開いて確かめます。また、手続きがあっても実際に使われているとは限らないので、事例の中心になる機能は、画面やボタンの割り当ても合わせて確認します
 
 ## 関連記事
 
 - [アドイン（.xlam）のVBAをExcelを開かずに読む：olevbaでテキストに書き出す](/articles/vba/olevba-read-addin-vba-without-excel)
 - [RAG資料をIDとrevision単位で承認する台帳の設計](/articles/codex/rag-id-revision-approval-ledger)
 - [技術記事を公開する前のリスクチェックリスト](/articles/codex/publication-risk-checklist)
+
+## まとめ
+
+開発事例の機能は、やり取りの文章ではなく、成果物そのものから確かめます。openpyxlとoletoolsを使えば、Excelを開かずにシート構成とVBAの手続きを一覧にでき、マクロの自動実行や個人情報の表示も避けられます。
+
+固有名の照合では、「様」の前後の文字や、項目名ではなく値だけを見ることで、誤検出と見落としの両方を減らせます。

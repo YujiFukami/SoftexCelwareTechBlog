@@ -5,6 +5,7 @@ slug: "weekly-booking-grid-30-minute-slots"
 tags: ["Next.js", "React", "予約UI", "CSS Grid", "レスポンシブデザイン"]
 description: "日付と30分コマを週グリッドで表示し、連続選択、予約済み表示、移動時間バッファ、締切、料金計算へ対応する設計を解説します。"
 date: "2026-06-10"
+updated: "2026-12-23"
 ---
 
 ## はじめに
@@ -13,7 +14,14 @@ date: "2026-06-10"
 
 この記事では、<Term>Next.js</Term>と<Term>React</Term>で、日付と30分コマを週単位のグリッドに表示する予約UIを設計する方法を紹介します。
 
-実装の中心は、**セルの見た目を表す状態と、利用者が選択できるかどうかを分離すること**です。
+実装の中心は、**セルの見た目を表す状態と、利用者が選択できるかどうかを分離すること**です。最後に、選択や料金の判定だけを取り出し、Node.js でそのまま動かせる見本も載せます。
+
+**この記事の前提**
+
+- 対象：個別指導・相談・訪問サービスなどの予約画面を、Next.js（App Router）と React で作る人
+- 必要な知識：React の state と、TypeScript の型の基本。表の見た目は Tailwind CSS のクラスで書いています
+- 動かす場所：グリッドの表示と選択はブラウザ側の部品（`"use client"`）、予約の確定と再検証はサーバー側（Route Handler や Server Action）です
+- 確認した時期：2026年12月。判定の見本は Node.js 24 で動かしました
 
 ## 必要な要件
 
@@ -51,23 +59,26 @@ export interface GridCell {
 
 状態と操作可否を1つの値へまとめると、`past-available`、`closed-available` のような組み合わせが増え、条件分岐が複雑になります。
 
+`dayKey` は `"2026-12-23"` のような日付の文字列、`minutes` はその日の0時からの分（10:00 なら 600）、`windowId` は「どの受付枠（講師が予約を受け付けると決めた時間帯）に属するか」です。時刻を分の数で持つと、30分足す・比べるといった計算が整数の足し算と比較だけで済みます。
+
 ## 表示する時刻範囲を動的に決める
 
 毎週9時から22時まで固定表示すると、予約枠が少ない週でも大きな空白が生まれます。表示中の週にある予約枠から、最も早い開始時刻と最も遅い終了時刻を求めます。
 
 ```typescript
 function createTimeRows(cells: GridCell[]) {
-  const selectableCells = cells.filter(
+  // 受付枠のあるセル（予約済み・バッファも含む）だけで範囲を決める
+  const listedCells = cells.filter(
     (cell) => cell.status !== "none",
   )
 
-  if (selectableCells.length === 0) return []
+  if (listedCells.length === 0) return []
 
   const minimum = Math.min(
-    ...selectableCells.map((cell) => cell.minutes),
+    ...listedCells.map((cell) => cell.minutes),
   )
   const maximum = Math.max(
-    ...selectableCells.map((cell) => cell.minutes),
+    ...listedCells.map((cell) => cell.minutes),
   )
 
   const rows: number[] = []
@@ -78,11 +89,15 @@ function createTimeRows(cells: GridCell[]) {
 }
 ```
 
-実際には終了時刻もデータとして持ち、最後のコマまで含まれるよう調整してください。
+`minutes` はコマの開始時刻なので、`maximum` は最後のコマの開始時刻です。`<=` で回しているので、最後のコマも行に含まれます。ここで予約済みやバッファのセルも範囲に入れているのは、選べないコマも「予約済み」と見せた方が、利用者が空き具合をつかみやすいからです。
+
+受付枠を「9:00〜13:00」のような開始・終了の組で持っている場合は、終了時刻（13:00）をそのまま使うと、13:00 から始まる存在しない行が1つ増えます。その場合は「終了時刻 − 30分」を最後の行にします。
 
 ## 連続するコマだけを選択する
 
 最初のタップを開始位置、次のタップを終了位置として扱います。選択範囲が同じ日、同じ受付枠で、途中の全セルが選択可能な場合だけ確定します。
+
+次の関数の `end` は「最後のコマの終わり」の時刻で、そのコマ自体は含みません。10:00 のコマを終了位置としてタップしたら、`end` は 10:30 です。`cellAt` は日付と時刻からセルを探す関数で、作り方は最後の見本にあります。
 
 ```typescript
 function rangeAllAvailable(
@@ -130,7 +145,7 @@ const totalPrice = selectedSlotCount * PRICE_PER_SLOT
 
 ## 予約済み区間の前後へバッファを設ける
 
-訪問型サービスでは、予約と予約の間に移動時間が必要です。予約済み区間 `[reservedStart, reservedEnd]` の前後30分も選択不可にする場合、区間の重なり判定を使えます。
+訪問型サービスでは、予約と予約の間に移動時間が必要です。予約済み区間（`reservedStart` から `reservedEnd` まで）の前後30分も選択不可にする場合、区間の重なり判定を使えます。
 
 ```typescript
 const BUFFER_MINUTES = 30
@@ -148,7 +163,14 @@ function overlapsBookingBuffer(
 }
 ```
 
-この判定は「予約そのものとの重複」と「予約前後のバッファ」を同じ式で扱えます。
+この判定は「予約そのものとの重複」と「予約前後のバッファ」を同じ式で扱えます。2つの区間 A と B が重なるのは「A の始まりが B の終わりより前」かつ「B の始まりが A の終わりより前」のときです。ここでは予約の区間を前後に30分ずつ広げてから、この条件で比べています。
+
+たとえば 11:00〜12:00 の予約があると、広げた区間は 10:30〜12:30 になり、10:30 と 12:00 のコマがバッファになります。12:30 のコマは 12:30 ちょうどから始まるので、重なりません。
+
+<figure>
+  <img src="/articles/nextjs/weekly-booking-grid-30-minute-slots/booking-buffer-selection.png" alt="1日分の予約グリッドの図。9:00から12:30までの30分コマが縦に並び、11:00と11:30が予約済み、その前後の10:30と12:00が移動時間のバッファ、それ以外が空き。9:00から9:30をタップすると9:00から10:00で確定し、9:00から12:30をタップすると途中に予約があるので確定せず、12:30が新しい開始位置になる" />
+  <figcaption>架空の受付枠（9:00〜13:00）と予約（11:00〜12:00）での例です。前後30分のバッファと予約済みのコマを挟む範囲は、確定できません。</figcaption>
+</figure>
 
 ## スマートフォンで表示する
 
@@ -182,6 +204,10 @@ function overlapsBookingBuffer(
 </div>
 ```
 
+これは表の部分だけの抜粋です。`days`（表示する7日分の日付）、`timeRows`（上の `createTimeRows` の結果）、`cellAt`、`formatMinutes`（分を「10:00」の形にする関数）、`SlotButton`（1コマ分のボタン）は、別に用意する前提です。
+
+`grid-cols-[72px_repeat(7,minmax(88px,1fr))]` は「時刻の列を 72px、日付の列を最低 88px で7つ」という意味です。外側の `min-w-[760px]` で表が縮みすぎないようにし、はみ出した分は `overflow-x-auto` で横にスクロールさせます。時刻の列に `sticky left-0` を付けているので、横にスクロールしても時刻は左に残ります。
+
 前週・次週への移動ボタンも用意し、現在表示している週を見失わないように日付範囲を明示します。
 
 ## クライアントとサーバーの責務
@@ -197,6 +223,110 @@ function overlapsBookingBuffer(
 
 確定後の画面遷移では、[mutation後のrouter.refreshで条件分岐ビューが反転する問題](/articles/nextjs/router-refresh-after-mutation)にも注意してください。
 
+## 判定だけを動かして確かめる見本
+
+画面を作る前に、選択と料金の判定が思った通りに動くかを確かめられるよう、判定の部分だけを1つのファイルにまとめた見本です。`booking-grid.ts` という名前で保存し、Node.js 24 で `node booking-grid.ts` と実行します（Node.js 22.18 以降は、型の部分を読み飛ばして TypeScript のファイルをそのまま実行できます）。
+
+```typescript
+// booking-grid.ts : 週グリッドの判定だけを取り出した見本（画面なし）
+export type CellStatus = "available" | "booked" | "buffer" | "none"
+
+export interface GridCell {
+  dayKey: string    // "2026-12-23" のような日付
+  minutes: number   // その日の0時からの分（10:00 なら 600）
+  status: CellStatus
+  windowId?: string // どの受付枠に属するか
+  selectable: boolean
+}
+
+const SLOT_MINUTES = 30
+const BUFFER_MINUTES = 30
+const PRICE_PER_SLOT = 1000
+
+// 受付枠と予約から、1日分のセルを作る（架空のデータ）
+function buildDay(
+  dayKey: string,
+  window: { id: string; start: number; end: number },
+  reservations: { start: number; end: number }[],
+): GridCell[] {
+  const cells: GridCell[] = []
+  for (let m = window.start; m < window.end; m += SLOT_MINUTES) {
+    const end = m + SLOT_MINUTES
+    const booked = reservations.some((r) => m < r.end && r.start < end)
+    const buffer = !booked && reservations.some((r) => overlapsBookingBuffer(m, end, r.start, r.end))
+    const status: CellStatus = booked ? "booked" : buffer ? "buffer" : "available"
+    cells.push({ dayKey, minutes: m, status, windowId: window.id, selectable: status === "available" })
+  }
+  return cells
+}
+
+export function overlapsBookingBuffer(cellStart: number, cellEnd: number, reservedStart: number, reservedEnd: number) {
+  return cellStart < reservedEnd + BUFFER_MINUTES && reservedStart < cellEnd + BUFFER_MINUTES
+}
+
+const cells = buildDay("2026-12-23", { id: "w1", start: 9 * 60, end: 13 * 60 }, [{ start: 11 * 60, end: 12 * 60 }])
+const index = new Map(cells.map((c) => [`${c.dayKey}|${c.minutes}`, c]))
+const cellAt = (dayKey: string, minutes: number) => index.get(`${dayKey}|${minutes}`)
+
+export function rangeAllAvailable(dayKey: string, start: number, end: number, windowId: string) {
+  for (let minutes = start; minutes < end; minutes += SLOT_MINUTES) {
+    const cell = cellAt(dayKey, minutes)
+    if (!cell || !cell.selectable || cell.windowId !== windowId) return false
+  }
+  return true
+}
+
+// タップの処理。selection.end は「最後のコマの終わり」（そのコマは含まない境目）
+type Selection = { dayKey: string; start: number; end: number; windowId: string } | null
+let selection: Selection = null
+let anchor: GridCell | null = null
+
+function tap(dayKey: string, minutes: number) {
+  const cell = cellAt(dayKey, minutes)
+  if (!cell || !cell.selectable) return
+  if (anchor && anchor.dayKey === dayKey && minutes >= anchor.minutes) {
+    const end = minutes + SLOT_MINUTES
+    if (rangeAllAvailable(dayKey, anchor.minutes, end, anchor.windowId!)) {
+      selection = { dayKey, start: anchor.minutes, end, windowId: anchor.windowId! }
+      anchor = null
+      return
+    }
+  }
+  anchor = cell // 条件を満たさなければ、新しい開始位置にする
+  selection = { dayKey, start: minutes, end: minutes + SLOT_MINUTES, windowId: cell.windowId! }
+}
+
+const hhmm = (m: number) => `${Math.floor(m / 60)}:${String(m % 60).padStart(2, "0")}`
+function show(label: string) {
+  const count = selection ? (selection.end - selection.start) / SLOT_MINUTES : 0
+  const range = selection ? `${hhmm(selection.start)}〜${hhmm(selection.end)}` : "なし"
+  console.log(`${label}: ${range}  ${count * SLOT_MINUTES}分・${(count * PRICE_PER_SLOT).toLocaleString("ja-JP")}円`)
+}
+
+console.log(cells.map((c) => `${hhmm(c.minutes)} ${c.status}`).join("\n"))
+tap("2026-12-23", 9 * 60); tap("2026-12-23", 9 * 60 + 30); show("9:00 → 9:30 をタップ")
+tap("2026-12-23", 9 * 60); tap("2026-12-23", 11 * 60); show("9:00 → 11:00（予約済み）をタップ")
+tap("2026-12-23", 9 * 60); tap("2026-12-23", 12 * 60 + 30); show("9:00 → 12:30（間に予約あり）をタップ")
+```
+
+実行すると、次のように出ます。
+
+```text
+9:00 available
+9:30 available
+10:00 available
+10:30 buffer
+11:00 booked
+11:30 booked
+12:00 buffer
+12:30 available
+9:00 → 9:30 をタップ: 9:00〜10:00  60分・2,000円
+9:00 → 11:00（予約済み）をタップ: 9:00〜9:30  30分・1,000円
+9:00 → 12:30（間に予約あり）をタップ: 12:30〜13:00  30分・1,000円
+```
+
+2つ目は、選べない 11:00 のタップを無視するので、9:00 の1コマが選ばれたままになります。3つ目は、間に予約があるので確定せず、12:30 が新しい開始位置になります。画面に組み込むときは、`selection` と `anchor` を React の state に置き換えます。
+
 ## 注意点
 
 - 日本向け予約なら、サーバー描画でも `Asia/Tokyo` を明示する
@@ -205,6 +335,11 @@ function overlapsBookingBuffer(
 - 色だけに依存せず、記号やラベルでも状態を伝える
 - 予約確定時は必ずサーバー側で再検証する
 - 週グリッドを狭い画面へ縮小しすぎず、横スクロールを許容する
+
+## 使う場面／使わない場面
+
+- **使う場面**：1人の講師や担当者が、30分などの決まった長さのコマで予約を受け付けるサービス。利用者が「何時から何分」を自分で選ぶ画面
+- **使わない場面**：席や部屋を複数持ち、同じ時間に何件も予約できるサービスでは、セルごとの「空き／予約済み」だけでは足りず、残り数を持つ形が必要です。また、選べる時間が「60分コースを1日3回」のように決まっているなら、グリッドより開始時刻の一覧から選ばせる方が分かりやすくなります
 
 ## 関連記事・外部リンク
 

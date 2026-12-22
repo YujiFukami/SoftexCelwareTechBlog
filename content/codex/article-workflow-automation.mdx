@@ -5,6 +5,7 @@ slug: "article-workflow-automation"
 tags: ["Codex", "技術ブログ", "自動化", "MDX", "記事作成", "SEO", "公開前チェック"]
 description: "Softex Celware Tech Blogの記事追加時に、用語リンク候補、関連記事候補、機密情報候補、frontmatterや画像パスの確認をローカルスクリプト化し、Codexの確認量を減らす運用を整理します。"
 date: "2026-06-20"
+updated: "2026-12-23"
 ---
 
 Softex Celware Tech Blogでは、開発で得たノウハウを<Term>MDX</Term>記事として増やしていきます。
@@ -19,11 +20,18 @@ Softex Celware Tech Blogでは、開発で得たノウハウを<Term>MDX</Term>�
 
 この確認を毎回すべて手作業で行うと、Codexのコンテキスト量も時間も大きくなります。
 
-そこで、記事作成そのものは人間とAIで行い、**確認候補の抽出だけをローカルスクリプトに寄せる**ことにしました。
+そこで、記事作成そのものは人間とAIで行い、**確認候補の抽出だけをローカルスクリプト（手元のパソコンで動く小さなプログラム）に任せる**形にします。この記事では、その4つのスクリプトの役割と使い方、出力の読み方を紹介します。
+
+**この記事の前提**
+
+- 対象：<Term>Next.js</Term>などでMDX記事のブログを運用していて、記事を足すたびにAIエージェント（CodexやClaude Code）に確認させている人
+- 必要なもの：<Term query="Node.js">Node.js</Term>（スクリプトは`.mjs`。frontmatterを読むために`gray-matter`というパッケージを使います）と、記事の置き場所（このブログでは`content/<カテゴリ>/<スラッグ>.mdx`）
+- 動かす場所：ブログのリポジトリの一番上のフォルダで、`npm run`またはバッチファイルから実行します
+- 確認した時期：2026年12月。このブログで記事が200本を超えた状態で使っています
 
 ## 何を自動化したのか
 
-今回作ったのは、記事本文を自動で書き換える仕組みではありません。
+ここで作るのは、記事本文を自動で書き換える仕組みではありません。
 
 自動化したのは、記事公開前に毎回見るべき候補の抽出です。
 
@@ -66,13 +74,14 @@ AIに全部読ませるのではなく、機械的に拾える部分を先に絞
 
 これにより、Codexは「探す作業」よりも、「候補を見て採用するか判断する作業」に集中できます。
 
-## 実装したファイル構成
+## ファイル構成
 
-スクリプトは、`website/scripts/article-workflow/`にまとめました。
+スクリプトは、リポジトリの`scripts/article-workflow/`にまとめます。
 
 ```text
-website/
+（リポジトリの一番上）
   article-workflow.bat
+  package.json
   scripts/
     article-workflow/
       article-audit.mjs
@@ -84,7 +93,7 @@ website/
 
 処理本体は<Term query="Node.js">Node.js</Term>の`.mjs`ファイルで書き、Windowsからまとめて実行しやすいように<Term>PowerShell</Term>ではなく`bat`を入口にしています。
 
-`package.json`には、次のようなスクリプトを追加しました。
+`package.json`の`scripts`には、次の4行を追加します。
 
 ```json
 {
@@ -98,7 +107,6 @@ website/
 個別に実行する場合は、次のように使います。
 
 ```powershell
-cd website
 npm run article:terms -- content/codex/article-workflow-automation.mdx
 npm run article:links -- content/codex/article-workflow-automation.mdx
 npm run article:sensitive -- content/codex/article-workflow-automation.mdx
@@ -111,11 +119,38 @@ npm run article:audit -- content/codex/article-workflow-automation.mdx
 .\article-workflow.bat content/codex/article-workflow-automation.mdx
 ```
 
-ビルドまで含めたい場合は、第2引数に`--build`を渡します。
+ビルドまで含めたい場合は、第2引数に`--build`を渡します。記事のパスを省くと、frontmatterの`date`が一番新しい記事が対象になります。
 
 ```powershell
 .\article-workflow.bat content/codex/article-workflow-automation.mdx --build
 ```
+
+### 出力の例
+
+この記事自体を対象に`article:audit`を実行すると、次のように出ます（2026年12月の時点）。`INFO`は情報、`WARN`は確認してほしい点です。
+
+```text
+[article:audit]
+INFO  article: content/codex/article-workflow-automation.mdx
+INFO  url: /articles/codex/article-workflow-automation
+INFO  tags: Codex, 技術ブログ, 自動化, MDX, 記事作成, SEO, 公開前チェック
+INFO  images: 0
+INFO  internal article links: 6
+INFO  <Term> links: 8
+WARN  no frontmatter image or <img> reference found
+WARN  sensitive review candidates found: 17; run article:sensitive for details
+```
+
+1つ目の`WARN`は「画像が1枚もない」という指摘で、この記事では文章だけで足りるのでそのままにします。2つ目は、公開リスクの候補が17件あるという指摘です。`article:sensitive`で中身を見ると、次のように行と列の位置つきで出ます。
+
+```text
+Bank/account keyword: 口座
+  line 42, column 41: | `article:sensitive` | 実パス、メール、電話番号、金額、口座などの確認候補を出す |
+Personal/customer keyword: 顧客名
+  line 17, column 3: - 顧客名、実パス、メール、電話番号などの公開リスクを確認する
+```
+
+どれも「こういう語を拾う」と説明している文なので、問題なしと判断できます。このように、スクリプトは候補を出し、採用するかどうかは人やAIが決めます。
 
 ## 関連記事候補を出す考え方
 
@@ -207,7 +242,12 @@ npm run article:audit -- content/codex/article-workflow-automation.mdx
 
 特に公開リスクは、正規表現だけでは判断できません。固有名詞の組み合わせや画像内の情報は、別途確認が必要です。
 
-また、<Term>OneDrive</Term>配下で<Term>Next.js</Term>をビルドすると、`.next`の削除時に`EPERM`が出ることがあります。その場合は、生成物である`website/.next`だけを削除してから再ビルドします。
+また、<Term>OneDrive</Term>のような同期フォルダの中で<Term>Next.js</Term>をビルドすると、同期ソフトがファイルをつかんでいて、`.next`の削除時に`EPERM`（操作が許可されない）が出ることがあります。その場合は、生成物である`.next`フォルダだけを削除してから再ビルドします。何度も起きるなら、リポジトリを同期しないフォルダ（`C:\dev`など）に移すのが確実です。
+
+## 使う場面／使わない場面
+
+- **使う場面**：記事が数十本を超え、AIに毎回すべての記事や用語集を読ませると時間がかかるようになったとき。複数人やAIエージェントで記事を足していて、確認の抜けをそろえたいとき
+- **使わない場面**：記事が10本程度のうちは、AIに直接読ませた方が早いです。また、公開してよいかの最終判断をスクリプトの結果だけで決めることはしません
 
 ## 関連記事
 
