@@ -5,11 +5,19 @@ slug: "playwright-screenshot-guide-marks-from-element-position"
 tags: ["Playwright", "JavaScript", "スクリーンショット", "getBoundingClientRect", "JSON", "使い方ページ"]
 description: "使い方ページの画面写真に重ねる説明の枠（x, y, w, h）を、手で測らずにPlaywrightの撮影台本の中でボタンの位置から書き出す方法です。全体写真と画面だけの写真での座標の違い、余白、はみ出しや見つからない要素の扱いが分かります。"
 date: "2026-12-18"
+updated: "2026-12-23"
 ---
 
-お客様に見てもらう確認ページに、Webアプリの使い方の説明を載せることにしました。画面写真の上に「ここを押すと…」という番号付きの枠を重ねたいのですが、枠の位置を手で測ると時間がかかり、画面を撮り直すたびにずれてしまいます。
+Webアプリの使い方ページを作るとき、画面写真の上に「ここを押すと…」という番号付きの枠を重ねたいことがあります。ところが枠の位置を手で測ると時間がかかり、画面を直して撮り直すたびにずれてしまいます。
 
-この記事では、<Term>Playwright</Term>で画面を撮る台本の中で、ボタンの位置をそのまま枠の座標として書き出す方法をまとめます。
+この記事では、<Term>Playwright</Term>で画面を撮る台本（撮影の手順を書いた Node.js のスクリプト）の中で、ボタンの位置をそのまま枠の座標として書き出す方法をまとめます。
+
+**この記事の前提**
+
+- 対象：Webアプリの使い方ページやマニュアルに、説明の枠付きの画面写真を載せたい人
+- 必要なもの：Node.js と Playwright（`npm i -D playwright` と `npx playwright install chromium` で入ります）
+- 動かす場所：パソコンのコマンドラインで `node capture.js` のように動かします。枠を画像に描き込む側（使い方ページなど）は、この記事では扱いません
+- 確認した時期：2026年12月。Chrome をヘッドレスで動かし、下の台本で写真と枠の JSON が出ることを確かめました
 
 ## 考え方
 
@@ -30,10 +38,18 @@ date: "2026-12-18"
 
 ## 座標を写真のピクセルに合わせる
 
+`getBoundingClientRect()` が返す `top` は、ページの上端ではなく、今見えている範囲の上端からの距離です。そのため、写真の撮り方で足すものが変わります。
+
+<figure>
+  <img src="/articles/vanillajs/playwright-screenshot-guide-marks-from-element-position/coords-full-vs-viewport.png" alt="ページ全体の写真では枠の y を top と scrollY の和にし、画面だけの写真では top をそのまま使うことを、左右に並べて示した図" />
+  <figcaption>ページ全体の写真は上端から写るので scrollY を足し、画面だけの写真は見えている範囲そのものなので足しません。</figcaption>
+</figure>
+
 - ブラウザの`deviceScaleFactor`を1にします。これで、写真の1ピクセルがCSSの1ピクセルと同じになります。
 - ページ全体の写真（`fullPage`）なら、`scrollY`を足します。`getBoundingClientRect()`は今見えている範囲からの位置だからです。
 - モーダルなど、画面に見えている範囲だけの写真なら、足しません。
 - 枠は要素より5ピクセルずつ大きくします。ボタンの縁に線が重ならず、見やすくなります。
+- `position: fixed` の帯やヘッダーは、ページの途中までスクロールして全体写真を撮ると、思わぬ位置に写ることがあります。撮る前に先頭までスクロールしておくと、ずれにくくなります。
 
 ~~~js
 const box = async (loc, full) => {
@@ -53,7 +69,7 @@ const box = async (loc, full) => {
 
 ## 印を付ける関数と、撮る関数
 
-台本は、`mk`で枠を足し、`shot`で写真を撮ってその写真の枠を確定する、という2つの関数で書きます。
+台本は、`mk`で枠を足し、`shot`で写真を撮ってその写真の枠を確定する、という2つの関数で書きます。`W` と `VIEW_H` は画面の幅と高さ（この例では 1440 と 900）で、台本の先頭で決めておきます。
 
 ~~~js
 const MARKS = {};
@@ -73,14 +89,14 @@ const shot = async (name, { full = true, maxH = 1700 } = {}) => {
     if (t) t.style.visibility = "hidden"; // 知らせの写り込みを防ぐ
   });
   const file = `${name}.png`;
-  let H = 900; // 画面の高さ
+  let H = VIEW_H; // 画面の高さ
   if (full) {
     H = Math.min(await page.evaluate(() => document.documentElement.scrollHeight), maxH);
-    await page.screenshot({ path: `img/${file}`, fullPage: true, clip: { x: 0, y: 0, width: 1440, height: H } });
+    await page.screenshot({ path: `img/${file}`, fullPage: true, clip: { x: 0, y: 0, width: W, height: H } });
   } else {
     await page.screenshot({ path: `img/${file}` });
   }
-  MARKS[file] = marks.filter(m => m.y + m.h <= H).map(m => ({ ...m, w: Math.min(m.w, 1440 - m.x) }));
+  MARKS[file] = marks.filter(m => m.y + m.h <= H).map(m => ({ ...m, w: Math.min(m.w, W - m.x) }));
   marks = [];
 };
 ~~~
@@ -101,14 +117,95 @@ fs.writeFileSync("marks.json", JSON.stringify(MARKS, null, 1));
 
 本文の①②③は、`mk`を呼んだ順に番号が振られる前提で書きます。説明の順番を変えたいときは、`mk`の順番を入れ替えます。
 
+### 台本の全体
+
+ここまでの部品を1つのファイルにまとめると、次のようになります。`capture.js` として保存し、撮りたいWebアプリを動かした状態で `node capture.js` を実行します。URL と要素の指定（`data-act` など）は、自分のアプリに合わせて変えてください。
+
+~~~js
+// capture.js
+const fs = require("fs");
+const { chromium } = require("playwright");
+
+const URL = "http://localhost:3000/"; // 撮りたいアプリのURL（例）
+const W = 1440;      // 画面の幅
+const VIEW_H = 900;  // 画面の高さ
+
+(async () => {
+  const browser = await chromium.launch();
+  const page = await browser.newPage({ viewport: { width: W, height: VIEW_H }, deviceScaleFactor: 1 });
+  await page.goto(URL);
+  fs.mkdirSync("img", { recursive: true });
+
+  const box = async (loc, full) => {
+    const b = await loc.evaluate((el, full) => {
+      const r = el.getBoundingClientRect();
+      return { x: r.left + (full ? scrollX : 0), y: r.top + (full ? scrollY : 0), w: r.width, h: r.height };
+    }, full);
+    const p = 5;
+    return {
+      x: Math.max(0, Math.round(b.x - p)),
+      y: Math.max(0, Math.round(b.y - p)),
+      w: Math.round(b.w + p * 2),
+      h: Math.round(b.h + p * 2),
+    };
+  };
+
+  const MARKS = {};
+  let marks = [];
+
+  const mk = async (loc, text, full = true) => {
+    if (!(await loc.count())) { console.log("  印なし:", text); return; }
+    marks.push({ ...(await box(loc.first(), full)), text });
+  };
+
+  const shot = async (name, { full = true, maxH = 1700 } = {}) => {
+    await page.waitForTimeout(250);
+    await page.evaluate(() => {
+      const t = document.querySelector("#toast");
+      if (t) t.style.visibility = "hidden";
+    });
+    const file = `${name}.png`;
+    let H = VIEW_H;
+    if (full) {
+      H = Math.min(await page.evaluate(() => document.documentElement.scrollHeight), maxH);
+      await page.screenshot({ path: `img/${file}`, fullPage: true, clip: { x: 0, y: 0, width: W, height: H } });
+    } else {
+      await page.screenshot({ path: `img/${file}` });
+    }
+    MARKS[file] = marks.filter(m => m.y + m.h <= H).map(m => ({ ...m, w: Math.min(m.w, W - m.x) }));
+    marks = [];
+  };
+
+  await mk(page.locator('[data-act="new"]'), "新しいデータは、ここから作ります");
+  await mk(page.locator("#nav a").nth(1), "左の帯で、ほかの画面に移ります");
+  await shot("01-top", { maxH: 900 });
+
+  await page.click('[data-act="new"]');
+  await mk(page.locator('[data-act="save"]'), "押すと保存されます", false);
+  await shot("02-new", { full: false });
+
+  fs.writeFileSync("marks.json", JSON.stringify(MARKS, null, 1));
+  await browser.close();
+})();
+~~~
+
+`img` フォルダに `01-top.png` と `02-new.png` ができ、`marks.json` に写真ごとの枠が書かれれば成功です。見つからない要素があると、コンソールに「印なし:」と出ます。
+
 ## つまずきどころ
 
 - **写真の高さを`clip`で切ると、下の方の枠がはみ出る**。はみ出た枠は捨てます。残すと、確認ページを組み立てるときの検査で止まります。
 - **見つからない要素で止めない**。データの状態によって出ないボタンもあります（例：選択済みの版では「選ぶ」ボタンが出ない）。止めずに飛ばし、ログで知らせます。
 - **トーストなどの知らせが写る**。撮る直前に`visibility: hidden`にします。消すのではなく隠すので、レイアウトは変わりません。
-- **公開直後の確認ページを撮ると、「読み込んでいます…」が写ることがある**。6秒ほど待ってから撮ります。
+- **読み込み中の表示（「読み込んでいます…」など）が写ることがある**。公開した直後のページや、データを後から読み込むページで起きます。決まった秒数を待つより、読み込みが終わったら出る要素を `locator(...).waitFor()` で待ってから撮る方が確実です。
 - **最後は目で確かめる**。撮った写真に枠を描き込んだ確認用の画像を<Term>Pillow</Term>で作り、位置を目で見てから登録します。
-- 確認ページの仕組みが自動で付ける項目（例：目次の前の「はじめに」）と、同じ名前の項目を自分で作ると、2つ並びます。項目の名前やアンカーには半角の空白を入れないようにすると、リンクで指しやすくなります。
+- 写真を載せるページの仕組みが見出しを自動で付ける場合（例：目次の前の「はじめに」）、同じ名前の見出しを自分でも作ると2つ並びます。見出しの名前やアンカーには半角の空白を入れないようにすると、リンクで指しやすくなります。
+
+## 使う場面と、向かない場面
+
+- 画面を直すたびに使い方の写真を撮り直すWebアプリや、写真が多いマニュアルに向いています。撮り直すだけで枠の位置も合います。
+- 写真が数枚で、画面もほとんど変わらないなら、画像編集ソフトで枠を描く方が早いこともあります。
+- 位置が要素から決まらない説明（「この辺りの余白」など）は、JSONに手で座標を足します。
+- Windows のデスクトップアプリなど、ブラウザの外の画面にはこの方法は使えません。
 
 ## 関連記事
 

@@ -5,13 +5,23 @@ slug: "supabase-rls-visibility-levels-append-only-revisions"
 tags: ["Supabase", "RLS", "PostgreSQL", "security definer", "トリガー", "Next.js 16", "楽観ロック"]
 description: "「担当だけ」から「一般公開」まで段階のある公開範囲と、過去を書き換えさせない版の積み上げを、SupabaseのRLS・security definerの関数・トリガーで守る作り方です。同時保存の衝突、nullで判定が素通りする落とし穴、Next.js 16の骨組みの注意点もまとめます。"
 date: "2026-12-15"
+updated: "2026-12-23"
 ---
 
-チームで設計や文書を管理するアプリを作るとき、行ごとに「担当者だけ」「チームの中」「卒業したメンバーも含む」「登録した人」「一般公開」のような段階のある公開範囲を持たせたくなりました。さらに、設計は上書きせずに版を積み上げ、過去の版は誰にも書き換えさせたくありません。
+チームで設計や文書を管理するアプリでは、行ごとに「担当者だけ」「チームの中」「卒業したメンバーも含む」「登録した人」「一般公開」のような段階のある公開範囲を持たせたいことがあります。さらに、設計は上書きせずに版を積み上げ、過去の版は誰にも書き換えさせたくない場合もあります。
 
-この記事では、<Term>Supabase</Term>の<Term>RLS</Term>、<Term>security definer</Term> の関数、トリガー、列ごとの権限を組み合わせて、これらをデータベースの側で守る方法を説明します。
+この記事では、<Term>Supabase</Term>の<Term>RLS</Term>（行ごとに読み書きの可否を決める仕組み）、<Term>security definer</Term> の関数、トリガー、列ごとの権限を組み合わせて、これらをデータベースの側で守る方法を説明します。画面の作りに頼らずデータベースで守るので、APIを直接たたかれても破られません。
+
+**この記事の前提**
+
+- 対象：Supabase（PostgreSQL）で、チームや公開範囲のあるアプリを作っている人
+- 必要な知識：SQL の基本と、RLS のポリシーを書いたことがある程度の経験
+- 動かす場所：SQL は Supabase の SQL Editor か、マイグレーションのファイルに書きます。後半の注意点は Next.js 16 の骨組みの話です
+- 確認した時期：2026年12月。記事の SQL は、PGlite（ブラウザや Node で動く PostgreSQL）で、見える範囲・版の書き換え禁止・同時保存の衝突を確かめました。表の列（`design_revisions` の `input` など）は説明用の例です
 
 ## 使う場面
+
+この作りが向いているのは、次のような場面です。
 
 - 行ごとに、狭い順に並んだ段階のある公開範囲を持たせたい
 - 設計や文書を上書きせず、版を積み上げたい（過去の版は管理者の SQL でも書き換えさせない）
@@ -19,7 +29,19 @@ date: "2026-12-15"
 
 ## 公開範囲の判定を1つの関数にまとめる
 
-公開範囲は enum（狭い順）で持ち、個別に共有したい人は `shared_with uuid[]` に入れます。判定は1つの関数にまとめ、どの表の SELECT の RLS もこれを呼びます。
+公開範囲は enum（決まった値だけを取る型。ここでは狭い順に並べる）で持ち、個別に共有したい人は `shared_with uuid[]` に入れます。判定は1つの関数にまとめ、どの表の SELECT の RLS もこれを呼びます。
+
+5つの段階で、見える人は次のように広がります。
+
+| 公開範囲 | 見える人 |
+|---|---|
+| `designers` | チームの owner・admin・designer |
+| `team` | 上に加えて member |
+| `team_and_alumni` | 上に加えて alumni（卒業したメンバー） |
+| `registered` | ログインした人全員 |
+| `public` | 未ログインの人も含めて全員 |
+
+どの段階でも、`shared_with` に入っている人には見えます。
 
 ~~~sql
 create type public.visibility as enum
@@ -61,7 +83,7 @@ create policy designs_select on public.designs
 
 ポイントは次のとおりです。
 
-- 関数は `security definer`・`set search_path = ''`・`stable` にします。中で `team_members` を読みますが、RLS の中で同じ表を RLS つきで読むと、ポリシーが自分を呼び続けて止まらなくなります。definer にして RLS を通さずに読みます。
+- 関数は `security definer`（関数を作った人の権限で動く）・`set search_path = ''`・`stable` にします。中で `team_members` を読みますが、`team_members` 自身の RLS がまた同じ判定を呼ぶ形だと、ポリシーが自分を呼び続け、`infinite recursion detected in policy` のエラーになります。definer にして RLS を通さずに読みます。
 - 補助の関数は `private` スキーマに置き、Supabase の Exposed schemas に入れません。API から直接呼ばせないためです。
 - ただし RLS から呼ぶので、`grant usage on schema private` と `grant execute` は anon と authenticated に要ります。
 
@@ -76,7 +98,7 @@ create policy designs_select on public.designs
 
 `design_revisions` には、利用者に INSERT・UPDATE・DELETE の権限を付けません。版を足すのは security definer の<Term>RPC</Term>だけです。
 
-さらに、BEFORE UPDATE / DELETE のトリガーで例外にします。トリガーは superuser の SQL でも止まるので、管理者がうっかり過去の版を書き換えることも防げます。
+さらに、BEFORE UPDATE / DELETE のトリガーで例外にします。トリガーは superuser の SQL でも止まるので、管理者がうっかり過去の版を書き換えることも防げます。ただし、superuser はトリガーそのものを外せるので、わざと書き換えることまでは防げません。防ぐのは「うっかり」です。
 
 例外が1つだけあります。利用者が退会すると、外部キーの `on delete set null` で `created_by` が null になります。この変更だけは通します。
 
@@ -106,18 +128,79 @@ create trigger design_revisions_immutable
 
 保存の RPC は、画面が読んだときの版番号（`p_base_revision`）を受け取ります。`select … for update` で行を押さえ、今の版と違えば失敗させます。<Term>楽観ロック</Term>の考え方です。
 
-~~~sql
-select current_revision into v_current
-  from public.designs
- where id = p_design_id
-   for update;
+次は、権限の確認から版の追加までを含めた保存の RPC の全体です（列の名前は説明用の例です）。
 
-if v_current <> p_base_revision then
-  raise exception 'conflict' using errcode = '40001';
-end if;
+~~~sql
+create or replace function public.save_design_revision(
+  p_design_id uuid,
+  p_base_revision int,   -- 画面が読んだときの版番号
+  p_input jsonb,
+  p_reason text
+) returns int
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_current int;
+  v_team_id uuid;
+  v_role text;
+begin
+  -- 行を押さえる（同時に保存した2人目は、1人目が終わるまでここで待つ）
+  select current_revision, team_id into v_current, v_team_id
+    from public.designs
+   where id = p_design_id
+     for update;
+  if not found then
+    raise exception 'not found' using errcode = 'P0002';
+  end if;
+
+  -- 版を足せるのは designer 以上だけ（null は coalesce で拒否にする）
+  select role into v_role
+    from public.team_members
+   where team_id = v_team_id and user_id = auth.uid();
+  if not coalesce(v_role in ('owner', 'admin', 'designer'), false) then
+    raise exception 'forbidden' using errcode = '42501';
+  end if;
+
+  -- 画面が読んだ後に、ほかの人が版を足していたら止める
+  if v_current is distinct from p_base_revision then
+    raise exception 'conflict' using errcode = '40001';
+  end if;
+
+  insert into public.design_revisions (design_id, revision, input, reason, created_by)
+  values (p_design_id, v_current + 1, p_input, p_reason, auth.uid());
+
+  update public.designs
+     set current_revision = v_current + 1
+   where id = p_design_id;
+
+  return v_current + 1;
+end;
+$$;
+
+-- 関数は既定で誰でも実行できるので、ログインした人だけに絞る
+revoke execute on function public.save_design_revision(uuid, int, jsonb, text) from public, anon;
+grant execute on function public.save_design_revision(uuid, int, jsonb, text) to authenticated;
 ~~~
 
-画面は errcode `40001` を受けたら「ほかの人が先に保存しました。読み直してください」と出します。
+版番号の比べには `<>` ではなく `is distinct from` を使います。`<>` だと、画面の不具合で `p_base_revision` が null で届いたとき、比べた結果が null になって if を素通りし、確かめずに保存してしまいます。後で説明する「null で判定が素通りする」のと同じ落とし穴です。
+
+画面から呼ぶときは、supabase-js で次のように書きます。
+
+~~~ts
+const { data, error } = await supabase.rpc('save_design_revision', {
+  p_design_id: designId,
+  p_base_revision: loadedRevision, // 画面を開いたときの current_revision
+  p_input: input,
+  p_reason: '寸法を修正',
+})
+if (error?.code === '40001') {
+  alert('ほかの人が先に保存しました。読み直してください')
+}
+~~~
+
+画面は errcode `40001` を受けたら「ほかの人が先に保存しました。読み直してください」と出します。成功すれば、新しい版番号（例：1つ目の保存なら `1`）が返ります。
 
 ## 直してよい列だけを開ける
 
@@ -152,7 +235,7 @@ UUID 2つ分で、約244ビットのランダムさがあります。表には `
 
 plpgsql で `if not private.can_view(...) then raise ...` と書いたとき、関数が null を返すと拒否になりません。`not null` は null で、if は null を偽として扱うので、そのまま先へ進みます。
 
-チームに入っていない人は `v_role` が null なので、`v_role in (...)` も null になります。判定の関数は必ず `coalesce(…, false)` で返します。RLS の中では null は「見えない」になるので、RLS だけを見ていると気づきにくい穴です。<Term>PGlite</Term>のテストで見つけました。
+チームに入っていない人は `v_role` が null なので、`v_role in (...)` も null になります。判定の関数は必ず `coalesce(…, false)` で返します。RLS の中では null は「見えない」になるので、RLS だけを見ていると気づきにくい穴です。<Term>PGlite</Term>のテストで、すべての組み合わせを表にして比べると見つけられます。
 
 ### Database 型を interface で書くと never になる
 
@@ -169,9 +252,17 @@ supabase-js の `Database` 型を手で書くとき、interface で書くと `.f
 
 ## 確かめ方
 
+確かめるときは、人と公開範囲の組み合わせを全部並べて比べます。
+
 PGlite で、役の違う7人（owner・admin・designer・member・alumni・他チームの人・どこにも入っていない人）と未ログインを作ります。そして「5段階の公開範囲と個別共有 × 8人」の見える・見えないを表にして、全部を期待どおりか比べます。
 
 版の書き換えは、superuser で実行しても `assert.rejects` で止まることを確かめます。
+
+## 向かない場面
+
+- 公開範囲が2段階（自分だけ／全員）程度なら、関数にまとめずポリシーに直接書く方が読みやすくなります
+- 版の数が非常に多く、古い版を消して容量を空けたい場合は、追記だけの作りと合いません。古い版をまとめて別の場所へ移す手順を、トリガーとは別に用意します
+- 法令などで「個人の情報を消す」必要がある場合は、`created_by` のように null にできる列以外に個人の情報を版へ入れないよう、表の設計を先に考えます
 
 ## 関連記事
 

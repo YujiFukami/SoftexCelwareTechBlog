@@ -5,11 +5,19 @@ slug: "shared-folder-json-concurrent-save-verify-retry"
 tags: ["File System Access API", "JSON", "共有フォルダ", "同時保存", "Playwright", "OPFS"]
 description: "サーバーなしで共有フォルダのJSONを複数PCのChromeから読み書きすると、ほぼ同時の保存で入力が消えます。保存後に読み直して自分の入力が残ったかを確かめ、無ければ入れ直す方法と、Playwrightでの試し方が分かります。"
 date: "2026-12-15"
+updated: "2026-12-23"
 ---
 
-サーバーを置かずに、Windows の共有フォルダへJSONを置き、各PCの Chrome から読み書きする構成を作りました。保存の直前に読み直し、自分が変えた欄だけ重ねて書く作りにしていましたが、2台がほぼ同時に保存すると、先に保存した方の入力が消えました。
+サーバーを置かずに、Windows の共有フォルダへJSONを置き、各PCの Chrome から読み書きする構成があります。保存の直前に読み直し、自分が変えた欄だけ重ねて書く作りにしても、2台がほぼ同時に保存すると、先に保存した方の入力が消えることがあります。
 
 この記事では、保存のあとに読み直して「自分の入力が残ったか」を確かめ、消えていたら入れ直す方法と、その試し方をまとめます。
+
+**この記事の前提**
+
+- 対象：サーバーを立てずに、共有フォルダのファイルを複数のPCのブラウザから読み書きする小さな業務アプリを作っている人
+- 必要なもの：File System Access API が使える Chrome（または Edge）と、各PCから書き込める共有フォルダ
+- 動かす場所：アプリの HTML に読み込む JavaScript。保存ボタンを押したときの処理から呼びます
+- 確認した時期：2026年12月。下のコードは、ヘッドレスの Chrome で OPFS（ブラウザの中の専用フォルダ）を使い、2台分の同時保存をまねて確かめました。実際の共有フォルダでの動きは、環境ごとに確かめてください
 
 ## 構成と、入力が消える理由
 
@@ -22,30 +30,89 @@ date: "2026-12-15"
 | 3 | 書き込む | （数ミリ秒あと）書き込む |
 | 結果 | PC-A の入力が消える | PC-B の入力だけ残る |
 
-`createWritable()` から `close()` までの書き込みは、最後に閉じた方が勝ちます。ファイルのロックはないので、「読んでから書く」間にもう1台が割り込むと、片方の入力が消えます。
+`createWritable()` から `close()` までの書き込みは、最後に閉じた方が勝ちます。ファイルのロック（ほかの人が書けないようにする鍵）はないので、「読んでから書く」間にもう1台が割り込むと、片方の入力が消えます。PC-B が読んだ時点のファイルには PC-A の入力がまだ無く、PC-B はその古い中身に自分の欄を足して、ファイルごと書き戻すからです。
+
+<figure>
+  <img src="/articles/vanillajs/shared-folder-json-concurrent-save-verify-retry/json-verify-retry.png" alt="2台のPCが同じJSONを読み書きする時間の流れ。上は保存して終わる作りで、後から書いたPC-Bの書き込みがPC-Aの入力を消す。下は保存後に読み直し、消えていたPC-Aが入れ直して、両方の入力が残る" />
+  <figcaption>上は保存して終わる作り、下は保存のあとに読み直して入れ直す作りです。下では、PC-A が自分の入力が消えたことに気付いて入れ直すので、最後に両方が残ります（流れを示す模式図）。</figcaption>
+</figure>
 
 ## 保存したあとに確かめて、入れ直す
 
 各欄には、値と一緒に「誰が・どのIDで・いつ保存したか」を入れておきます。保存したら少し待って読み直し、自分のIDと保存時刻のまま残っているかを確かめます。残っていなければ、もう一度重ねて書きます。
 
+次のコードは、読み書きの補助関数も含めた全体です。そのままアプリの JavaScript に貼って使えます。
+
 ~~~js
+const stats = { retries: 0 };
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+// ファイルを読んで JSON にする。無ければ fallback を返す
+async function readOr(dir, name, fallback) {
+  try {
+    const handle = await dir.getFileHandle(name);
+    return JSON.parse(await (await handle.getFile()).text());
+  } catch (e) {
+    if (e.name === "NotFoundError") return structuredClone(fallback);
+    throw e;
+  }
+}
+
+// JSON を書き込む（close() した時点で中身が入れ替わる）
+async function writeJson(dir, name, data) {
+  const handle = await dir.getFileHandle(name, { create: true });
+  const w = await handle.createWritable();
+  await w.write(JSON.stringify(data, null, 2));
+  await w.close();
+}
+
 async function mergeWrite(dir, name, changes, me) {
   const at = Date.now();
+  let keys = Object.keys(changes);
   for (let n = 0; n < 5; n++) {
     const cur = await readOr(dir, name, { fields: {} }); // 無ければ空
-    for (const [k, v] of Object.entries(changes)) {
-      cur.fields[k] = { v, by: me.name, id: me.id, at };
+    for (const k of keys) {
+      cur.fields[k] = { v: changes[k], by: me.name, id: me.id, at };
     }
     await writeJson(dir, name, cur);
     await sleep(150 + Math.random() * 350); // 待ち時間をずらす
     const f = (await readOr(dir, name, { fields: {} })).fields;
-    const kept = Object.keys(changes).every(
-      (k) => f[k]?.id === me.id && f[k]?.at === at
-    );
-    if (kept) return n; // 入れ直した回数
+    // 自分の値が消えた欄だけ残す。ほかの人が同じ欄をあとから保存していたら、そちらを優先する
+    keys = keys.filter((k) => {
+      const e = f[k];
+      if (e?.id === me.id && e.at === at) return false; // 残っている
+      const newer = e && (e.at > at || (e.at === at && e.id > me.id));
+      return !newer; // 消えていたら入れ直す
+    });
+    if (keys.length === 0) return n; // 入れ直した回数
     stats.retries++;
   }
   throw Object.assign(new Error("5回入れ直しても残らなかった"), { name: "LostWrite" });
+}
+~~~
+
+呼び出しは、保存ボタンの処理の中で次のように書きます。`dir` は `showDirectoryPicker()` で開いた共有フォルダ、`me` はそのPCの名前とIDです（値は架空の例です）。
+
+~~~js
+// 例：保存ボタンを押したとき
+const dir = await showDirectoryPicker({ mode: "readwrite" });
+const me = { name: "受付PC", id: "pc-7f3a" };
+try {
+  const n = await mergeWrite(dir, "2026-12-23_受付.json", { room1: "済" }, me);
+  console.log("保存しました（入れ直し " + n + " 回）");
+} catch (e) {
+  if (e.name === "LostWrite") alert("保存が混み合っています。もう一度保存してください");
+  else throw e;
+}
+~~~
+
+保存が通ると、JSON は次の形になります。
+
+~~~json
+{
+  "fields": {
+    "room1": { "v": "済", "by": "受付PC", "id": "pc-7f3a", "at": 1766448000123 }
+  }
 }
 ~~~
 
@@ -54,6 +121,10 @@ async function mergeWrite(dir, name, changes, me) {
 - 待ち時間を乱数でずらし、2台が同じ間隔でぶつかり続けないようにする
 - 入れ直しは最大5回。それでも残らなければ、画面にエラーを出して利用者に知らせる
 - 入れ直した回数を記録しておく。回数が多ければ、その環境は混んでいる目安になる
+- 2台が**同じ欄**をほぼ同時に変えたときは、保存時刻が新しい方（同じ時刻ならIDの大きい方）を残し、古い方は入れ直さない。この判定が無いと、2台が互いの値を消し合って入れ直しを繰り返し、最後にどちらかがエラーになることがある
+- `at` は各PCの時計の時刻です。PCの時計がずれていると、「新しい方」の判定もずれます
+
+この方法は、消える確率を大きく下げますが、ゼロにはしません。確かめたあとで、もっと前に読んだ古い中身を持ったPCの書き込みが遅れて届くと、また消えることがあります。お金や在庫のように1件も失えないデータには、次の節の工夫と合わせても足りないので、サーバーやデータベースを使います。
 
 ## ぶつかる確率そのものを下げる
 
@@ -89,6 +160,12 @@ OPFS での試しは「同じ Chrome の中での同時書き込み」です。�
 | `location.href` が `file://ホスト/…` | UNCパス（`\\PC名\共有名`）で開いている |
 | `location.href` が `file:///Z:/…` | ドライブ文字を割り当てて開いている |
 | UA-CH の `platformVersion` が 13 以上 | Windows 11 |
+
+## 使う場面・向かない場面
+
+- 向いている：数台〜十数台のPCが、日付や場所ごとに分かれたファイルへ時々書く、チェック表や予定表のような小さなアプリ
+- 向かない：大勢が同じファイルへ頻繁に書く用途や、1件の取りこぼしも許されない記録。サーバーとデータベース（トランザクションのあるもの）を使う方が確実です
+- 代わりの手：ファイルを「PCごと」に分けて自分のファイルにだけ書き、読むときに全部を合わせる作りにすると、同時保存の問題そのものが起きにくくなります
 
 ## つまずきどころ
 

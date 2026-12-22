@@ -5,9 +5,17 @@ slug: "excel-com-test-addin-reference-freezepanes"
 tags: ["Excel VBA", "COM", "PowerShell", "アドイン", "参照設定", "FreezePanes"]
 description: "PowerShellのCOMで別のExcelを立ててブックを開くと、自作アドイン（.xlam）への参照が切れてコンパイルエラーが出ることがあります。アドインのコピーを先に開いて回避する方法と、画面更新を止めたままの枠の固定が1004になる問題の対処をまとめます。"
 date: "2026-12-18"
+updated: "2026-12-23"
 ---
 
-<Term>PowerShell</Term>から<Term>COM</Term>で非表示の Excel を立て、VBA のブックを開いて自動テストしていたところ、2つの問題に当たりました。1つは、自作のアドイン（.xlam）を参照しているブックで「プロジェクトまたはライブラリが見つかりません」が出ること。もう1つは、枠の固定で実行時エラー 1004 が出ることです。この記事では、それぞれの原因と対処を紹介します。
+<Term>PowerShell</Term>から<Term>COM</Term>で非表示の Excel を立て、VBA のブックを開いて自動テストすると、ふだん手で開くときには出ない問題に当たることがあります。1つは、自作のアドイン（.xlam）を参照しているブックで「プロジェクトまたはライブラリが見つかりません」が出ること。もう1つは、枠の固定（FreezePanes）で実行時エラー 1004 が出ることです。この記事では、それぞれの原因と対処を紹介します。
+
+**この記事の前提**
+
+- 対象：PowerShell から COM で Excel を動かし、VBA のブックを自動でテスト・修正している人
+- 必要なもの：Windows 版の Excel（Microsoft 365）と Windows PowerShell 5.1。参照の確認に VBProject を使う場合は、セキュリティセンターの「VBA プロジェクト オブジェクト モデルへのアクセスを信頼する」がオン
+- 動かす場所：問題1のコードは PowerShell、問題2のコードはブックの標準モジュール
+- 確認した時期：2026年12月（Excel 16.0 ビルド 20625）。どちらも特定の環境で起きたことで、いつでも起きるとは限りません
 
 ## 問題1：アドインを使っている最中だと参照が切れる
 
@@ -17,7 +25,7 @@ date: "2026-12-18"
 - アドインの手続きを呼ぶ所で「コンパイルエラー：プロジェクトまたはライブラリが見つかりません」が出る
 - このエラーのダイアログは、非表示の Excel から**利用者の画面に出てしまう**
 
-元の .xlam を読み取り専用で開こうとしても失敗しました。壊れた参照を `References.Remove` で外そうとしても `0x800A03EC` になります。
+この環境では、元の .xlam を読み取り専用で開こうとしても失敗しました。壊れた参照を `References.Remove` で外そうとしても `0x800A03EC` になりました。
 
 ## 対処：アドインのコピーを、ブックより先に開く
 
@@ -41,7 +49,18 @@ $null = $xl.Workbooks.Open($addinCopy, 0, $true)
 
 # その後でブックを開く
 $wb = $xl.Workbooks.Open($bookPath)
+
+# 参照の状態を確かめる（IsBroken が False なら付き直っている）
+$wb.VBProject.References | ForEach-Object { '{0}  {1}  IsBroken={2}' -f $_.Name, $_.FullPath, $_.IsBroken }
+
+# … テストする …
+
+$wb.Close($false)
+$xl.Quit()
+[void][Runtime.InteropServices.Marshal]::ReleaseComObject($xl)
 ~~~
+
+PowerShell のコンソールで実行し、アドインの参照の行に `IsBroken=False` と出て、そのパスがコピーの場所になっていれば成功です。`$xl.Run(...)` でアドインを呼ぶマクロを動かしても、コンパイルエラーが出なくなります。
 
 ### 注意：保存すると参照先がコピーの場所になる
 
@@ -51,36 +70,50 @@ $wb = $xl.Workbooks.Open($bookPath)
 
 ## 問題2：画面更新を止めたままの FreezePanes が 1004 になる
 
-処理を速くするために `Application.ScreenUpdating = False` にしたまま、次を実行するとエラーになります。
+処理を速くするために `Application.ScreenUpdating = False` にしたまま、次を実行したところ、ある環境でエラーになりました。
 
 ~~~vb
 ActiveWindow.FreezePanes = True
 '実行時エラー 1004「Window クラスの FreezePanes プロパティを設定できません」
 ~~~
 
+ただし、新しい空のブックで同じ手順を試したときは、Excel を表示していても非表示でも再現しませんでした（2026年12月、同じ版の Excel）。画面更新を止めていることに、ブックや窓の状態などほかの条件が重なったときに起きると考えられます。どの条件でも安全なように、次の順番にしておくのがおすすめです。
+
 ## 対処：画面更新を戻してから、まとめて枠を固定する
 
 シートの設定は画面更新を止めて行い、**画面更新を戻した後で**、シートごとに枠の固定をまとめて行います。
 
 ~~~vb
-Application.ScreenUpdating = False
-For Lng_No = 1 To Lng_シート数
-    Call S__シート設定(Lng_No)
-Next
-Application.ScreenUpdating = True
+Option Explicit
 
-'画面更新を戻してから枠を固定する
-For Lng_No = 1 To Lng_シート数
-    Call S__枠の固定(Get__シート(Lng_No))
-Next
+'すべてのシートを設定してから、枠をまとめて固定する
+Public Sub 例_シートを設定して枠を固定()
+    Dim Sheet_対象 As Worksheet
 
-Private Sub S__枠の固定(ByRef Sheet_対象 As Worksheet)
+    Application.ScreenUpdating = False
+    For Each Sheet_対象 In ThisWorkbook.Worksheets
+        Sheet_対象.Range("A1:C1").Font.Bold = True   'シートの設定の例（見出しを太字に）
+    Next
+    Application.ScreenUpdating = True
+
+    '画面更新を戻してから、表示中のシートだけ枠を固定する
+    For Each Sheet_対象 In ThisWorkbook.Worksheets
+        If Sheet_対象.Visible = xlSheetVisible Then Call S__枠の固定(Sheet_対象)
+    Next
+End Sub
+
+'A3 で枠を固定する（1〜2行目が固定される）
+Private Sub S__枠の固定(ByVal Sheet_対象 As Worksheet)
     Sheet_対象.Activate
     ActiveWindow.FreezePanes = False
+    ActiveWindow.ScrollRow = 1       '途中までスクロールしていると、見えている位置で固定されるため
+    ActiveWindow.ScrollColumn = 1
     Sheet_対象.Range("A3").Select
     ActiveWindow.FreezePanes = True
 End Sub
 ~~~
+
+標準モジュールに貼り、`例_シートを設定して枠を固定` を実行します。表示しているシートがすべて、1〜2行目を固定した状態になれば成功です。`Activate` は隠れたシートではエラーになるので、表示しているシートだけを固定します。この環境で COM から動かし、隠したシートを飛ばして、ほかのシートの枠が固定されることを確かめました。
 
 高速化用の共通の手続き（画面更新や再計算をまとめて止める・戻す手続き）を使っている場合は、「戻す」手続きを呼んだ後に枠の固定を行います。
 
@@ -89,6 +122,12 @@ End Sub
 - **新しく足したシートのコード名**：新しく足したシートは、保存して開き直すまで `VBComponents` に出ません。コード名を変えるのは、開き直した後にします。
 - **利用者の画面にダイアログが出たら**：「終了」を押してもらいます。テスト側で止めるのは、自分が立てた Excel のプロセスだけにします。利用者の Excel まで止めないようにします。
 - **アドインのコピーの後始末**：テストが終わったらコピーを消し、保存したブックの参照がコピーの場所を指したままになっていないかを確かめます。
+
+## 使う場面と、向かない場面
+
+- アドインのコピーを先に開く方法は、利用者が使っている PC の上で、利用者の Excel とは別の Excel を立ててテストするときに使います。利用者の Excel を止められるなら、止めてから元の .xlam のままテストする方が、参照のパスが変わる心配がありません。
+- 枠の固定を後回しにする順番は、COM のテストに限らず、画面更新を止めて多くのシートを設定するマクロ全般で使えます。
+- 本番の配布用ブックをテスト中の Excel で保存するのは避け、保存したときは参照のパスを必ず確かめます。
 
 ## 関連記事
 

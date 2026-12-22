@@ -5,17 +5,25 @@ slug: "wsl2-ubuntu-2404-ros2-jazzy-install"
 tags: ["WSL2", "Ubuntu", "ROS 2", "Windows 11", "MoveIt 2"]
 description: "Windows 11のWSL2にUbuntu 24.04を入れ、ROS 2 Jazzyをtalkerとlistenerの通信まで動かした手順です。ターミナルが固まったように見える原因や、MoveIt 2のデモでライブラリが見つからない罠への対処も分かります。"
 date: "2026-12-18"
+updated: "2026-12-23"
 ---
 
-Windows 11のPCで、ロボット用のミドルウェアである<Term>ROS 2</Term>を試したくなりました。Linuxの専用機を用意しなくても、<Term>WSL2</Term>のUbuntuに入れれば動かせます。
+ロボット用のミドルウェアである<Term>ROS 2</Term>を、Windows 11のPCで試したいことがあります。Linuxの専用機を用意しなくても、<Term>WSL2</Term>（Windowsの中でLinuxを動かす仕組み）のUbuntuに入れれば動かせます。
 
-この記事では、WSL2にUbuntu 24.04とROS 2 Jazzyを入れ、サンプルの talker と listener が通信するところまでの手順をまとめます。途中で固まったように見えた原因や、MoveIt 2のデモで起きた罠も紹介します。
+この記事では、WSL2にUbuntu 24.04とROS 2 Jazzyを入れ、サンプルの talker（メッセージを送るプログラム）と listener（受け取るプログラム）が通信するところまでの手順をまとめます。途中で固まったように見える原因や、MoveIt 2のデモで起きやすい罠も紹介します。
+
+**この記事の前提**
+
+- 対象：Windows 11のPCで、Linux機を用意せずにROS 2を試したい人
+- 必要なもの：Windows 11、管理者として開けるPowerShell、インターネット接続、数GBの空き容量
+- 動かす場所：手順1は管理者のPowerShell、手順2以降はWSLのUbuntuのターミナル（bash）
+- 確認した時期：2026年12月。1台のPCで確かめた手順で、版やリポジトリの登録方法は今後も変わる可能性があります
 
 ## 版の組み合わせ
 
 | ROS 2 | Ubuntu | 備考 |
 | --- | --- | --- |
-| Jazzy Jalisco（LTS） | 24.04 Noble | ほかの版のUbuntuには入らない |
+| Jazzy Jalisco（LTS） | 24.04 Noble | 公式の deb パッケージは24.04向け。ほかの版のUbuntuには apt で入らない |
 
 手順は公式のインストール手順（docs.ros.org の Ubuntu (deb packages)）と照らし合わせながら進めてください。リポジトリの登録方法は2025年に変わっています。
 
@@ -27,7 +35,7 @@ Windows 11のPCで、ロボット用のミドルウェアである<Term>ROS 2</T
 wsl --install -d Ubuntu-24.04
 ~~~
 
-- <Term>WSL</Term>が入っていなかったPCでも、WSL本体とUbuntuが続けて入り、再起動なしでそのまま起動しました
+- <Term>WSL</Term>が入っていなかったPCでも、この環境ではWSL本体とUbuntuが続けて入り、再起動なしでそのまま起動しました（2026年12月）。PCによっては再起動を求められます
 - 最初にLinux側のユーザー名とパスワードを決めます。パスワードは入力しても画面に出ません
 - `wsl --status` の出力はUTF-16なので、ほかのツールから読むと文字化けして見えることがあります
 
@@ -72,32 +80,41 @@ echo "source /opt/ros/jazzy/setup.bash" >> ~/.bashrc
 source ~/.bashrc
 ~~~
 
-desktop は部品が数百個、数GBあります。依存の関係でJava（openjdk-21）まで入りますが、正常です。手元では ros2-apt-source 1.3.0、ros-jazzy-desktop 0.11.0 が入りました。
+desktop は部品が数百個、数GBあります。依存の関係でJava（openjdk-21）まで入ることがありますが、異常ではありません。2026年12月に確かめたときは ros2-apt-source 1.3.0、ros-jazzy-desktop 0.11.0 が入りました。
 
 ## 3. 動作確認
 
-ターミナルを2つ開き、それぞれで実行します。
+ROS 2では、1つ1つのプログラムを「ノード」と呼びます。talker は文字列を送り続けるノード、listener はそれを受け取って表示するノードです。ターミナル（Ubuntuのタブ）を2つ開き、それぞれで実行します。
 
 ~~~bash
 ros2 run demo_nodes_cpp talker      # ターミナル1
 ros2 run demo_nodes_py listener     # ターミナル2
 ~~~
 
-listener 側に `I heard: [Hello World: 1]` のような行が出れば成功です。Ctrl+C で止めます。
+うまく動くと、次のような行が流れます（2つ目の角かっこの数字は時刻なので、実行するたびに変わります）。
+
+~~~text
+# ターミナル1（talker）
+[INFO] [1766448000.123456789] [talker]: Publishing: 'Hello World: 1'
+# ターミナル2（listener）
+[INFO] [1766448000.124567890] [listener]: I heard: [Hello World: 1]
+~~~
+
+listener 側に `I heard: [Hello World: 1]` のような行が出れば成功です。C++ で書かれた talker と Python で書かれた listener が通信できたので、両方の言語の環境が入っていることも確かめられます。Ctrl+C で止めます。
 
 ## つまずきどころ
 
 | 症状 | 原因と対処 |
 | --- | --- |
-| apt の進み具合が止まり、固まったように見える | ターミナルの中をクリックして「選択」モードになっている。タイトルが「選択 ユーザー名@...」になる。Esc で再開する。処理中は中をクリックしない |
-| 複数行を貼ったら、後ろの行が実行されない | `add-apt-repository universe` の「Press [ENTER]」が後ろの行を食った。Enter で進めた後、残りの行をもう一度貼る（2回実行しても問題ない） |
-| Ctrl+V で貼れない | ターミナルの右クリックで貼る |
+| apt の進み具合が止まり、固まったように見える | 昔ながらのコンソール画面（Windows Terminal ではない黒い窓）では、中をクリックすると「選択」モードになり、表示が止まる。タイトルが「選択 ユーザー名@...」になっていればこれ。Esc で再開する。処理中は中をクリックしない |
+| 複数行を貼ったら、後ろの行が実行されない | `add-apt-repository universe` の「Press [ENTER]」の確認が、後ろに貼った行を入力として読み込んでしまった。Enter で進めた後、残りの行をもう一度貼る（2回実行しても問題ない） |
+| Ctrl+V で貼れない | 画面の種類によっては Ctrl+V が貼り付けにならない。右クリックか Ctrl+Shift+V で貼る |
 | `ros2` が見つからない | Windows Terminal の新しいタブがPowerShellだった。`wsl` と打って入るか、既定のプロファイルを Ubuntu-24.04 にしておく |
 | 2つ目のノードが起動しない | 1つのターミナルに貼ると、2行目は1行目のノードが終わるまで待つ。ノードは1つにつき1タブで動かす |
 
 ## MoveIt 2のデモ（Pandaアーム）でライブラリが見つからない罠
 
-ロボットアームの動作計画ツール MoveIt 2 のデモも動かしました。
+次は、ロボットアームの動作計画ツール MoveIt 2 のデモ（Pandaという7軸アームを画面上で動かすもの）です。
 
 ~~~bash
 sudo apt install -y ros-jazzy-moveit ros-jazzy-moveit-resources-panda-moveit-config
@@ -116,6 +133,18 @@ apt でROSのパッケージを入れた後、同じターミナルのまま起�
 - Windows側から `wsl -d Ubuntu-24.04 -- bash スクリプト.sh` で `ros2 node list` なども確かめられる。PowerShellから `bash -c` に `$` を含む文を渡すと、PowerShell側で展開されてしまうので、スクリプトファイルにして渡す
 - 画面下の `RvizVisualToolsGui could not be loaded` は無害（`ros-jazzy-rviz-visual-tools` を入れれば消える）
 - 使い方は、アーム先端のマーカーをドラッグし、Planning タブの「Plan & Execute」を押す。Velocity Scaling 0.10 は遅いので、0.5 くらいにすると見やすい
+
+## 使う場面・向かない場面
+
+- 向いている：ROS 2の入門、チュートリアルの実行、シミュレーションやRVizでの動作確認を、手元のWindows PCで手軽に始めたいとき
+- 向かない：USBやシリアルで実機のロボット・センサーをつなぐ用途。WSLから機器を使うには usbipd-win などの追加設定が要り、うまく通らないこともあるので、Linuxを直接入れたPCの方が確実です
+- 向かない：重い3D表示。WSLのGUIは描画が遅くなりやすく、`LIBGL_ALWAYS_SOFTWARE=1` を付けるとさらに遅くなります
+
+## まとめ
+
+- ROS 2 Jazzy は Ubuntu 24.04 と組み合わせ、リポジトリは `ros2-apt-source` の .deb で登録する
+- 固まったように見えたら、まず画面が「選択」モードになっていないかを見る
+- apt でROSのパッケージを足したら、`source ~/.bashrc` か新しいタブで環境を読み直す
 
 ## 関連記事
 

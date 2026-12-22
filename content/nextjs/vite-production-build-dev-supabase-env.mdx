@@ -5,11 +5,19 @@ slug: "vite-production-build-dev-supabase-env"
 tags: ["Vite", "Supabase", "環境変数", "Cloudflare Pages", "デプロイ", "ロールバック", "ライセンス"]
 description: "Viteは本番ビルドでも.env.localを読むため、本番用の設定を置き忘れると開発用のSupabaseにつながったまま公開されます。ビルドした束の接続先を確かめてから出す道具と、画面・DBの戻し方、部品のライセンス表示の作り方をまとめます。"
 date: "2026-12-15"
+updated: "2026-12-23"
 ---
 
-<Term>Vite</Term> と React と<Term>Supabase</Term>で作った Web アプリを本番に出す準備をしていて、気づいたことがあります。本番用の設定ファイルを置き忘れると、**本番の画面が開発用の DB につながったまま**公開されてしまいます。しかも、エラーにはなりません。
+<Term>Vite</Term> と React と<Term>Supabase</Term>で作った Web アプリでは、本番用の設定ファイルを置き忘れると、**本番の画面が開発用の DB につながったまま**公開されてしまいます。しかも、ビルドもエラーにはなりません。
 
-この記事では、なぜそうなるのかと、ビルドした束の接続先を確かめてから出す道具、出した後の戻し方を説明します。あわせて、本番の束に部品のライセンス表示を付ける方法も紹介します。
+この記事では、なぜそうなるのかと、ビルドした束（`vite build` が `dist` に出力する、ブラウザに配る JS や HTML 一式）の接続先を確かめてから出す道具、出した後の戻し方を説明します。あわせて、本番の束に部品のライセンス表示を付ける方法も紹介します。
+
+**この記事の前提**
+
+- 対象：Vite（React など）と Supabase で作ったアプリを、開発用と本番用の2つの Supabase プロジェクトで運用している人
+- 必要なもの：Node.js、supabase CLI、Cloudflare Pages に出す場合は wrangler
+- 動かす場所：確認のスクリプトは、アプリのフォルダで `npm run build` の後に Node で実行します
+- 確認した時期：2026年12月。supabase CLI のフラグの動きは版で変わってきたので、手元の版の `--help` もあわせて確かめてください
 
 ## なぜ開発用につながるのか
 
@@ -22,28 +30,47 @@ Vite は `vite build`（本番のモード）でも `.env.local` を読みます
 | 3 | `.env.production` | 本番のモード |
 | 4 | `.env.production.local` | 本番のモード |
 
-開発用の URL と anon キーを `.env.local` に置いたまま、本番用の `.env.production.local` を置き忘れると、本番のビルドに開発用の値が入ります。
+開発用の URL と anon キーを `.env.local` に置いたまま、本番用の `.env.production.local` を置き忘れると、本番のビルドに開発用の値が入ります。たとえば次の状態です（値は架空の例）。
+
+~~~text
+# .env.local（開発用。これしか無い）
+VITE_SUPABASE_URL=https://devexampleabcdefghij.supabase.co
+
+# npm run build の結果：dist/assets/index-xxxx.js の中に
+# "https://devexampleabcdefghij.supabase.co" がそのまま埋め込まれる
+~~~
+
+`VITE_` で始まる値は、ビルドのときに JS の中へ文字として埋め込まれます。ビルドした後で設定を変えても、束の中身は変わりません。
 
 <Term>Cloudflare Pages</Term>に、手元でビルドして直接アップロードする（`wrangler pages deploy dist`）場合は、さらに注意が要ります。Cloudflare の画面で設定した<Term>環境変数</Term>は束に入りません。効くのは手元のファイルだけです。
 
 ## supabase CLI の向き先にも気をつける
 
-supabase CLI の新しい版は、`db push` や `db query` を何も付けずに実行すると、手元の DB に向かいます。`--remote` だけを付けると、link 先のプロジェクトに向かいます。
+supabase CLI の新しい版は、`db push` や `db query` を何も付けずに実行すると、手元の DB（`supabase start` で動かすローカルの DB）に向かいます。`--remote` だけを付けると、`supabase link` で結び付けたプロジェクト（link 先）に向かいます。以前の版では `db push` の既定が link 先だったので、古い記事の説明とは逆になっていることがあります。
 
-ここで「link を本番に切り替えて作業し、戻し忘れる」事故が起きやすくなります。そこで次のように決めました。
+ここで「link を本番に切り替えて作業し、戻し忘れる」事故が起きやすくなります。そこで、次のように決めておくと安全です。
 
 - `supabase link` は、いつも開発用のままにする
 - 本番に向けるときは、毎回 `--remote=本番の ref` を明示する
 
-この書き方は `db push`・`db query`・`db advisors`・`functions deploy`・`secrets set`・`migration repair` のどれでも使えます。
+`--remote=` の後ろには、20文字のプロジェクトの ref（プロジェクトごとのID）を書きます。この書き方は `db push`・`db query`・`functions deploy`・`secrets set` などで使えます。`db advisors` や `migration repair` のように公式の説明で見つけにくいコマンドもあるので、使う前に `--help` で確かめます。
 
 ## 出す前に、束の接続先を確かめる
 
-ビルドした束の JS から `https://20文字.supabase.co` の形の URL を拾い、本番の ref **だけ**であることを確かめます。鍵の値は見ません。
+ビルドした束の JS から `https://20文字.supabase.co` の形の URL を拾い、本番の ref **だけ**であることを確かめます。鍵（anon キー）の値は見ません。URL だけで接続先は分かるので、鍵をログに出す危険を増やさずに済みます。
 
 ~~~js
+// 使い方：npm run build の後に node scripts/check-bundle.mjs
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
+
+const DEV_REF = 'devexampleabcdefghij'  // 開発用プロジェクトの ref（架空の例）
+const PROD_REF = 'prodexampleabcdefghi' // 本番用プロジェクトの ref（架空の例）
+
+function fail(message) {
+  console.error('NG: ' + message)
+  process.exit(1)
+}
 
 const refs = new Set()
 for (const f of readdirSync('dist/assets').filter(f => f.endsWith('.js'))) {
@@ -51,8 +78,11 @@ for (const f of readdirSync('dist/assets').filter(f => f.endsWith('.js'))) {
   for (const m of text.matchAll(/https:\/\/([a-z]{20})\.supabase\.co/g)) refs.add(m[1])
 }
 if (refs.has(DEV_REF)) fail('束が開発用の Supabase につながっている')
-if (refs.size !== 1 || !refs.has(PROD_REF)) fail('つながる先が本番の ref だけではない')
+if (refs.size !== 1 || !refs.has(PROD_REF)) fail('つながる先が本番の ref だけではない: ' + [...refs].join(', '))
+console.log('OK: つながる先は本番の ref だけ (' + PROD_REF + ')')
 ~~~
+
+`scripts/check-bundle.mjs` として保存し、`npm run build` の後に `node scripts/check-bundle.mjs` で実行します。本番の ref だけなら `OK: ...` と出て終了コード0、開発用の ref が混ざっていれば `NG: ...` と出て終了コード1になるので、出す道具の途中で止められます。
 
 ## 出す道具は、確かめてから印を付けて出す
 
@@ -85,7 +115,7 @@ npx wrangler pages deploy dist --branch main --commit-hash <sha>
 
 ## 部品のライセンス表示を束に付ける
 
-Vite（rolldown）の本番の束には、部品の `@license` の書き込みが残りませんでした（数えたら0件）。MIT などは「配る物に著作権の表示を付ける」ことが条件です。
+Vite（rolldown）の本番の束には、部品の `@license` の書き込み（ソースの先頭にあるライセンスのコメント）が残らないことがあります。2026年12月に手元のビルドで数えたときは0件でした。MIT などは「配る物に著作権の表示を付ける」ことが条件です。
 
 そこで、ビルドの後に部品のライセンスをまとめた `dist/third-party-licenses.txt` を作ります。
 
@@ -95,6 +125,11 @@ Vite（rolldown）の本番の束には、部品の `@license` の書き込み�
 4. 許した条件（MIT・ISC・BSD・0BSD・Apache-2.0）以外の部品が入っていたら、ビルドを止める
 
 `package.json` の build に `&& node scripts/licenses.mjs` を足せば、ビルドのたびに作られます。
+
+## 使う場面・向かない場面
+
+- 向いている：手元でビルドして、Cloudflare Pages などへ直接アップロードする構成。手元の `.env` ファイルの置き忘れが、そのまま本番に出てしまうためです
+- 向かない（そのままでは）：Vercel や Cloudflare Pages の Git 連携のように、サービス側でビルドする構成。その場合は、サービスの画面で設定した環境変数が使われます。ただし、束の接続先を確かめる考え方は、ビルドの後の確認として同じように使えます
 
 ## つまずきどころ
 

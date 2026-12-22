@@ -5,12 +5,21 @@ slug: "supabase-anonymous-screenshot-review-comments"
 tags: ["Supabase", "RLS", "RPC", "security definer", "React", "Vite", "SVG", "レビュー"]
 description: "お客様にログインなしで試作の画面写真へ枠・矢印・吹き出しを描いてコメントしてもらうページを、Supabaseの別スキーマと2つのRPCだけで作る方法をまとめます。書き込みの検査、送りすぎの制限、写真と書き込みがずれる原因も説明します。"
 date: "2026-12-15"
-updated: "2026-12-19"
+updated: "2026-12-23"
 ---
 
-お客様に試作を触ってもらい、直してほしい所を伝えてもらいたい場面がありました。文だけで書いてもらうのは手間がかかりますし、外部のコメント機能はログインが要るものが多いです。
+お客様に試作を触ってもらい、直してほしい所を伝えてもらいたい場面があります。文だけで書いてもらうのは手間がかかりますし、外部のコメント機能はログインが要るものが多いです。
 
-案件にはすでに<Term>Supabase</Term>があったので、コメントもそこにためることにしました。ただし、ログインしない人に表を直接開けたくありません。この記事では、表を API に出さず、鍵付きの<Term>RPC</Term>2つだけで「画面写真に描いてコメントする」レビューページを作る方法を説明します。
+アプリがすでに<Term>Supabase</Term>を使っているなら、コメントもそこにためられます。ただし、ログインしない人に表を直接開けたくありません。この記事では、表を API に出さず、鍵付きの<Term>RPC</Term>（データベースの関数を、API から呼べるようにしたもの）2つだけで「画面写真に描いてコメントする」レビューページを作る方法を説明します。
+
+**この記事の前提**
+
+- 対象：Supabase を使ったアプリの試作を、ログインなしでお客様に見てもらい、画面写真にコメントを付けてもらいたい人
+- 必要なもの：Supabase のプロジェクトと、Supabase CLI（手元のパソコンから SQL を流すのに使う）。画面は React と <Term>Vite</Term> で作っています
+- 動かす場所：表と関数は Supabase の SQL（SQL Editor かマイグレーション）、画面はブラウザ、回を作る・コメントを取り出すのは担当者のパソコン
+- 確認した時期：2026年12月。Supabase の既定の権限や CLI のコマンドは変わることがあるので、使う前に手元の版で確かめてください
+
+コードは要所の抜粋です。画面の部品やスクリプトの全体は載せていません。
 
 ## 全体の形
 
@@ -24,6 +33,11 @@ updated: "2026-12-19"
 | コメントを取り出すスクリプト | 担当者の手元で動かす。コメントを Markdown と、写真に重ねた HTML にする |
 
 お客様に渡すのは `review.html#鍵` のようなリンクだけです。ログインはありません。
+
+<figure>
+  <img src="/articles/nextjs/supabase-anonymous-screenshot-review-comments/review-data-flow.png" alt="お客様のブラウザは public の関数2つだけを呼び、関数が review スキーマの表を読み書きする。ブラウザから表への直接の読み書きは権限を外してあり通らない。担当者は手元の CLI から管理者の権限で回を作り、リンクをお客様に渡す、というデータの流れの図" />
+  <figcaption>お客様のブラウザが触れるのは public の関数2つだけです。表は API に出さず、回を作るのは担当者の手元からだけにします。</figcaption>
+</figure>
 
 ## 表は API に出さない別スキーマに置く
 
@@ -62,8 +76,8 @@ begin
   if not found then
     raise exception 'invalid_link';
   end if;
-  -- 写真とコメントを jsonb にまとめて返す
-  ...
+  -- 写真とコメントを jsonb にまとめて返す（この部分は省略）
+  return '{}'::jsonb;
 end;
 $$;
 
@@ -72,9 +86,23 @@ revoke execute on function public.review_get(text) from public, anon, authentica
 grant execute on function public.review_get(text) to anon;
 ~~~
 
-PostgreSQL では、関数の実行権限（EXECUTE）は、作った時点で既定で PUBLIC（すべてのロール）に付きます。さらに Supabase では、`public` スキーマに作った関数に anon と authenticated の実行権限も付く設定になっています。`grant ... to anon` を書くだけでは、ほかのロールからも呼べるままです。公開する関数も、中で使う補助の関数も、まず `revoke execute ... from public, anon, authenticated` で外してから、必要なロールにだけ grant します。`review_comment` も同じようにします。
+PostgreSQL では、関数の実行権限（EXECUTE）は、作った時点で既定で PUBLIC（すべてのロール）に付きます（`grant` をしていない anon ロールでも、`has_function_privilege` で調べると実行できる状態になっています）。さらに Supabase の既定の設定では、`public` スキーマに作った関数に anon と authenticated の実行権限も付きます。`grant ... to anon` を書くだけでは、ほかのロールからも呼べるままです。公開する関数も、中で使う補助の関数も、まず `revoke execute ... from public, anon, authenticated` で外してから、必要なロールにだけ grant します。`review_comment` も同じようにします。
 
-- 鍵は64文字のランダムな文字列です。DB には鍵のハッシュだけを残します。
+上の `review_get` は、鍵を確かめる所までの抜粋です。写真とコメントを jsonb にまとめる部分は省いています。
+
+- 鍵は64文字のランダムな文字列です。DB には鍵のハッシュだけを残します。ハッシュを作る `review.hash_token` は、たとえば次のように書けます。PostgreSQL に最初から入っている `sha256` を使うので、拡張機能は要りません。
+
+~~~sql
+create or replace function review.hash_token(p_token text)
+returns text
+language sql
+immutable
+set search_path = ''
+as $$
+  select encode(sha256(convert_to(p_token, 'UTF8')), 'hex');
+$$;
+~~~
+
 - 止めた回、期限が切れた回は、どちらも同じ `invalid_link` を返します。どちらの理由かを外に教えません。
 
 ## 書き込みは小さな JSON にして、関数の中で全部検める
@@ -112,11 +140,14 @@ PostgreSQL では、関数の実行権限（EXECUTE）は、作った時点で�
 revoke execute on all functions in schema review from public, anon, authenticated;
 ~~~
 
-担当者は手元から Supabase CLI で呼びます。`supabase db query` は SQL をつないだプロジェクトの DB で流すコマンドで、`--remote` を付けるとリンク済みのプロジェクトが相手になります。CLI は anon ではなく管理用のロールでつなぐので、上の revoke の影響を受けません。
+担当者は手元から Supabase CLI で呼びます。`supabase db query` は SQL を DB で流すコマンドで、`--remote` を付けるとリンク済みのプロジェクトが相手になります（2026年12月の CLI v3 の資料で確認）。リンク済みのプロジェクトには、anon キーではなく管理者の権限で流れるので、上の revoke の影響を受けません。
 
 ~~~bash
 supabase db query --remote -f scripts/create-round.sql
 ~~~
+
+- `-f` は SQL をファイルで渡す指定です。オプションは CLI の版で変わるので、`supabase db query --help` で確かめてください
+- 本番などホストされた DB に流すときは、実行前に確認を1回求められます。スクリプトから流すときは `--yes` を付けます
 
 返ってきた鍵は、リンクを書いたファイルにだけ書きます。画面にもログにも出しません。DB に残るのはハッシュだけなので、DB を見られても鍵は分かりません。
 
@@ -125,7 +156,7 @@ supabase db query --remote -f scripts/create-round.sql
 - 一覧：写真ごとに、今までの書き込みを重ねて出します。
 - 拡大の窓：画像の上に<Term>SVG</Term>を重ね、`viewBox="0 0 1000 H"` と `preserveAspectRatio="none"` を付けます。割合の座標に1000を掛ければそのまま描けます。
 - 吹き出しの文字は、SVG ではなく、割合の位置に置いた HTML の箱で描きます。文字の折り返しが楽です。
-- 描けるのはパソコンだけにします。`matchMedia('(pointer: fine)')` で判定し、スマホからは文だけ送れるようにしました。
+- 描けるのはパソコンだけにします。`matchMedia('(pointer: fine)')` で判定し、スマホからは文だけ送れるようにします。
 
 ## 試し用の公開にだけ入れる
 
@@ -149,7 +180,7 @@ export default defineConfig(({ mode }) => ({
 
 ## コメントの取り出し
 
-`supabase db query --read-only` で JSON にし、次の2つを作ります。
+`supabase db query --read-only` で JSON にし、次の2つを作ります。`--read-only` は select などの読むだけの文しか通さない指定で、確認も求められません。
 
 - `comments.md`：写真ごとのコメントの一覧
 - `annots.html`：写真に書き込みを重ねた物
@@ -182,6 +213,11 @@ export default defineConfig(({ mode }) => ({
 ### 無料の枠のプロジェクト数
 
 Supabase の無料の枠は、動いているプロジェクトが2つまでです（2026年12月時点。自分が Owner か Administrator の組織すべてを合わせて数え、一時停止中のプロジェクトは数えません）。埋まっているときは、開発用のプロジェクトの中に別スキーマを作るのが早いです。
+
+## 使う場面／使わない場面
+
+- **使う場面**：試作の確認を、決まった数人のお客様に短い期間だけ頼むとき。リンクを渡すだけで始められ、コメントは手元に Markdown で取り出せます
+- **使わない場面**：誰がコメントしたかを確実に知る必要があるときや、長く使い続けるとき。リンクを知っている人なら誰でも書けるので、その場合は Supabase Auth などでログインを付けます。社外秘の画面を見せるときも、リンクの転送で広がる前提で判断します
 
 ## 関連記事
 

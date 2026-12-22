@@ -5,11 +5,19 @@ slug: "gmail-api-node-local-mail-archive-conversation-view"
 tags: ["Gmail API", "Node.js", "OAuth", "PKCE", "文字コード", "セキュリティ"]
 description: "特定の相手とのメールを、Node.jsとGmail APIでPCの案件フォルダに.mdと添付で保存し、ローカルの画面で会話の形に並べる方法です。外部ライブラリなしのOAuth、文字化けしない本文の読み方、ローカル画面の守り方が分かります。"
 date: "2026-12-18"
+updated: "2026-12-23"
 ---
 
 取引先とGmailで直接やり取りしていると、過去のメールを探すたびにGmailを検索することになります。スクリーンショットを撮って連絡履歴に書き写す、といった手間も生まれがちです。
 
 この記事では、相手のアドレスに当たるメールを、PCの中の案件フォルダに`.md`と添付ファイルで保存し、見るときはローカルの画面で会話の形に並べる仕組みを紹介します。<Term>Node.js</Term>から<Term>Gmail API</Term>を呼び、外部のライブラリは使いません。
+
+**この記事の前提**
+
+- 対象：特定の相手とのメールを、案件ごとのフォルダにまとめて残したい人。Node.js でコマンドラインの道具を書いたことがある人向けです
+- 必要なもの：Node.js 24（`fetch` と、日本語の文字コードを読める `TextDecoder` を使います）、Googleアカウント、Google Cloud のプロジェクト（Gmail API を有効にし、OAuth のクライアントを作る権限）
+- 動かす場所：自分のWindows PCのコマンドライン。画面はPCの中だけで開くブラウザのページです
+- 確認した時期：2026年12月。コードは要所の抜粋で、道具の全体（コマンドの振り分けや画面のHTML）は載せていません
 
 ## 全体の流れ
 
@@ -21,7 +29,14 @@ view    127.0.0.1 だけで待つ画面で、会話の形に並べて表示
 reparse 保存済みのメールの本文だけを読み直す（読み方を直したとき）
 ~~~
 
-GASでもGmailは読めますが、保存先はGoogleドライブになります。PCの中のフォルダへ直接書きたかったので、Node.jsで作りました。
+`login` などは、この道具に用意するコマンドの名前です（`node mail.js fetch` のように動かす想定）。
+
+<figure>
+  <img src="/articles/summary/gmail-api-node-local-mail-archive-conversation-view/data-flow.png" alt="Gmail から Node.js の道具が相手のアドレスで検索してメールを取り、PCの案件フォルダに md と添付と取得済みIDを保存し、ブラウザの 127.0.0.1 の画面で会話の形に並べるまでの流れ図" />
+  <figcaption>Gmail に問い合わせるのは fetch のときだけです。見るときは、PCのフォルダに保存したファイルだけを読みます。</figcaption>
+</figure>
+
+GAS（Google Apps Script）でもGmailは読めますが、保存先はGoogleドライブになります。PCの中のフォルダへ直接書きたい場合は、Node.js のようにPCの上で動く言語の方が向いています。
 
 ## 外部ライブラリなしでOAuthを通す
 
@@ -36,17 +51,55 @@ Google Cloudで「デスクトップ アプリ」のクライアントを作り�
 | 権限 | `gmail.readonly` だけ |
 
 ~~~js
+// login.js：ブラウザで許可し、refresh_token だけを保存する
 const http = require('http');
 const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
+
+const CLIENT_ID = process.env.GMAIL_CLIENT_ID;         // 「デスクトップ アプリ」のクライアントID
+const CLIENT_SECRET = process.env.GMAIL_CLIENT_SECRET; // 同じクライアントのシークレット
+const TOKEN_FILE = path.join(process.env.APPDATA, 'mail-archive', 'token.json');
 
 const b64url = (buf) => buf.toString('base64url');
 const verifier = b64url(crypto.randomBytes(32));
 const challenge = b64url(crypto.createHash('sha256').update(verifier).digest());
 const state = b64url(crypto.randomBytes(16));
+let redirectUri = '';
 
-const server = http.createServer();
+const server = http.createServer(async (req, res) => {
+  const q = new URL(req.url, 'http://127.0.0.1').searchParams;
+  if (!q.has('code') && !q.has('error')) { res.end(); return; } // favicon などは無視
+  res.writeHead(200, { 'Content-Type': 'text/plain; charset=utf-8' });
+  try {
+    if (q.get('state') !== state) throw new Error('state が一致しません');
+    if (q.has('error')) throw new Error(q.get('error'));
+    const r = await fetch('https://oauth2.googleapis.com/token', {
+      method: 'POST',
+      body: new URLSearchParams({
+        client_id: CLIENT_ID,
+        client_secret: CLIENT_SECRET,
+        code: q.get('code'),
+        code_verifier: verifier,
+        grant_type: 'authorization_code',
+        redirect_uri: redirectUri,
+      }),
+    });
+    const tok = await r.json();
+    if (!tok.refresh_token) throw new Error(tok.error || 'refresh_token がありません');
+    fs.mkdirSync(path.dirname(TOKEN_FILE), { recursive: true });
+    fs.writeFileSync(TOKEN_FILE, JSON.stringify({ refresh_token: tok.refresh_token }));
+    res.end('ログインできました。このタブは閉じてかまいません。');
+    console.log('保存しました:', TOKEN_FILE);
+  } catch (e) {
+    res.end('ログインできませんでした。コマンドの画面を見てください。');
+    console.error('失敗:', e.message);
+  }
+  server.close();
+});
+
 server.listen(0, '127.0.0.1', () => {
-  const redirectUri = `http://127.0.0.1:${server.address().port}`;
+  redirectUri = `http://127.0.0.1:${server.address().port}`;
   const url = new URL('https://accounts.google.com/o/oauth2/v2/auth');
   url.search = new URLSearchParams({
     client_id: CLIENT_ID,
@@ -59,9 +112,11 @@ server.listen(0, '127.0.0.1', () => {
     access_type: 'offline',
     prompt: 'consent',
   });
-  // url をブラウザで開き、戻ってきた code と state を確かめてトークンに替える
+  console.log('次のURLをブラウザで開いて、許可してください:\n' + url);
 });
 ~~~
+
+クライアントIDとシークレットを環境変数 `GMAIL_CLIENT_ID`・`GMAIL_CLIENT_SECRET` に入れてから `node login.js` を実行します。表示されたURLをブラウザで開いて許可し、「ログインできました」と出て、コマンドの画面に保存先が表示されれば成功です。デスクトップ アプリのクライアントシークレットは、Google の説明でも秘密として扱えない前提のものですが、ほかの人に見える所には置かないようにします。
 
 公開状態が「テスト中」のアプリは、許可が7日で切れます。トークンの取得で `invalid_grant` が返ったら、「login をやり直してください」と出すようにしておくと迷いません。
 
@@ -70,7 +125,7 @@ server.listen(0, '127.0.0.1', () => {
 検索の式は、中かっこで囲むと OR の意味になります。ドメインだけの指定もできます。
 
 ~~~text
-{from:taro@example.com to:taro@example.com cc:taro@example.com from:@example.co.jp to:@example.co.jp} -in:drafts
+{from:taro@example.com to:taro@example.com cc:taro@example.com from:@example.org to:@example.org} -in:drafts
 ~~~
 
 ただし、Gmailの検索は本文や表示名にも当たります。取ってきたメールの From・To・Cc のアドレスで、もう一度確かめます。
@@ -82,7 +137,7 @@ server.listen(0, '127.0.0.1', () => {
 
 `format=full` で取ったパーツの `body.data` は、元の文字コードのままのバイト列です。`new TextDecoder(charset)` で読みます。Node.js 24 なら ISO-2022-JP や <Term>Shift_JIS</Term> も読めます。Subject などのヘッダーは、Gmail が読める文字にして返してくれます。
 
-ところが、`charset=iso-2022-jp` と書かれたまま、中身だけ UTF-8 になって返ってくることがありました。そのまま読むと文字化けします。そこで、文字コードは中身で決めます。
+ところが、`charset=iso-2022-jp` と書かれたまま、中身だけ UTF-8 になって返ってくることがありました（2026年12月、届いたメールの一部で確認）。そのまま読むと文字化けします。そこで、文字コードは中身で決めます。
 
 ~~~js
 function decodeBody(bytes, declared) {
@@ -143,7 +198,7 @@ https://mail.google.com/mail/u/0/#search/rfc822msgid%3A<Message-ID>
 
 - `>` で始まる行
 - `On … wrote:`
-- `2026年12月11日(木) 14:38 山田 太郎 <taro@example.com>:` のような行
+- `2026年12月11日(木) 14:38 架空 太郎 <taro@example.com>:` のような行
 - `-----Original Message-----`
 - `From:` または `差出人:`
 
@@ -151,7 +206,7 @@ https://mail.google.com/mail/u/0/#search/rfc822msgid%3A<Message-ID>
 
 ## ローカルの画面を守る
 
-ローカルの画面でも、ブラウザで開いている別のページから狙われることがあります。次の4つを入れました。
+ローカルの画面でも、ブラウザで開いている別のページから狙われることがあります。次の4つを入れておきます。
 
 - サーバーは `127.0.0.1` だけで待つ
 - Host ヘッダーが `127.0.0.1` か `localhost` でない頼みは断る（<Term>DNS</Term> rebinding よけ）
@@ -170,9 +225,9 @@ function isInside(baseDir, target) {
 
 ## 試し方
 
-本物のGmailにつなぐ前に、偽のGmailで通しで確かめました。Gmail API の場所と鍵の置き場を<Term>環境変数</Term>で差し替えられるようにしておき、Python の `http.server` で token・profile・messages・attachments に答える偽のサーバーを立てます。
+本物のGmailにつなぐ前に、偽のGmailで通しで確かめると安心です。Gmail API の場所と鍵の置き場を<Term>環境変数</Term>で差し替えられるようにしておき、Python の `http.server` で token・profile・messages・attachments に答える偽のサーバーを立てます。
 
-確かめたのは次の7つです。
+次の7つを確かめておくと、よく起きる失敗をひととおり押さえられます。
 
 1. ISO-2022-JP のメール
 2. HTML だけのメール
@@ -192,6 +247,13 @@ function isInside(baseDir, target) {
 | 箇条書きの番号が消える | `<ol>` の番号はブラウザが振っている。自分で振る |
 
 読み方を直したときのために、保存済みの分を作り直すコマンド（`reparse`。本文だけを読み直し、添付は取り直さない）を用意しておくと便利です。また、本文を出さずにタグの数（`<ol>`、`<li>`、`mso-list:Ignore` など）や作りだけを出すコマンド（`inspect`）があると、メールの中身を読まずに原因を探せます。お客様のメールを扱う道具では特に役立ちます。
+
+## 使う場面と、向かない場面
+
+- 向いているのは、決まった相手とのメールを案件フォルダに残し、PCの中で検索したり、ほかの資料と並べて見たりしたい場合です。
+- メールを丸ごとバックアップしたいだけなら、Google のデータ エクスポート（Google Takeout）で「メール」を選ぶ方法の方が手間がかかりません。
+- 保存先を複数の人で共有したい場合は、GAS で Google ドライブに保存する方が向いています。
+- 会社のGoogleアカウントでは、管理者がAPIの利用や外部アプリの許可を制限していることがあります。使う前に社内の決まりを確かめてください。
 
 ## 関連記事
 

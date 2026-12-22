@@ -5,10 +5,17 @@ slug: "excel-honeycomb-hexagon-rotated-cells"
 tags: ["Excel VBA", "セル", "罫線", "ハニカム", "SelectionChange"]
 description: "図形を使わず、文字の向きを傾けたセルの塗りと罫線で正六角形を敷き詰める方法を解説します。正六角形にする行の高さと角度、2行×6列の型を写す作り方、クリックした六角形だけを塗るイベント処理まで分かります。"
 date: "2026-12-18"
-updated: "2026-12-19"
+updated: "2026-12-23"
 ---
 
-Excel のシートに六角形をすき間なく並べ、六角形ごとに塗り分けたいと考えました。図形を何百個も置くと重くなり、位置もずれやすくなります。この記事では、<Term>Excel VBA</Term>で**セルの罫線と塗りだけ**を使って正六角形のハニカムを作り、クリックした六角形を塗り替える方法を紹介します。
+Excel のシートに六角形をすき間なく並べ（ハニカム、蜂の巣の形）、六角形ごとに塗り分けたいことがあります。図形を何百個も置くと重くなり、位置もずれやすくなります。この記事では、<Term>Excel VBA</Term>で**セルの罫線と塗りだけ**を使って正六角形のハニカムを作り、クリックした六角形を塗り替える方法を紹介します。
+
+**この記事の前提**
+
+- 対象：Excel のシートに六角形のマス目を作り、クリックで塗り分けたい人
+- 必要なもの：Windows 版の Excel（デスクトップ版）と、マクロを使えるブック（.xlsm）
+- 動かす場所：コードの大半は標準モジュール、クリックを受ける部分はシートのモジュールに貼ります。全体は後の「コード全体と動かし方」にまとめています
+- 確認した時期：2026年12月。Windows 版のデスクトップ版 Excel（バージョン16.0）で確かめました。行の高さの丸め方などは、画面の拡大率によって変わることがあります
 
 ## しくみ：傾けたセルは平行四辺形に描かれる
 
@@ -32,6 +39,13 @@ Excel のシートに六角形をすき間なく並べ、六角形ごとに塗�
 
 - **行の高さ＝列の幅×√3**（約1.732倍）
 - 角度＝atan(高さ÷幅)＝**60度**
+
+同じ作りで、行の高さだけを変えて比べると次のようになります。
+
+<figure>
+  <img src="/articles/vba/excel-honeycomb-hexagon-rotated-cells/hex-45-vs-60.png" alt="左は行の高さを列の幅と同じにして45度で作ったハニカムで、六角形が横長につぶれている。右は行の高さを列の幅の√3倍にして約60度で作ったハニカムで、正六角形が並び、いくつかが黒く塗られている" />
+  <figcaption>左は方眼のまま（高さ＝幅、45度）、右は高さを幅の√3倍（約60度）にしたものです。どちらも Excel で作った範囲を画像にしました。右の黒い六角形は、クリックで塗ったものです。</figcaption>
+</figure>
 
 大きさはポイントで合わせます。行は `RowHeight` にピクセル×0.75を入れます（画面の拡大率100％、96dpi のとき 1ピクセル＝0.75ポイントです）。列の `ColumnWidth` は文字数の単位なので、値を入れてから `Columns(1).Width` を測り、比で3回まで直します。最初に入れる値の `ポイント ÷ 5.25` は、標準のフォントで文字数1あたりの幅がおよそ5.25ポイント（7ピクセル）という見当です。ずれていても、後の測り直しで合わせます。フォントが違う環境でもずれにくくなります。
 
@@ -65,7 +79,7 @@ Private Function Get__角度(ByVal Value_幅 As Double, ByVal Value_高さ As Do
 End Function
 ~~~
 
-行の高さは0.75ポイント刻みに丸められます。そのため角度は、丸めた後の `Rows(1).Height` から計算します。
+行の高さは0.75ポイント刻みにそろえられます（この環境では端数が切り捨てられ、たとえば 9×√3＝15.59 を入れると 15 になりました）。そのため角度は、丸めた後の `Rows(1).Height` から計算します。この例では atan(15÷9)＝約59度です。
 
 ## 2行×6列の型を作って写す
 
@@ -123,7 +137,7 @@ Private Sub S__罫線を引く(ByRef Cell_対象 As Range, ByVal Lng_辺 As XlBo
 End Sub
 ~~~
 
-次は、ハニカムを作る手続きの中から、型を作って写す部分だけを抜き出したものです（抜粋）。`Sheet_対象` は対象のシート、`Lng_角度` は上の `Get__角度` で求めた角度、`CellArea_対象` は写す先の範囲（表示されている範囲に余白を足し、横6列・縦2行の倍数にそろえた範囲）で、どれもこの前で用意しておきます。
+次は、ハニカムを作る手続きの中から、型を作って写す部分だけを抜き出したものです（抜粋）。`Sheet_対象` は対象のシート、`Lng_角度` は上の `Get__角度` で求めた角度、`CellArea_対象` は写す先の範囲（横6列・縦2行の倍数にそろえた範囲）で、どれもこの前で用意しておきます。写す先は、表示されている範囲に余白を足して決めることもできます。後の「コード全体と動かし方」では、分かりやすさのため、行数と列数を引数で渡しています。
 
 ~~~vb
 '（抜粋）型を作って、範囲全体に写す
@@ -199,6 +213,229 @@ Public Sub Event01_六角形のクリックで塗り替え(ByVal Target As Range
 End Sub
 ~~~
 
+## コード全体と動かし方
+
+ここまでの部品に、入口の手続きと元に戻す手続きを足した全体です。新しいブックで試せます。
+
+1. 新しいブックを開き、Alt＋F11 で VBA の画面を開きます
+2. 「挿入 → 標準モジュール」で標準モジュールを足し、次のコードを全部貼ります。先頭に `Option Explicit` が最初から書かれている場合は、その下に貼ります
+
+~~~vb
+'アクティブなシートに、六角形 横6個×縦12段のハニカムを作る（入口）
+Public Sub ハニカムを作る()
+    Call S__ハニカムを作る(ActiveSheet, 9, 24, 36)
+End Sub
+
+'アクティブなシートを元の方眼に戻す（入口）
+Public Sub ハニカムを消す()
+    Call S__元のシートに戻す(ActiveSheet)
+End Sub
+
+'Sheet_対象 の左上から、Lng_行数 行×Lng_列数 列の範囲にハニカムを作る。列の幅は Value_幅 ポイント
+Public Sub S__ハニカムを作る(ByRef Sheet_対象 As Worksheet, ByVal Value_幅 As Double, _
+                             ByVal Lng_行数 As Long, ByVal Lng_列数 As Long)
+
+    '型は2行×6列なので、行は2の倍数、列は6の倍数に切り上げる
+    Lng_行数 = ((Lng_行数 + 1) \ 2) * 2
+    Lng_列数 = ((Lng_列数 + 5) \ 6) * 6
+
+    Application.ScreenUpdating = False
+
+    '列の幅を合わせ、行の高さを幅の√3倍にする（Excel が0.75ポイント刻みに丸める）
+    Call S__列の幅を合わせる(Sheet_対象, Value_幅)
+    Dim Value_実際の幅      As Double:   Value_実際の幅 = Sheet_対象.Columns(1).Width
+    Dim Value_高さ          As Double:   Value_高さ = Value_実際の幅 * Sqr(3)
+    If Value_高さ > 409 Then Value_高さ = 409
+    Sheet_対象.Cells.RowHeight = Value_高さ
+
+    '角度は、丸めた後の行の高さから求める
+    Dim Lng_角度            As Long
+    Lng_角度 = Get__角度(Value_実際の幅, Sheet_対象.Rows(1).Height)
+
+    '型を作って、範囲全体に写す
+    Dim CellArea_型         As Range:    Set CellArea_型 = Sheet_対象.Range("A1:F2")
+    Dim CellArea_対象       As Range:    Set CellArea_対象 = Sheet_対象.Range("A1").Resize(Lng_行数, Lng_列数)
+    Dim Cell_対象           As Range
+    Dim Lng_番号            As Long
+    CellArea_型.Interior.Color = vbWhite
+    CellArea_型.NumberFormatLocal = ";;;"
+    For Each Cell_対象 In CellArea_型.Cells
+        Lng_番号 = Get__番号(Cell_対象.Row, Cell_対象.Column)
+        Cell_対象.Value = Lng_番号
+        Call S__角度と罫線(Cell_対象, Lng_番号, Lng_角度)
+    Next
+    CellArea_型.Copy Destination:=CellArea_対象   '6列×2行の倍数の範囲
+    Application.CutCopyMode = False
+
+    Application.ScreenUpdating = True
+
+End Sub
+
+'列の幅を、指定したポイントに合うまで直す
+Private Sub S__列の幅を合わせる(ByRef Sheet_対象 As Worksheet, ByVal Value_ポイント As Double)
+
+    Dim Value_幅            As Double:   Value_幅 = Value_ポイント / 5.25
+    Dim Lng_回数            As Long
+
+    For Lng_回数 = 1 To 3
+        Sheet_対象.Cells.ColumnWidth = Value_幅
+        Dim Value_実際          As Double:   Value_実際 = Sheet_対象.Columns(1).Width
+        If Value_実際 <= 0 Then Exit For
+        If Abs(Value_実際 - Value_ポイント) < 0.4 Then Exit For
+        Value_幅 = Value_幅 * Value_ポイント / Value_実際
+    Next
+
+End Sub
+
+'斜めの辺の角度（度）：atan(高さ÷幅)
+Private Function Get__角度(ByVal Value_幅 As Double, ByVal Value_高さ As Double) As Long
+
+    Const Value_円周率      As Double = 3.14159265358979
+    Dim Lng_度              As Long
+    Lng_度 = CLng(Atn(Value_高さ / Value_幅) * 180 / Value_円周率)
+    If Lng_度 > 90 Then Lng_度 = 90
+    If Lng_度 < 1 Then Lng_度 = 1
+    Get__角度 = Lng_度
+
+End Function
+
+'セルの位置から 1から6 の番号を決める（隣の行とは3列ずれる）
+Public Function Get__番号(ByVal Row_対象 As Long, ByVal Col_対象 As Long) As Long
+
+    If Row_対象 Mod 2 = 0 Then
+        Get__番号 = ((Col_対象 - 1) Mod 6) + 1
+    Else
+        Get__番号 = ((Col_対象 + 2) Mod 6) + 1
+    End If
+
+End Function
+
+'番号ごとの角度と罫線
+Private Sub S__角度と罫線(ByRef Cell_対象 As Range, ByVal Lng_番号 As Long, ByVal Lng_角度 As Long)
+
+    Select Case Lng_番号
+    Case 1
+        Cell_対象.Orientation = Lng_角度
+        Call S__罫線を引く(Cell_対象, xlEdgeLeft)
+        Call S__罫線を引く(Cell_対象, xlEdgeTop)
+    Case 4
+        Cell_対象.Orientation = -Lng_角度
+        Call S__罫線を引く(Cell_対象, xlEdgeRight)
+        Call S__罫線を引く(Cell_対象, xlEdgeTop)
+    Case 5
+        Cell_対象.Orientation = -Lng_角度
+        Call S__罫線を引く(Cell_対象, xlEdgeLeft)
+        Call S__罫線を引く(Cell_対象, xlEdgeBottom)
+    Case 6
+        Cell_対象.Orientation = Lng_角度
+        Call S__罫線を引く(Cell_対象, xlEdgeRight)
+        Call S__罫線を引く(Cell_対象, xlEdgeBottom)
+    Case Else
+        Cell_対象.Orientation = 0
+    End Select
+
+End Sub
+
+'1つの辺に細い黒の罫線を引く
+Private Sub S__罫線を引く(ByRef Cell_対象 As Range, ByVal Lng_辺 As XlBordersIndex)
+
+    With Cell_対象.Borders(Lng_辺)
+        .LineStyle = xlContinuous
+        .Weight = xlThin
+        .Color = vbBlack
+    End With
+
+End Sub
+
+'クリックした六角形の6セルを、黒と白で塗り替える（シートのモジュールから呼ぶ）
+Public Sub Event01_六角形のクリックで塗り替え(ByVal Target As Range)
+
+    If Target.CountLarge <> 1 Then Exit Sub
+    If IsEmpty(Target.Value) = True Then Exit Sub
+    If IsNumeric(Target.Value) = False Then Exit Sub
+
+    Dim Lng_番号 As Long: Lng_番号 = CLng(Target.Value)
+    If Lng_番号 < 1 Or Lng_番号 > 6 Then Exit Sub
+
+    '番号1のセルの位置
+    Dim Row_起点 As Long, Col_起点 As Long
+    Select Case Lng_番号
+    Case 1 To 4: Row_起点 = Target.Row:     Col_起点 = Target.Column - (Lng_番号 - 1)
+    Case 5:      Row_起点 = Target.Row - 1: Col_起点 = Target.Column - 1
+    Case 6:      Row_起点 = Target.Row - 1: Col_起点 = Target.Column - 2
+    End Select
+
+    '六角形の6セル：上の行に4つ、下の行の2列目と3列目
+    Dim List_行 As Variant: List_行 = Array(0, 0, 0, 0, 1, 1)
+    Dim List_列 As Variant: List_列 = Array(0, 1, 2, 3, 1, 2)
+    Dim CellArea_六角形 As Range
+    Dim Lng_i As Long
+    For Lng_i = 0 To 5
+        Dim Row_対象 As Long: Row_対象 = Row_起点 + List_行(Lng_i)
+        Dim Col_対象 As Long: Col_対象 = Col_起点 + List_列(Lng_i)
+        If Row_対象 >= 1 And Col_対象 >= 1 Then
+            If CellArea_六角形 Is Nothing Then
+                Set CellArea_六角形 = Target.Worksheet.Cells(Row_対象, Col_対象)
+            Else
+                Set CellArea_六角形 = Union(CellArea_六角形, Target.Worksheet.Cells(Row_対象, Col_対象))
+            End If
+        End If
+    Next
+    If CellArea_六角形 Is Nothing Then Exit Sub
+
+    Application.EnableEvents = False
+    If Target.Interior.Color = vbBlack Then
+        CellArea_六角形.Interior.Color = vbWhite
+    Else
+        CellArea_六角形.Interior.Color = vbBlack
+    End If
+    Application.EnableEvents = True
+
+End Sub
+
+'ハニカムを消し、列の幅と行の高さを新しいシートと同じに戻す
+Public Sub S__元のシートに戻す(ByRef Sheet_対象 As Worksheet)
+
+    Dim Value_標準の幅      As Double:   Value_標準の幅 = Get__新しいシートの標準の幅()
+
+    Sheet_対象.Cells.Clear
+    Sheet_対象.StandardWidth = Value_標準の幅
+    Sheet_対象.Cells.ColumnWidth = Value_標準の幅
+    Sheet_対象.Cells.UseStandardHeight = True
+
+End Sub
+
+Private Function Get__新しいシートの標準の幅() As Double
+
+    Dim Sheet_元   As Worksheet: Set Sheet_元 = ActiveSheet
+    Dim Sheet_一時 As Worksheet: Set Sheet_一時 = ThisWorkbook.Worksheets.Add
+    Get__新しいシートの標準の幅 = Sheet_一時.StandardWidth
+
+    Application.DisplayAlerts = False
+    Sheet_一時.Delete
+    Application.DisplayAlerts = True
+    Sheet_元.Activate
+
+End Function
+~~~
+
+3. 左の一覧で「Sheet1」をダブルクリックしてシートのモジュールを開き、次のコードを貼ります
+
+~~~vb
+'シートのモジュール（Sheet1）
+Private Sub Worksheet_SelectionChange(ByVal Target As Range)
+    Call Event01_六角形のクリックで塗り替え(Target)
+End Sub
+~~~
+
+4. Excel の画面に戻って Sheet1 を開き、Alt＋F8 で `ハニカムを作る` を実行します
+
+成功すると、A1:AJ24 の範囲（36列×24行）に、列の幅9ポイントの六角形が横におよそ6個、縦に12段並びます。六角形の中のセルをクリックすると黒くなり、もう一度クリックすると白に戻ります（同じセルを続けてクリックしたときは、後の「つまずきどころ」を参照）。
+
+大きさを変えたいときは、`ハニカムを作る` の中の `9`（列の幅のポイント）と `24, 36`（行数と列数）を変えます。上の比べた図の右側は、列の幅を18ポイントにして作りました。
+
+`ハニカムを消す` は、シートの**中身と書式をすべて消して**から、列の幅と行の高さを戻します。ハニカム専用のシートで使ってください。この環境では、ハニカムを作ると `StandardWidth` が 8.38 から 0.92 に変わり、`ハニカムを消す` で 8.38 に戻りました。
+
 ## マウスの位置から六角形を求めるとき
 
 傾けたセルの塗りは、隣のセルにはみ出して描かれます。そのため「マウスの下にある六角形」を正確に知りたいときは、セルの番地ではなく**シート上の座標**で求めます。
@@ -238,6 +475,11 @@ End Function
 - **同じセルを続けてクリック**：選択が変わらないので `SelectionChange` は起きません。2回目のクリックでは塗り替わりません。
 - **イベントの入れ子**：塗る間は `Application.EnableEvents = False` にし、終わったら必ず戻します。
 - **自動テスト**：<Term>COM</Term>から動作を確かめるときは、入力欄が出る入口の手続きを避け、`$xl.Run("'ブック名'!モジュール名.手続き名", 引数)` で中の手続きを直接呼ぶと止まりません。`$xl` は、PowerShell で `$xl = New-Object -ComObject Excel.Application` として作った Excel のオブジェクトです。形の確認は、範囲を画像にして目で見ます。
+
+## 使う場面／使わない場面
+
+- **使う場面**：六角形のマス目を塗り分ける管理表、ボードゲームの盤、地図風の色分けなど、Excel の中で手軽に六角形を並べてクリックで印を付けたいとき。図形を何百個も置くより軽く、位置もずれません
+- **使わない場面**：六角形の中に文字を入れたいとき（傾けたセルでは文字も傾きます）や、印刷で正確な寸法が要るとき。行の高さが0.75ポイント刻みにそろえられるため、角度や大きさは近い値になるだけです。その場合は図形や、別の作図ツールを使います
 
 ## 関連記事
 

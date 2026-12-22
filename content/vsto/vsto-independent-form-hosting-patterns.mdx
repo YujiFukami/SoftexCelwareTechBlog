@@ -5,13 +5,23 @@ slug: "vsto-independent-form-hosting-patterns"
 tags: ["VSTO", "WPF", "CustomTaskPane", "WinForms", "ElementHost"]
 description: "VSTO アドインから Excel と並行操作できる独立 UI を出すときの、CustomTaskPane、WPF Window、WinForms Form + ElementHost の違いを整理します。"
 date: "2026-05-20"
+updated: "2026-12-23"
 ---
 
 ## はじめに
 
 <Term>VSTO</Term> アドインで、Excel と並行して操作できる大きめの UI を出したいことがあります。たとえば、コード解析結果、検索結果、ツリー、プレビューを持つ支援ツールでは、通常のリボンや小さなタスクペインでは画面が足りません。
 
-このとき、<Term>WPF</Term> UI のホスティング方法には主に 3 つの選択肢があります。
+このとき、<Term>WPF</Term> で作った画面を「どの入れ物に載せて表示するか」（ホスティング方法）には、主に 3 つの選択肢があります。
+
+**この記事の前提**
+
+- 対象：Excel の <Term>VSTO</Term> アドイン（C#）に、WPF で作った大きめの画面を組み込みたい人
+- 必要なもの：Visual Studio と、.NET Framework 4.x の VSTO アドインのプロジェクト。参照に `WindowsFormsIntegration`（`ElementHost` が入っている）と WPF の `PresentationCore`・`PresentationFramework`・`WindowsBase` を追加します
+- 動かす場所：記事のコードは、アドインの `ThisAddIn` クラスや、新しく作るフォームのクラスに書きます
+- 確認した時期：2026年5月。Windows のデスクトップ版 Excel で確かめた結果です。フォーカスの不具合は環境によって出方が違います
+
+下の図は、それぞれの入れ物の入れ子の形です。`ElementHost` は、WinForms の画面の中に WPF の画面を埋め込むための部品です。
 
 ```text
 A. CustomTaskPane
@@ -29,7 +39,7 @@ C. WinForms Form + ElementHost
        WPF UserControl
 ```
 
-結論から言うと、ドック型の Office UI なら A、通常の独立ウィンドウが必要なら C を選びます。B の <Term>WPF</Term> Window 直接表示は、<Term>VSTO</Term> 環境ではキーボードフォーカスが不安定になりやすく、避ける判断が無難です。
+結論から言うと、Excel の端にくっつける（ドックする）パネルなら A、通常の独立ウィンドウが必要なら C を選びます。B の <Term>WPF</Term> Window 直接表示は、筆者の環境では <Term>VSTO</Term> でキーボードフォーカスが不安定になったため、避ける判断が無難です。
 
 ## こんな場面で使えます
 
@@ -54,6 +64,8 @@ C. WinForms Form + ElementHost
 ## A. CustomTaskPane
 
 <Term>CustomTaskPane</Term> は Office 公式の拡張ポイントです。WinForms の `UserControl` を追加し、その中に <Term>ElementHost</Term> で <Term>WPF UserControl</Term> を載せます。
+
+次のコードは `ThisAddIn` クラスに書く抜粋です。`ToolPaneHost` は、`ElementHost` を全面に置いて WPF の画面を載せた WinForms の `UserControl` で、作り方は[VSTO + WPF のキーボードフォーカス問題を CustomTaskPane で解決する](/articles/vsto/wpf-custom-task-pane-focus)で紹介しています。リボンのボタンなどから `EnsureTaskPane()` を呼び、`_taskPane.Visible = true;` で表示します。
 
 ```csharp
 private Microsoft.Office.Tools.CustomTaskPane _taskPane;
@@ -82,13 +94,15 @@ var window = new ToolWindow();
 window.Show();
 ```
 
-しかし <Term>VSTO</Term> では、Excel の入力管理や <Term>COM</Term> のメッセージ処理と衝突し、TextBox に文字が入らない、Tab キーが効かない、フォーカスが Excel に戻るといった問題が出ることがあります。
+しかし <Term>VSTO</Term> では、TextBox に文字が入らない、Tab キーが効かない、フォーカスが Excel に戻るといった問題が出ることがあります。キー入力は、まず Excel 側のメッセージ処理（キーの知らせを各ウィンドウへ配る仕組み）を通ります。WPF の Window はこの仕組みとは別にキー入力を扱うため、知らせが WPF まで届かなかったり、Excel 側に横取りされたりすることが原因と考えられます。
 
-`WindowInteropHelper.Owner`、`SetForegroundWindow`、`AttachThreadInput` などで補正しても、環境差が残りやすいです。実務では、この方式を本命にしない方が安全です。
+`WindowInteropHelper.Owner`、`SetForegroundWindow`、`AttachThreadInput`、`ElementHost.EnableModelessKeyboardInterop` などで補正すると改善する場合もありますが、筆者の環境では、操作の順番や Excel の版によって症状が残りました。実務では、この方式を本命にしない方が安全です。
 
 ## C. WinForms Form + ElementHost
 
-独立ウィンドウとして使いたい場合は、<Term>WinForms Form</Term> を作り、その中に <Term>ElementHost</Term> で <Term>WPF UserControl</Term> を載せます。
+独立ウィンドウとして使いたい場合は、<Term>WinForms Form</Term> を作り、その中に <Term>ElementHost</Term> で <Term>WPF UserControl</Term> を載せます。WinForms の Form は Excel と同じ Win32 のメッセージ処理の上で動くので、WPF の Window を直接出すよりキー入力が届きやすくなります。
+
+次のフォームのクラスを、アドインのプロジェクトに追加します（`MyWpfView` は自分で作った WPF の `UserControl` です）。ファイルの先頭には `using System.Drawing;`、`using System.Windows.Forms;`、`using System.Windows.Forms.Integration;` が要ります。
 
 ```csharp
 internal sealed class ToolForm : Form
@@ -110,27 +124,54 @@ internal sealed class ToolForm : Form
 }
 ```
 
-Excel を owner にして表示すると、<Term>Z-order</Term> や終了時の扱いが自然になります。
+Excel を owner（持ち主のウィンドウ）にして表示すると、フォームが常に Excel の手前に表示され（<Term>Z-order</Term>＝ウィンドウの重なり順が安定する）、Excel を最小化するとフォームも一緒に隠れます。
+
+`Form.Show` に owner を渡すには、ウィンドウハンドル（Windows がウィンドウを見分ける番号）を `IWin32Window` の形にする小さなクラスが要ります。`ThisAddIn` 側のコードと合わせた抜粋です。
 
 ```csharp
-var excelHwnd = GetExcelMainWindowHandle();
-_form.Show(new Win32WindowWrapper(excelHwnd));
+internal sealed class Win32WindowWrapper : IWin32Window
+{
+    public Win32WindowWrapper(IntPtr handle) { Handle = handle; }
+    public IntPtr Handle { get; }
+}
+
+// ThisAddIn クラスの中
+private ToolForm _form;
+
+public void ShowToolForm()   // リボンのボタンから呼ぶ
+{
+    if (_form == null || _form.IsDisposed)
+    {
+        _form = new ToolForm(new MyWpfView());
+        var excelHwnd = new IntPtr(Application.Hwnd); // Excel のウィンドウハンドル
+        _form.Show(new Win32WindowWrapper(excelHwnd));
+    }
+    else
+    {
+        _form.Show();
+        _form.Activate();
+    }
+}
 ```
+
+リボンのボタンを押して、1200×800 のウィンドウが Excel の手前に出て、中の TextBox に文字が入れば成功です。位置とサイズの保存、閉じるボタンで隠すだけにする方法などは、[VSTOでWPF UIを独立ウィンドウ表示するWinForms Form + ElementHostパターン](/articles/vsto/winforms-elementhost-wpf-window)にまとめています。
 
 この方式は Office 公式のタスクペインではありませんが、通常の <Term>Win32 ウィンドウ</Term> として位置、サイズ、最大化、Alt+F4 を扱いやすいのが利点です。
 
-## 選び方
+## 選び方（使う場面と使わない場面）
 
 - Excel の右側や下側に常駐する補助パネルなら <Term>CustomTaskPane</Term>
-- Floating でも位置やサイズにこだわらないなら <Term>CustomTaskPane</Term>
+- Floating（Excel から切り離して浮かせた表示）でも位置やサイズにこだわらないなら <Term>CustomTaskPane</Term>
 - 通常アプリのような独立ウィンドウが必要なら <Term>WinForms Form</Term> + <Term>ElementHost</Term>
 - <Term>WPF</Term> Window 直接表示は、フォーカス問題が出た時点で候補から外す
+- 文字入力のない小さな確認画面だけなら、どの方式でも大きな差は出にくいので、わざわざ作り分けず <Term>WinForms Form</Term> だけで済ませる手もあります
 
 ## 注意点・ハマりポイント
 
 - <Term>WPF</Term> UI は `Window` ではなく `UserControl` として作るとホスティングを変えやすい
 - <Term>CustomTaskPane</Term> Floating は通常ウィンドウと同じではない
-- 独立フォームでは Excel の `HWND` を owner にすると <Term>Z-order</Term> が安定する
+- 独立フォームでは Excel の `HWND`（ウィンドウハンドル）を owner にすると <Term>Z-order</Term> が安定する
+- Excel 2013 以降はブックごとにウィンドウが分かれるため、owner にしたウィンドウのブックを閉じたときの動きも確かめておく
 - 閉じるボタンを `Hide()` に変えるなら、非表示前に状態保存する
 - <Term>WPF UserControl</Term> から Excel や <Term>COM</Term> へ直接依存させず、ホスト interface で分ける
 

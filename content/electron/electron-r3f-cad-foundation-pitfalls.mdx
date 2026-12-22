@@ -5,14 +5,21 @@ slug: "electron-r3f-cad-foundation-pitfalls"
 tags: ["Electron", "Three.js", "React Three Fiber", "React", "CAD", "3D"]
 description: "ElectronとReact Three Fiberで木材を組むCAD風のデスクトップアプリを作ったときの、Z軸を上にする土台の作り方と、Vector3の書き換え・TransformControls・drei Htmlなどで実際にハマった点と対処をまとめます。"
 date: "2026-12-08"
-updated: "2026-12-19"
+updated: "2026-12-23"
 ---
 
-<Term>Electron</Term>と<Term>Three.js</Term>（<Term>React Three Fiber</Term> と drei）で、角材を組み立てるCAD風のデスクトップアプリを作りました。
+<Term>Electron</Term>と<Term>Three.js</Term>（<Term>React Three Fiber</Term> と、その便利な部品を集めた drei）で、角材を組み立てるCAD風のデスクトップアプリを作るときの話です。
 
-3Dの表示自体はすぐ出せますが、「座標の向き」「移動の矢印」「番号札」「クリックの当たり」などで、原因が分かりにくい不具合に何度も出会いました。この記事では、最初に決めておくと楽な土台と、実際にハマった点の対処をまとめます。
+3Dの表示自体はすぐ出せますが、「座標の向き」「移動の矢印」「番号札」「クリックの当たり」などで、原因が分かりにくい不具合に何度も出会います。この記事では、最初に決めておくと楽な土台と、実際にハマった点の対処をまとめます。
 
-確かめた版は Electron 45、three 0.187、@react-three/fiber 9、drei 10、Vite 8 です。
+**この記事の前提**
+
+- 対象：Electron と React Three Fiber（R3F。Three.js を React の部品として書ける仕組み）で、寸法を扱う3Dのデスクトップアプリを作る人
+- 必要な知識：React と Three.js の基本（シーン・カメラ・メッシュ）
+- 動かす場所：3Dの部分は Electron の画面（レンダラー）、PDFの作成はメインプロセス
+- 確認した時期：2026年12月。Electron 45、three 0.187、@react-three/fiber 9、drei 10、Vite 8 で確かめました。drei や three の動きは版で変わることがあります
+
+コードは、1つのアプリから要所を抜き出したものです。そのまま貼って動く形ではなく、どこをどう直すかを示しています。
 
 ## 土台の作り
 
@@ -183,6 +190,11 @@ const pdf = await win.webContents.printToPDF({ pageSize: "A4", printBackground: 
 | 札の中のボタンで選択が外れる | クリックが3Dにも届く | `addEventListener` で止める |
 | 一度止めた物が二度とクリックできない | `raycast` に undefined を戻した | `THREE.Mesh.prototype.raycast` を渡す |
 | `Process failed to launch!` | Electron 本体が未展開 | `node node_modules/electron/install.js` |
+
+## 使う場面／使わない場面
+
+- **使う場面**：角材や板のような、直方体を切ったり組んだりする形が中心のアプリ。斜め切りや干渉チェックを、汎用のCSGライブラリなしで軽く作れます
+- **使わない場面**：曲面や凹んだ形を足し引きしたいとき。この記事の「平面で順に切る」やり方は凸の形にしか使えないので、汎用のCSGライブラリや既存のCADを使います。ブラウザだけで動けばよい場合は、Electron の部分（PDF・守りの設定）は要りません
 
 ## 関連記事
 

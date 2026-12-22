@@ -5,11 +5,21 @@ slug: "excel-new-window-copy-view-settings-freeze-split"
 tags: ["VSTO", "Excel", "C#", "COM", "ウィンドウ枠の固定", "テスト"]
 description: "Workbook.NewWindowで作ったウィンドウへ、全シートの枠の固定・分割・倍率・目盛線・スクロール位置を写すVSTOの手順です。写す順番を間違えると固定が失敗したり分割が1行ずれたりする理由と、自動テストでのはまりどころが分かります。"
 date: "2026-12-18"
+updated: "2026-12-23"
 ---
 
 Excelの「新しいウィンドウ」で開いた窓は、枠の固定や分割、倍率などの表示の設定を、今のシートの一部しか引き継ぎません。アドインから全部のシートの設定を写そうとしたところ、固定が「設定できません」で失敗したり、分割の線が1行ずれたりしました。
 
 この記事では、<Term>VSTO</Term>アドインから、元のウィンドウの表示の設定を新しいウィンドウへ正しく写す順番と、自動テストで気づいた落とし穴をまとめます。公開ツール「[階層化フォーム](/tools/kaiso)」の「新しいウィンドウ」「ウィンドウを1つにする」の機能で使っているやり方です。
+
+**この記事の前提**
+
+- 対象：Excel の VSTO アドインで、ブックの「新しいウィンドウ」を作る機能を作っている人
+- 必要なもの：Visual Studio の VSTO の Excel アドインのプロジェクト（C#）と、Excel の相互運用の参照（`Microsoft.Office.Interop.Excel`）
+- 動かす場所：アドインのコード（リボンのボタンの処理など）から呼びます。全体は後の「コード全体と呼び出し方」にまとめています
+- 確認した時期：2026年12月。Windows 版のデスクトップ版 Excel（バージョン16.0）で確かめました
+
+この記事でいう「表示の設定」は、ウィンドウごとに持っている見た目の設定のことです。枠の固定や分割、倍率、目盛線、スクロール位置などがあり、ブックの中身（セルの値や書式）とは別に、ウィンドウごとに違う値を持てます。
 
 ## なぜ素直に写せないのか
 
@@ -24,7 +34,7 @@ Excelの「新しいウィンドウ」で開いた窓は、枠の固定や分割
 
 ## 写す順番
 
-画面のちらつきとイベントを止めてから、シートを順に`ws.Activate()`し、シートごとに次の順で写します。**順番が大事**です。
+画面のちらつきとイベントを止めてから、シートを順に`ws.Activate()`し、シートごとに次の順で写します。**順番が大事**です。元のウィンドウの設定（`state`）は、先に同じようにシートを1枚ずつ選んで読んでおきます。
 
 1. `View`（標準・改ページプレビューなど）。改ページプレビューは倍率を別に持つので、倍率より先に写します
 2. 固定と分割を、いったん外す（`FreezePanes = false`、`Split = false`）
@@ -32,7 +42,7 @@ Excelの「新しいウィンドウ」で開いた窓は、枠の固定や分割
 4. 目盛線・見出し・0の表示などの見た目。見出しを隠すと分割の線が数ポイント動くので、**固定・分割より先に**写します
 5. 固定・分割（次の節で説明します）
 6. 選択（`Range.Select`のあと`ActiveCell.Activate`）。固定のためにセルを選ぶので、その後で戻します
-7. 区画ごとのスクロール位置
+7. 区画ごとのスクロール位置。固定しない分割では、区画を Activate すると選択がその区画の左上へ動くので、この後でもう一度6の選択を戻します
 8. 元のアクティブシートと、作業グループの選択に戻す
 
 ~~~csharp
@@ -59,6 +69,7 @@ try
         ApplyFreezeOrSplit(w, ws, s);   // 5
         ApplySelection(w, ws, s);       // 6
         ApplyPaneScroll(w, s);          // 7
+        if (s.Split && !s.Freeze) ApplySelection(w, ws, s); // 区画の Activate で動いた選択を戻す
     }
 }
 finally
@@ -68,13 +79,15 @@ finally
 }
 ~~~
 
-最後に作業グループを戻すときは、`wb.Sheets[names].Select(true)`のあと、元のアクティブシートを`Activate`します。グラフシートには表示の設定が無いので飛ばします。
+上は写す部分の抜粋です。`state`（元のウィンドウから読んだシートごとの設定）の読み方と、`ApplyFreezeOrSplit` などの中身は、後の「コード全体と呼び出し方」に載せています。
+
+最後に作業グループ（Ctrl キーで複数のシートを選んだ状態）を戻すときは、`wb.Sheets[names].Select(true)`のあと、元のアクティブシートを`Activate`します。グラフシートには表示の設定が無いので飛ばします（`wb.Worksheets` を回せば、グラフシートは入りません）。
 
 ## 固定は「セルを選んでFreezePanes」で写す
 
-最初は、`SplitRow`と`SplitColumn`に数を入れてから`FreezePanes = true`にしました。元のウィンドウでは動きますが、**新しいウィンドウでは「FreezePanes プロパティを設定できません」**で失敗しました。
+最初は、`SplitRow`と`SplitColumn`に数を入れてから`FreezePanes = true`にしました。元のウィンドウでは動きますが、アドインの中で**新しいウィンドウに写すと「FreezePanes プロパティを設定できません」**で失敗することがありました。新しいブックで単純に試すと成功する場合もあり、失敗する条件ははっきりしていません。
 
-確実だったのは、Excelで手で固定するときと同じ動きです。
+どの場合でも動いたのは、Excelで手で固定するときと同じ動きです。
 
 1. 左上の区画の位置へ`ScrollRow`と`ScrollColumn`を合わせる
 2. 「左上の行＋SplitRow」「左上の列＋SplitColumn」のセルを選ぶ
@@ -98,6 +111,196 @@ Excelは線を行・列の境目に寄せるので、写した後のポイント
 - 分割のときは、区画を`Panes(i).Activate()`してから`ScrollRow`と`ScrollColumn`を入れます。最後に元の`ActivePane`をActivateし直します。
 - 固定のときは、区画をActivateしません。選択が動いてしまうためです。固定された区画は動かせないので、失敗しても無視します。
 
+## コード全体と呼び出し方
+
+ここまでの手順をまとめたクラスです。アドインのプロジェクトに `ViewCopier.cs` のようなファイルを足して貼ります。`dynamic` を使うので、プロジェクトに `Microsoft.CSharp` の参照が要ります（VSTO の新しいプロジェクトには最初から入っています）。
+
+~~~csharp
+using System;
+using System.Collections.Generic;
+using Excel = Microsoft.Office.Interop.Excel;
+
+// 1枚のシートの、ウィンドウでの表示の設定
+public class SheetViewState
+{
+    public Excel.XlWindowView View;
+    public double Zoom;
+    public bool Gridlines, Headings, Zeros;
+    public bool Freeze, Split;
+    public int TopRow, LeftColumn;       // 左上の区画の先頭の行・列
+    public int SplitRow, SplitColumn;    // 固定・分割の行数・列数
+    public double SplitHorizontal, SplitVertical; // 分割の線の位置（ポイント）
+    public string Selection, ActiveCell;
+    public int ActivePane;
+    public List<int[]> PaneScroll = new List<int[]>(); // 区画ごとの { ScrollRow, ScrollColumn }
+}
+
+public static class ViewCopier
+{
+    // 元のウィンドウで、選んでいるシートの設定を読む（ws を Activate してから呼ぶ）
+    public static SheetViewState ReadState(Excel.Window w)
+    {
+        var s = new SheetViewState
+        {
+            View = w.View,
+            Zoom = Convert.ToDouble(w.Zoom),
+            Gridlines = w.DisplayGridlines,
+            Headings = w.DisplayHeadings,
+            Zeros = w.DisplayZeros,
+            Freeze = w.FreezePanes,
+            Split = w.Split,
+            SplitRow = w.SplitRow,
+            SplitColumn = w.SplitColumn,
+            SplitHorizontal = w.SplitHorizontal,
+            SplitVertical = w.SplitVertical,
+            Selection = ((Excel.Range)w.RangeSelection).Address[false, false],
+            ActiveCell = w.ActiveCell.Address[false, false],
+            ActivePane = w.ActivePane.Index,
+            TopRow = w.Panes[1].ScrollRow,
+            LeftColumn = w.Panes[1].ScrollColumn,
+        };
+        for (int i = 1; i <= w.Panes.Count; i++)
+            s.PaneScroll.Add(new[] { w.Panes[i].ScrollRow, w.Panes[i].ScrollColumn });
+        return s;
+    }
+
+    // 5. 固定は「セルを選んで FreezePanes」、固定しない分割は線の位置（ポイント）で写す
+    public static void ApplyFreezeOrSplit(Excel.Window w, Excel.Worksheet ws, SheetViewState s)
+    {
+        if (s.Freeze)
+        {
+            w.ScrollRow = s.TopRow;
+            w.ScrollColumn = s.LeftColumn;
+            ((Excel.Range)ws.Cells[s.TopRow + s.SplitRow, s.LeftColumn + s.SplitColumn]).Select();
+            w.FreezePanes = true;
+        }
+        else if (s.Split)
+        {
+            w.ScrollRow = s.TopRow;
+            w.ScrollColumn = s.LeftColumn;
+            w.SplitHorizontal = s.SplitHorizontal;
+            w.SplitVertical = s.SplitVertical;
+        }
+        else
+        {
+            w.ScrollRow = s.TopRow;
+            w.ScrollColumn = s.LeftColumn;
+        }
+    }
+
+    // 6. 選択を戻す
+    public static void ApplySelection(Excel.Window w, Excel.Worksheet ws, SheetViewState s)
+    {
+        ws.Range[s.Selection].Select();
+        ws.Range[s.ActiveCell].Activate();
+    }
+
+    // 7. 区画ごとのスクロール位置
+    public static void ApplyPaneScroll(Excel.Window w, SheetViewState s)
+    {
+        int count = Math.Min(w.Panes.Count, s.PaneScroll.Count);
+        if (s.Split && !s.Freeze)
+        {
+            for (int i = 1; i <= count; i++)
+            {
+                w.Panes[i].Activate();
+                w.Panes[i].ScrollRow = s.PaneScroll[i - 1][0];
+                w.Panes[i].ScrollColumn = s.PaneScroll[i - 1][1];
+            }
+            if (s.ActivePane <= w.Panes.Count) w.Panes[s.ActivePane].Activate();
+        }
+        else
+        {
+            for (int i = 1; i <= count; i++)
+            {
+                // 固定された区画は動かせない。Activate すると選択が動くので、しない
+                try { w.Panes[i].ScrollRow = s.PaneScroll[i - 1][0]; } catch { }
+                try { w.Panes[i].ScrollColumn = s.PaneScroll[i - 1][1]; } catch { }
+            }
+        }
+    }
+
+    // 元のウィンドウ src の設定を、新しいウィンドウ newWindow へ写す
+    public static void CopyViewSettings(Excel.Workbook wb, Excel.Window src, Excel.Window newWindow)
+    {
+        var app = wb.Application;
+        app.ScreenUpdating = false;
+        app.EnableEvents = false;
+        try
+        {
+            // 元のウィンドウで、作業グループ・アクティブシートを覚え、シートごとに読む
+            src.Activate();
+            var activeSheet = (Excel.Worksheet)wb.ActiveSheet;
+            var selected = new List<string>();
+            foreach (object o in src.SelectedSheets) selected.Add(((dynamic)o).Name);
+            var state = new Dictionary<string, SheetViewState>();
+            foreach (Excel.Worksheet ws in wb.Worksheets)
+            {
+                if (ws.Visible != Excel.XlSheetVisibility.xlSheetVisible) continue;
+                ws.Activate();
+                state[ws.Name] = ReadState(src);
+            }
+            if (selected.Count > 1) ((dynamic)wb.Sheets[selected.ToArray()]).Select(true);
+            activeSheet.Activate();
+
+            // 新しいウィンドウで、シートごとに写す
+            newWindow.Activate();
+            activeSheet.Select(true); // 作業グループのままだと、選択などがグループの全シートに入るので、いったん解く
+            newWindow.TabRatio = src.TabRatio;
+            newWindow.DisplayHorizontalScrollBar = src.DisplayHorizontalScrollBar;
+            newWindow.DisplayVerticalScrollBar = src.DisplayVerticalScrollBar;
+            newWindow.DisplayWorkbookTabs = src.DisplayWorkbookTabs;
+            foreach (Excel.Worksheet ws in wb.Worksheets)
+            {
+                if (ws.Visible != Excel.XlSheetVisibility.xlSheetVisible) continue; // 非表示のシートは選べない
+                ws.Activate();
+                var w = newWindow;
+                var s = state[ws.Name];
+
+                w.View = s.View;
+                w.FreezePanes = false;
+                w.Split = false;
+                w.Zoom = s.Zoom;
+                w.DisplayGridlines = s.Gridlines;
+                w.DisplayHeadings = s.Headings;
+                w.DisplayZeros = s.Zeros;
+
+                ApplyFreezeOrSplit(w, ws, s);   // 5
+                ApplySelection(w, ws, s);       // 6
+                ApplyPaneScroll(w, s);          // 7
+                if (s.Split && !s.Freeze) ApplySelection(w, ws, s); // 区画の Activate で動いた選択を戻す
+            }
+
+            // 8. 作業グループと、元のアクティブシートに戻す
+            if (selected.Count > 1) ((dynamic)wb.Sheets[selected.ToArray()]).Select(true);
+            activeSheet.Activate();
+        }
+        finally
+        {
+            app.EnableEvents = true;
+            app.ScreenUpdating = true;
+        }
+    }
+}
+~~~
+
+リボンのボタンの処理などから、次のように呼びます。
+
+~~~csharp
+var app = Globals.ThisAddIn.Application;
+var wb = app.ActiveWorkbook;
+var src = app.ActiveWindow;          // 元のウィンドウ
+var newWindow = wb.NewWindow();      // Excel の「新しいウィンドウ」と同じ
+ViewCopier.CopyViewSettings(wb, src, newWindow);
+~~~
+
+成功すると、新しいウィンドウ（題名が「Book1  -  2」のような窓）でも、どのシートを開いても、元のウィンドウと同じ固定・分割・倍率・目盛線・スクロール位置・選択になります。このコードは、PowerShell から相互運用の参照を付けて読み込み、固定・分割・改ページプレビューのシートを含むブックで、写した後の設定が元と同じになることを確かめました（2026年12月）。
+
+注意点：
+
+- 選択している範囲の番地が長すぎる（とびとびのセルをたくさん選んでいる）と、`ws.Range[番地]` が失敗することがあります。実際に使うときは、選択を戻す所を try で囲むと安全です
+- 作業グループのまま開いているシートどうしは、Excel が選択をそろえてしまうので、選択はグループの中で同じになります
+
 ## つまずきどころ
 
 自動テストでは、<Term>PowerShell</Term>から<Term>COM</Term>でExcelを起動して確かめました。そのとき、次の点ではまりました。
@@ -106,9 +309,15 @@ Excelは線を行・列の境目に寄せるので、写した後のポイント
 - `Workbook.Windows(n)`や`Application.Windows(n)`のnは**前にある順**で、題名の「- 2」の番号（`WindowNumber`）とは違います。番号で選ぶときは`WindowNumber`を比べます。
 - 窓を閉じた後の`Workbook.Windows.Count`は、0を返すことがありました。閉じたかどうかは、題名（`ActiveWindow.Caption`）で確かめます。
 - 題名は今のExcelでは「Book1  -  2」の形（ハイフンの前後に空白2つ）です。古い「Book1:2」の形ではありません。
-- `NewWindow()`をすると、ブックは「変更あり」（`Saved = false`）になります。Excelの標準の「新しいウィンドウ」と同じ動きなので、そのままにしています。
+- `NewWindow()`のあとで、ブックが「変更あり」（`Saved = false`）になることがありました。PowerShell から新しいブックで試したときは `Saved` が `True` のままだったので、条件によって変わるようです。Excelの標準の「新しいウィンドウ」でも同じことが起きるので、そのままにしています。
+- `ws.Activate()` は、相互運用の型の作りのため、ビルドで「あいまい」という警告（CS0467）が出ます。動作には影響しません。警告を消したいときは `((Excel._Worksheet)ws).Activate()` と書きます。
 
 画面の外にExcelを置く方法は、「[VSTOアドインの使い方ページ用に、画面写真と短い動画を自動で撮る](/articles/vsto/auto-capture-usage-screenshots-videos)」でも使っています。
+
+## 使う場面／使わない場面
+
+- **使う場面**：アドインから「新しいウィンドウ」を作り、2つの窓で同じブックの別の場所を見比べる機能を作るとき。固定や分割を多用した入力用のブックほど効きます
+- **使わない場面**：1枚のシートだけを見せればよいときや、固定・分割を使わないブックでは、Excel 標準の「新しいウィンドウ」で足ります。シートの数が多いと、1枚ずつ選び直すぶん時間がかかるので、その場合は今のシートだけ写す作りも検討します
 
 ## 関連記事
 

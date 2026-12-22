@@ -5,11 +5,19 @@ slug: "windows-desktop-app-promo-video-ffmpeg-gdigrab"
 tags: ["Python", "FFmpeg", "画面録画", "Win32 API", "匿名化", "動画"]
 description: "Windowsのデスクトップアプリの紹介動画の素材を、本物の画面で自動操作しながらFFmpegのgdigrabで録る方法です。タスクバーやほかの窓、個人のフォルダ名を写さないための背景の窓、前に出た窓の見張り、写ったコマの検出と差し替えまで分かります。"
 date: "2026-12-18"
+updated: "2026-12-23"
 ---
 
-Windowsのデスクトップアプリ（ランチャー型の常駐アプリ）の紹介動画を作るため、本物の画面で自動操作して素材を録りました。主モニターをそのまま撮ると、タスクバーや通知、ほかの作業の窓、個人のフォルダ名が写ってしまいます。
+Windowsのデスクトップアプリ（たとえばランチャー型の常駐アプリ）の紹介動画を作るとき、本物の画面で自動操作しながら素材を録りたいことがあります。ところが主モニターをそのまま撮ると、タスクバーや通知、ほかの作業の窓、個人のフォルダ名が写ってしまいます。
 
 この記事では、<Term>Python</Term>と<Term>FFmpeg</Term>のgdigrabで、写してはいけない物を写さずに録画する工夫をまとめます。ブラウザの中で動くアプリなら、「[Electronアプリの紹介動画の素材をPlaywrightで自動録画する](/articles/electron/electron-app-promo-video-auto-recording)」の方法の方が手軽です。
+
+**この記事の前提**
+
+- 対象：Windowsのデスクトップアプリの紹介動画や操作説明の動画を、自動操作で録りたい人
+- 必要なもの：Windows 11、Python 3（標準ライブラリの ctypes・tkinter・subprocess）、FFmpeg（PATH が通っていること）
+- 動かす場所：録画する PC の上で Python の台本として動かします。録画中はその PC を触らないようにします
+- 確認した時期：2026年12月（Windows 11、FFmpeg 9.0）。座標は、画面の表示倍率が 100% の主モニター（1920×1080）を前提にしています
 
 ## 困ったこと
 
@@ -19,21 +27,34 @@ Windowsのデスクトップアプリ（ランチャー型の常駐アプリ）�
 
 ## 1. 画面の一部だけを撮って拡大する
 
-FFmpegのgdigrabで、画面の中の1280×720の範囲だけを撮り、1920×1080に拡大します。表示倍率150%くらいの大きな文字になり、動画で読みやすくなります。
+FFmpegのgdigrab（Windowsの画面を撮るための FFmpeg の入力）で、画面の中の1280×720の範囲だけを撮り、1920×1080に拡大します。表示倍率150%くらいの大きな文字になり、動画で読みやすくなります。
+
+<figure>
+  <img src="/articles/python-windows/windows-desktop-app-promo-video-ffmpeg-gdigrab/capture-layout.png" alt="主モニターの中央の1280×720だけを撮る範囲にし、その後ろを無地の背景の窓でふさぎ、撮影するアプリの窓を範囲の中に置いて、1.5倍に拡大した1920×1080の動画にする配置を示した図" />
+  <figcaption>撮る範囲の外にあるタスクバーは写らず、範囲の中は背景の窓と撮影するアプリだけになります（大きさは目安）。</figcaption>
+</figure>
 
 ~~~bat
 ffmpeg -f gdigrab -framerate 30 -offset_x 320 -offset_y 180 -video_size 1280x720 -i desktop ^
   -vf scale=1920:1080:flags=lanczos -c:v libx264 -crf 16 -pix_fmt yuv420p out.mp4
 ~~~
 
-録画を止めるときは、FFmpegの標準入力に`q`を送ります。プロセスを強制終了すると、mp4が壊れることがあります。
+録画を止めるときは、FFmpegの標準入力に`q`を送ります。プロセスを強制終了すると、mp4が壊れることがあります。Python から動かすと次のようになります。
 
 ~~~python
 import subprocess
+import time
+
+cmd = ["ffmpeg", "-y", "-f", "gdigrab", "-framerate", "30",
+       "-offset_x", "320", "-offset_y", "180", "-video_size", "1280x720", "-i", "desktop",
+       "-vf", "scale=1920:1080:flags=lanczos", "-c:v", "libx264", "-crf", "16", "-pix_fmt", "yuv420p", "out.mp4"]
 p = subprocess.Popen(cmd, stdin=subprocess.PIPE)
-# ... 操作する ...
+time.sleep(5)  # ここでアプリを操作する（この例は5秒待つだけ）
 p.communicate(b"q")
+print("終了コード", p.returncode)
 ~~~
+
+実行すると、5秒ほどの `out.mp4`（1920×1080）ができ、終了コードが 0 なら成功です。この環境で、壊れていない mp4 ができることを確かめました（2026年12月）。表示倍率を 100% 以外にしている PC では、撮る範囲が思った位置とずれることがあるので、最初に短く録って確かめます。
 
 ## 2. 背景の窓を後ろに置く
 
@@ -43,15 +64,31 @@ tkinterで全画面の無地の窓を作り、撮る範囲の後ろに置きま�
 
 ## 3. 前に出た窓を見張って、一番後ろへ回す
 
-録画中は、0.05秒ごとに前面の窓を調べます。許した実行ファイル（撮影するアプリ、背景の窓、撮影用のブラウザなど）以外の窓が撮る範囲に重なったら、その窓を**一番後ろへ回します**。閉じたり動かしたりはしません。ユーザーの窓を壊さないためです。
+録画中は、別のスレッドで0.05秒ごとに前面の窓を調べます。許した実行ファイル（撮影するアプリ、背景の窓、撮影用のブラウザなど）以外の窓が撮る範囲に重なったら、その窓を**一番後ろへ回します**。閉じたり動かしたりはしません。ユーザーの窓を壊さないためです。
 
 ~~~python
 import ctypes
+import threading
+import time
 from ctypes import wintypes
+
 u32 = ctypes.windll.user32
 k32 = ctypes.windll.kernel32
+# 64bit の Python でも窓やプロセスの番号が切れないよう、型を決めておく
+u32.GetForegroundWindow.restype = wintypes.HWND
+u32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+u32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+u32.SetWindowPos.argtypes = [wintypes.HWND, wintypes.HWND, ctypes.c_int, ctypes.c_int,
+                             ctypes.c_int, ctypes.c_int, wintypes.UINT]
+k32.OpenProcess.restype = wintypes.HANDLE
+k32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+k32.QueryFullProcessImageNameW.argtypes = [wintypes.HANDLE, wintypes.DWORD, wintypes.LPWSTR,
+                                           ctypes.POINTER(wintypes.DWORD)]
+k32.CloseHandle.argtypes = [wintypes.HANDLE]
+
 HWND_BOTTOM = 1
 SWP_NOSIZE_NOMOVE_NOACTIVATE = 0x0001 | 0x0002 | 0x0010
+CAP = (320, 180, 320 + 1280, 180 + 720)  # 撮る範囲（左, 上, 右, 下）
 
 def exe_of(hwnd):
     pid = wintypes.DWORD()
@@ -65,13 +102,38 @@ def exe_of(hwnd):
     k32.CloseHandle(h)
     return buf.value.lower()
 
+def overlaps(hwnd):
+    r = wintypes.RECT()
+    u32.GetWindowRect(hwnd, ctypes.byref(r))
+    return r.left < CAP[2] and r.right > CAP[0] and r.top < CAP[3] and r.bottom > CAP[1]
+
 def watch_once(allowed, log, t):
     h = u32.GetForegroundWindow()
+    if not h:
+        return
     exe = exe_of(h)
-    if exe and not any(exe.endswith(a) for a in allowed):
+    if exe and not any(exe.endswith(a) for a in allowed) and overlaps(h):
         u32.SetWindowPos(h, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOSIZE_NOMOVE_NOACTIVATE)
         log.append((t, exe))
+
+# 録画している間、別のスレッドで見張る
+def watcher(allowed, log, stop):
+    t0 = time.time()
+    while not stop.is_set():
+        watch_once(allowed, log, round(time.time() - t0, 2))
+        time.sleep(0.05)
+
+allowed = ["myapp.exe", "python.exe", "pythonw.exe", "chrome.exe"]  # 許す実行ファイル（例）
+log, stop = [], threading.Event()
+th = threading.Thread(target=watcher, args=(allowed, log, stop), daemon=True)
+th.start()
+# … 録画と操作 …
+stop.set()
+th.join()
+print("後ろへ回した窓:", log)
 ~~~
+
+`allowed` には、撮影するアプリ、背景の窓を出す Python、撮影用のブラウザなど、写ってよい実行ファイルの名前を小文字で入れます。前の節の録画のコードの `Popen` と `communicate` の間で、この見張りを動かします。
 
 回した時刻は記録しておき、録画の最後に知らせます。その時刻の前後は、次の検出で特に念入りに確かめます。
 
@@ -80,7 +142,7 @@ def watch_once(allowed, log, t):
 見張りをすり抜けて一瞬写ることがあります。そこで、録画を全部、機械で確かめます。
 
 - mp4を192×108の小さなRGBのコマに下げて読む
-- 「暗い灰色」の画素（RGBの最大が50未満、かつ最大と最小の差が8未満）が4%を超えるコマを出す。今回の撮影では、背景の窓も撮るアプリも明るい色なので、暗い色の窓が写ったと分かる
+- 「暗い灰色」の画素（RGBの最大が50未満、かつ最大と最小の差が8未満）が4%を超えるコマを出す。背景の窓も撮るアプリも明るい色の場合は、暗い色の窓（ダークテーマのエディターなど）が写ったと分かる
 - 出たコマは、直前のよいコマに置き換えて、同じコマ数で作り直す（長さが変わらないので、後で付けるキーの表示もずれない）
 
 判定の色の条件は、撮るアプリの見た目に合わせて変えてください。
@@ -93,7 +155,7 @@ def watch_once(allowed, log, t):
 
 ## 6. 個人の物を消す設定は、後で必ず戻す
 
-- **エクスプローラーの左の一覧**：レジストリの`HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Modules\GlobalSettings\Sizer`にある`PageSpaceControlSizer`で幅を0にします。前の値を控えておき、撮影後に戻します。
+- **エクスプローラーの左の一覧**：この環境では、レジストリの`HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\Modules\GlobalSettings\Sizer`にある`PageSpaceControlSizer`で幅を0にできました。公式に説明された設定ではないので、Windows の版によっては効かないことがあります。前の値を控えておき、撮影後に必ず戻します。
 - **ファイルを選ぶ画面**：保存の画面は「フォルダーの非表示」、開く画面は「整理」→「レイアウト」→「ナビゲーション ウィンドウ」を外します。この設定は**アプリ（実行ファイル）ごとに覚えられる**ので、戻すときも同じアプリの画面で戻します。確かめるときは、個人の物が出ない所だけを切り出して見ます。
 
 ## 7. そのほかの工夫
@@ -111,6 +173,13 @@ def watch_once(allowed, log, t):
 - 休憩のタイマーなど、決まった時刻にユーザーの物が出るアプリがあれば、その時刻を避けて撮ります。
 - 普段使いの同じアプリが動いていると、撮影用と取り合いになります。止めてから撮り、終わったら起動し直します。止めてよいのは、自分で起動したプロセスだけです。
 - 個人の物を消す設定（6）は、戻し忘れると普段の作業が不便になります。撮影の台本の最後に、戻す処理を必ず入れます。
+
+## 使う場面と、向かない場面
+
+- 向いているのは、ブラウザの外で動くWindowsのアプリを、本物の画面のまま何度も撮り直したい場合です。台本にしておけば、版が上がるたびに同じ動画を撮り直せます。
+- 1回だけ短く撮るなら、Windows の「Snipping Tool」の録画や、録画ソフトで範囲を決めて撮る方が早く済みます。
+- ブラウザの中で動くアプリなら、Playwright の録画の方が、ほかの窓が写る心配がなく手軽です。
+- 見張りや検出は「写ってしまう可能性を下げる」仕組みです。公開する前に、必ず人の目で全体を見て確かめます。
 
 ## 関連記事
 

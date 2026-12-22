@@ -5,13 +5,21 @@ slug: "schema-driven-parameter-ui-mode-registry"
 tags: ["Vanilla JS", "UI設計", "状態管理", "モード切替", "設計パターン"]
 description: "複数モードを持つWebアプリで、入力項目、検証、計算関数、出力ファイル名をモードレジストリに集約する設計パターンです。"
 date: "2026-06-01"
+updated: "2026-12-23"
 ---
 
 複数の計算モードを持つWebアプリでは、モードごとに入力項目、初期値、検証、計算関数、出力ファイル名が変わります。
 
 そのたびに `if` や `switch` を増やしていくと、UI描画、計算、リセット、ダウンロード処理がばらばらになり、モード追加時の修正漏れが起きやすくなります。
 
-この記事では、**モードレジストリ**に入力スキーマと処理関数を集約し、UIをスキーマから動的生成するパターンを整理します。
+この記事では、**モードレジストリ**に入力スキーマと処理関数を集約し、UIをスキーマから動的生成するパターンを整理します。ここでいう「モードレジストリ」は、モードの名前をキーにして、そのモードに必要なものを全部まとめた1つのオブジェクトのことです。「入力スキーマ」は、入力欄の名前・最小値・最大値・刻み幅などを並べた、入力欄の設計図にあたるデータです。
+
+**この記事の前提**
+
+- 対象：計算方法を切り替えられる学習ツールや計算ツールを、フレームワークなしの JavaScript で作っている人
+- 必要な知識：テンプレート文字列、`innerHTML`、`addEventListener` の基本
+- 動かす場所：ブラウザ。後半の「そのまま動く小さな例」は HTML ファイル1つで動きます
+- 確認した時期：2026年12月。デスクトップ版の Chrome で確認しました
 
 ## 課題
 
@@ -32,7 +40,7 @@ HTMLに入力欄を直接書き、JavaScript側でモード別に表示を切り
 
 ## モードレジストリにまとめる
 
-解決策は、モードごとの情報を1つのオブジェクトに集めることです。
+解決策は、モードごとの情報を1つのオブジェクトに集めることです。この節から「計算と出力もレジストリ経由にする」までのコードは、実際のツールからの抜粋です。`generateLissajous` などの計算関数や `bindParamRow`（入力欄にイベントを付ける関数）は省いています。全体を試したいときは、後の「そのまま動く小さな例」を使ってください。
 
 ```js
 const MODES = {
@@ -146,6 +154,135 @@ function updateModeEnabled(basic) {
 
 UIの有効無効と値の導出ルールを、個別の分岐ではなくスキーマで表現できます。
 
+ひとつ気をつける点があります。`loadMode` は入力欄を作り直すので、作り直した後に `updateModeEnabled` をもう一度呼ばないと、基本モードなのに入力欄が有効のまま、従う値もそろわないままになります。モードを切り替えたときも、入力欄を作った直後に基本モードの状態を当て直します。値を書き換えた後は、入力欄の表示と計算結果も更新します。
+
+## そのまま動く小さな例
+
+ここまでの形を、曲面の代わりに「長方形」と「楕円」の面積で試せるようにした例です。次の内容を `demo.html` のような名前で保存し、ブラウザで開きます。
+
+```html
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<title>モードレジストリの小さな例</title>
+<style>
+  .param-row { display: flex; gap: 8px; align-items: center; margin: 4px 0; }
+  .param-row.disabled { opacity: 0.4; }
+  .param-label { width: 4em; }
+</style>
+</head>
+<body>
+<div id="tabs"></div>
+<label><input type="checkbox" id="basic" checked> 基本モード（b を a と同じにする）</label>
+<div id="params"></div>
+<p>面積：<span id="result"></span></p>
+<p>保存するファイル名：<span id="fileName"></span></p>
+
+<script>
+// ① モードごとの違いを1か所に集める（モードレジストリ）
+const MODES = {
+  rect: {
+    label: "長方形",
+    defaults: { a: 4, b: 2 },
+    generate: (p) => p.a * p.b,
+    buildFileName: (p) => `rect_${p.a}x${p.b}.txt`,
+    schema: [
+      { key: "a", label: "横 a", min: 1, max: 10, step: 1 },
+      { key: "b", label: "縦 b", min: 1, max: 10, step: 1, derivedInBasic: "a" },
+    ],
+  },
+  ellipse: {
+    label: "楕円",
+    defaults: { a: 3, b: 1.5 },
+    generate: (p) => Math.PI * p.a * p.b,
+    buildFileName: (p) => `ellipse_${p.a}_${p.b}.txt`,
+    schema: [
+      { key: "a", label: "半径 a", min: 0.5, max: 5, step: 0.5 },
+      { key: "b", label: "半径 b", min: 0.5, max: 5, step: 0.5, derivedInBasic: "a" },
+    ],
+  },
+};
+
+const state = { type: "rect", params: {} };
+const paramContainer = document.getElementById("params");
+const basicCheck = document.getElementById("basic");
+
+// ② スキーマから入力欄を作る
+function renderParamRows(schema) {
+  paramContainer.innerHTML = schema.map((item) => `
+    <div class="param-row" data-param="${item.key}">
+      <span class="param-label">${item.label}</span>
+      <input type="range" min="${item.min}" max="${item.max}" step="${item.step}">
+      <input type="number" min="${item.min}" max="${item.max}" step="${item.step}">
+    </div>`).join("");
+
+  schema.forEach((item) => {
+    const row = paramContainer.querySelector(`[data-param="${item.key}"]`);
+    row.querySelectorAll("input").forEach((input) => {
+      input.addEventListener("input", () => {
+        state.params[item.key] = Number(input.value);
+        applyBasicMode();
+        syncInputs();
+        recompute();
+      });
+    });
+  });
+}
+
+// ③ derivedInBasic を見て、従う値をそろえ、入力欄を無効にする
+function applyBasicMode() {
+  const basic = basicCheck.checked;
+  MODES[state.type].schema.forEach((item) => {
+    if (!item.derivedInBasic) return;
+    const row = paramContainer.querySelector(`[data-param="${item.key}"]`);
+    row.classList.toggle("disabled", basic);
+    row.querySelectorAll("input").forEach((input) => { input.disabled = basic; });
+    if (basic) state.params[item.key] = state.params[item.derivedInBasic];
+  });
+}
+
+function syncInputs() {
+  MODES[state.type].schema.forEach((item) => {
+    paramContainer.querySelectorAll(`[data-param="${item.key}"] input`)
+      .forEach((input) => { input.value = state.params[item.key]; });
+  });
+}
+
+// ④ 計算とファイル名もレジストリ経由で呼ぶ
+function recompute() {
+  const mode = MODES[state.type];
+  document.getElementById("result").textContent = mode.generate(state.params).toFixed(2);
+  document.getElementById("fileName").textContent = mode.buildFileName(state.params);
+}
+
+function loadMode(type) {
+  state.type = type;
+  state.params = { ...MODES[type].defaults };
+  renderParamRows(MODES[type].schema);
+  applyBasicMode();   // 作り直した入力欄にも、基本モードの状態を当て直す
+  syncInputs();
+  recompute();
+}
+
+// モードの切り替えボタンも MODES から作る
+document.getElementById("tabs").innerHTML = Object.entries(MODES)
+  .map(([type, mode]) => `<button data-type="${type}">${mode.label}</button>`).join("");
+document.getElementById("tabs").addEventListener("click", (e) => {
+  if (e.target.dataset.type) loadMode(e.target.dataset.type);
+});
+basicCheck.addEventListener("change", () => { applyBasicMode(); syncInputs(); recompute(); });
+
+loadMode("rect");
+</script>
+</body>
+</html>
+```
+
+開くと、長方形のモードで「縦 b」が薄く表示されて操作できず、横と同じ 4 になります（面積 16.00、ファイル名 `rect_4x4.txt`）。「楕円」に切り替えると、入力欄・計算・ファイル名がまとめて楕円用に変わります。基本モードのチェックを外すと b を自由に動かせます。
+
+モードを1つ増やすときは、`MODES` に1つ項目を足すだけです。ボタン・入力欄・計算・ファイル名のどこにも `if` を書き足す必要はありません。
+
 ## 実装したプロジェクト
 
 このパターンは、[球面リサージュ曲面 / 内トロコイド曲面 Webアプリ](/tools/spherical-lissajous-explorer)で使っています。
@@ -153,6 +290,11 @@ UIの有効無効と値の導出ルールを、個別の分岐ではなくスキ
 曲面タイプのタブ、基本/拡張モード、数式表示、STL出力を、できるだけ同じ流れで扱うための設計です。
 
 関連して、[importmapでThree.jsをCDNから読み込む構成](/articles/vanillajs/importmap-threejs-cdn-buildless)と[スライダー操作中プレビュー](/articles/vanillajs/slider-preview-debounce)も合わせて使うことで、ビルドレスでも複数モードの3Dアプリを作りやすくなります。
+
+## 使う場面と使わない場面
+
+- **使う場面**：入力欄の並びだけが違うモードが3つ以上ある、またはこれから増える見込みがあるとき
+- **使わない場面**：モードが2つで今後も増えないときや、モードごとに画面の作りがまったく違うとき。スキーマで表しきれない例外が増えると、かえって読みにくくなります。その場合は、モードごとに画面を分けて書く方が素直です
 
 ## まとめ
 

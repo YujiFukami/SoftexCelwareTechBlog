@@ -5,6 +5,7 @@ slug: "promise-all-parallel"
 tags: ["Next.js", "Supabase", "Promise.all", "パフォーマンス", "TypeScript"]
 description: "複数のSupabaseクエリをPromise.allで並列実行し、ページの読み込み時間を劇的に短縮するテクニックを紹介します。"
 date: "2026-04-15"
+updated: "2026-12-23"
 ---
 
 ## はじめに
@@ -13,14 +14,21 @@ date: "2026-04-15"
 
 ユーザー情報、タスク一覧、設定データ...と順番にクエリを実行していると、待ち時間がどんどん積み重なって画面表示が遅くなってしまいます。
 
-実は、**互いに依存しないクエリは`Promise.all`で並列に実行できます**。たったこれだけで、3つのクエリで600msかかっていた処理が200msに短縮できることもあります。
+実は、**互いに依存しないクエリは`Promise.all`で並列に実行できます**。たとえば1つ約200msのクエリが3つなら、順番に待つと約600ms、並列なら約200ms（いちばん遅い1つ分）が目安です。
+
+**この記事の前提**
+
+- 対象：Next.js と Supabase で、1つの画面のために複数のテーブルを読んでいる人
+- 必要なもの：`@supabase/supabase-js`（2系）と、読み取り権限のある Supabase プロジェクト
+- 動かす場所：Server Component・Route Handler・`useEffect` の中など、`await` が書ける所ならどこでも同じです
+- 確認した時期：2026年12月。表の名前（`work_days` など）は説明用の架空のものです
 
 ## こんな場面で使えます
 
 - ダッシュボード画面で複数テーブルのデータをまとめて取得するとき
 - `useEffect`内で<Term>Supabase</Term>から初期データを読み込むとき
 - Server Componentで複数のデータソースを同時にフェッチするとき
-- 表示に必要なデータが3テーブル以上に分かれているとき
+- 表示に必要なデータが2テーブル以上に分かれていて、どれも前の結果を使わずに検索できるとき
 
 ## 実装コード
 
@@ -54,44 +62,103 @@ const tasks = tasksRes.data ?? []
 const settings = settingsRes.data?.[0]
 ```
 
-<Term>Supabase</Term>のクエリはネットワークを介した通信（I/O待ち）なので、並列化の効果がとても大きいのがポイントです。
+<Term>Supabase</Term>のクエリは、ほとんどの時間が「サーバーからの返事を待つ時間」です。待っている間に次のクエリを出しておけるので、並列にすると合計の待ち時間が、いちばん遅いクエリ1つ分に近づきます。
+
+<figure>
+  <img src="/articles/nextjs/promise-all-parallel/serial-vs-parallel.png" alt="3つのクエリを直列で実行すると待ち時間が合計されて約600ms、Promise.allで並列に実行するといちばん遅い1つ分の約200msで済むことを示した時間軸の図" />
+  <figcaption>1つのクエリを約200msとした場合の目安です。直列では前のクエリが終わるまで次を出せませんが、並列ではまとめて出して、いちばん遅いものを待つだけになります。</figcaption>
+</figure>
+
+### 完全な使用例
+
+次は、画面に必要な3つのデータをまとめて読む関数です。Server Component やRoute Handler から `await loadDashboard(uid)` のように呼び出します。環境変数には自分の Supabase プロジェクトのURLとキーを入れておきます。
+
+```typescript
+import { createClient } from '@supabase/supabase-js'
+
+const supabase = createClient(
+  process.env.NEXT_PUBLIC_SUPABASE_URL!,
+  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
+)
+
+export async function loadDashboard(uid: string) {
+  const [daysRes, tasksRes, settingsRes] = await Promise.all([
+    supabase.from('work_days').select('*').eq('user_id', uid),
+    supabase.from('task_master').select('*').eq('user_id', uid),
+    supabase.from('user_settings').select('*').eq('user_id', uid),
+  ])
+
+  // Supabase は失敗しても例外を投げず、結果の error に入れて返す
+  const error = daysRes.error ?? tasksRes.error ?? settingsRes.error
+  if (error) throw new Error(`データの読み込みに失敗しました: ${error.message}`)
+
+  return {
+    days: daysRes.data ?? [],
+    tasks: tasksRes.data ?? [],
+    settings: settingsRes.data?.[0] ?? null,
+  }
+}
+```
+
+うまくいけば、`days` と `tasks` に配列、`settings` に設定の1行（なければ `null`）が入った値が返ります。
 
 ## 使い方・カスタマイズ
 
-### エラーハンドリングを個別にしたい場合
+### Supabase のエラーは reject にならない
 
-`Promise.all`は1つでも失敗すると全体がrejectされます。「失敗したクエリがあっても、成功したものは使いたい」という場合は、`Promise.allSettled`を使いましょう。
+一般に`Promise.all`は、中の1つでも失敗（reject）すると全体が失敗します。ところが Supabase のクエリは、通常は失敗しても reject せず、`{ data: null, error: ... }` という結果を返します（2026年12月時点の supabase-js 2系）。そのため`Promise.all`は成功扱いで終わり、`error`を見ないと失敗に気づけません。上の使用例で`error`を確かめているのはこのためです。
+
+1つでも失敗したら全体を失敗にしたいときは、クエリの末尾に`.throwOnError()`を付けます。こうすると失敗したクエリが reject するので、`Promise.all`の「1つ失敗したら全体が失敗」がそのまま働きます。
 
 ```typescript
-const results = await Promise.allSettled([
+const [daysRes, tasksRes] = await Promise.all([
+  supabase.from('work_days').select('*').eq('user_id', uid).throwOnError(),
+  supabase.from('task_master').select('*').eq('user_id', uid).throwOnError(),
+])
+```
+
+### 成功したものだけでも使いたい場合
+
+「失敗したクエリがあっても、成功したものは使いたい」場合は、`Promise.all`のまま、結果ごとに`error`を確かめます。
+
+```typescript
+const [daysRes, tasksRes] = await Promise.all([
   supabase.from('work_days').select('*').eq('user_id', uid),
   supabase.from('task_master').select('*').eq('user_id', uid),
 ])
 
-results.forEach((result, i) => {
-  if (result.status === 'rejected') {
-    console.error(`Query ${i} failed:`, result.reason)
-  }
-})
+if (daysRes.error) console.error('work_days の読み込みに失敗:', daysRes.error.message)
+if (tasksRes.error) console.error('task_master の読み込みに失敗:', tasksRes.error.message)
+
+const days = daysRes.data ?? []   // 失敗した方は空の一覧として扱う
+const tasks = tasksRes.data ?? []
 ```
+
+`.throwOnError()`を付けたクエリや、`fetch`のように失敗すると reject する処理をまとめるときは、`Promise.allSettled`が使えます。結果ごとに`status`が`'fulfilled'`か`'rejected'`かで分けられます。
 
 ### どちらを使うかの判断基準
 
-| 条件 | 使うべきAPI |
+| 条件 | 書き方 |
 |------|------------|
 | クエリ同士が独立している | `Promise.all` |
 | 後のクエリが前の結果に依存する | 直列のまま（`await`を順番に） |
-| 1つでも失敗したら画面全体をエラーにしたい | `Promise.all` |
-| 成功したデータだけでも表示したい | `Promise.allSettled` |
+| 1つでも失敗したら画面全体をエラーにしたい | `Promise.all` ＋ 各結果の`error`を確かめる（または`.throwOnError()`） |
+| 成功したデータだけでも表示したい | `Promise.all` ＋ 結果ごとに`error`を見て分ける（reject する処理なら`Promise.allSettled`） |
 
 ## 注意点・ハマりポイント
 
 - **依存関係のあるクエリは並列化できません**。例えば「ユーザー情報を取得してから、そのユーザーのチームIDで別テーブルを検索する」ような場合は直列のままにしてください
-- `Promise.all`は**1つの失敗で全体がreject**されます。個別にエラーを処理したい場合は`Promise.allSettled`を使いましょう
-- 並列化の効果は**3クエリ以上**で体感速度の差がはっきり出ます
+- Supabase のクエリは、失敗しても通常は**reject されず`error`に入る**ので、`Promise.all`が成功しても`error`を確かめます
+- 縮む時間は「遅い方から2番目以降のクエリの待ち時間」です。1つだけ極端に遅いクエリがあると、並列にしてもその時間は残ります
+- 一度にたくさん（数十本など）並べると、データベースの接続数や通信の上限に当たることがあります。数本ずつにとどめます
+
+## 使う場面と使わない場面
+
+- **使う場面**：1つの画面のために、互いに関係のないテーブルを2つ以上読むとき
+- **使わない場面**：前の結果（チームIDなど）を次の検索に使うとき。この場合は直列のままにするか、テーブルの結合（`select('*, teams(*)')`のような書き方）やデータベース側の関数（RPC）で1回の問い合わせにまとめる方が速くなります
 
 ## まとめ
 
-- 独立した複数の<Term>Supabase</Term>クエリは`Promise.all`で並列実行するだけで大幅に高速化できる
-- エラーを個別に処理したい場合は`Promise.allSettled`を使う
-- 3クエリ以上あるページでは特に効果が大きく、体感速度が明確に変わる
+- 独立した複数の<Term>Supabase</Term>クエリは`Promise.all`で並列に実行すると、待ち時間がいちばん遅いクエリ1つ分に近づく
+- Supabase のクエリは失敗しても通常は reject しないので、結果ごとに`error`を確かめる（全体を失敗にしたいなら`.throwOnError()`）
+- 前の結果を使うクエリは並列にできない。その場合は結合やRPCで問い合わせの回数を減らす
