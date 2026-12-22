@@ -20,27 +20,61 @@ const pages = [
   { href: "/tools/kaiso/releases/v3-1-0-64", label: "更新情報" },
 ];
 
-// リボンの「階層化」タブの道具 (v3.1.0.58〜。v3.1.0.59 で目的別のグループに並べ替え)
-const toolPages = [
-  { href: "/tools/kaiso/features/ribbon-editor", label: "リボンエディター" },
-  { href: "/tools/kaiso/features/command-launcher", label: "コマンド呼び出し" },
-  { href: "/tools/kaiso/features/window-tools", label: "ウィンドウの道具" },
-  { href: "/tools/kaiso/features/name-list", label: "名前定義の一覧" },
-  { href: "/tools/kaiso/features/formula-flow", label: "数式の流れ" },
-  { href: "/tools/kaiso/features/sheet-map", label: "シートの地図" },
-  { href: "/tools/kaiso/features/button-macros", label: "ボタンのマクロ" },
-  { href: "/tools/kaiso/features/cell-locks", label: "ロックしたセル" },
-  { href: "/tools/kaiso/features/hidden-ranges", label: "隠した行・列" },
-  { href: "/tools/kaiso/features/sheet-links", label: "シートのつながり" },
-  { href: "/tools/kaiso/features/tools", label: "便利な道具" },
-  { href: "/tools/kaiso/features/cell-slide", label: "範囲ずらし" },
-  { href: "/tools/kaiso/features/cell-color", label: "セルの色" },
-  { href: "/tools/kaiso/features/bookmark", label: "ブックマーク" },
-  { href: "/tools/kaiso/features/feedback", label: "ご意見・ご要望" },
+// リボンの「階層化」タブの道具。本物のリボンと同じグループ・順番・絵で並べる (2026-12-22 深見さんの要望)
+// 絵は public/tools/kaiso/ribbon-icons/ (アドインの RibbonIcons の案C。リボンエディター・範囲ずらしはリボンの写真から切り出し、セルの色は 3 色の札)
+const I = (name: string) => `/tools/kaiso/ribbon-icons/${name}.png`;
+const toolGroups = [
+  {
+    label: "VBA",
+    items: [
+      { href: "/tools/kaiso/features/ribbon-editor", label: "リボン\nエディター", icon: I("ribbonEditor") },
+      { href: "/tools/kaiso/features/button-macros", label: "ボタンの\nマクロ", icon: I("buttonMacros") },
+      { href: "/tools/kaiso/features/command-launcher", label: "コマンド\n呼び出し", icon: I("commandLauncher") },
+    ],
+  },
+  {
+    label: "ウィンドウ",
+    items: [{ href: "/tools/kaiso/features/window-tools", label: "ウィンドウ", icon: I("window") }],
+  },
+  {
+    label: "シートを見る",
+    items: [
+      { href: "/tools/kaiso/features/formula-flow", label: "数式の\n流れ", icon: I("formulaFlow") },
+      { href: "/tools/kaiso/features/sheet-map", label: "シートの\n地図", icon: I("sheetMap") },
+      { href: "/tools/kaiso/features/sheet-links", label: "シートの\nつながり", icon: I("sheetLinks") },
+      { href: "/tools/kaiso/features/name-list", label: "名前定義の\n一覧", icon: I("nameList") },
+      { href: "/tools/kaiso/features/tools#column-numbers", label: "列の\n番号", icon: I("columnNumbers") },
+      { href: "/tools/kaiso/features/cell-locks", label: "ロックした\nセル", icon: I("cellLocks") },
+      { href: "/tools/kaiso/features/hidden-ranges", label: "隠した\n行・列", icon: I("hiddenRanges") },
+    ],
+  },
+  {
+    label: "便利な道具",
+    items: [
+      { href: "/tools/kaiso/features/tools#events", label: "イベント", icon: I("events") },
+      { href: "/tools/kaiso/features/tools#range-image", label: "範囲を画像\nで保存", icon: I("rangeImage") },
+      { href: "/tools/kaiso/features/bookmark", label: "ブック\nマーク", icon: I("bookmark") },
+    ],
+  },
+  {
+    label: "セル操作",
+    items: [{ href: "/tools/kaiso/features/cell-slide", label: "範囲\nずらし", icon: I("cellSlide") }],
+  },
+  {
+    label: "セルの色",
+    items: [{ href: "/tools/kaiso/features/cell-color", label: "セルの色", icon: I("cellColor") }],
+  },
+  {
+    label: "ヘルプ",
+    items: [
+      { href: "/tools/kaiso/releases/v3-1-0-59#help-mode", label: "使い方\nモード", icon: I("helpMode") },
+      { href: "/tools/kaiso/features/feedback", label: "ご意見・\nご要望", icon: I("feedback") },
+    ],
+  },
 ];
 
 export function KaisoToolNav() {
-  return <KaisoNavLinks pages={pages} toolPages={toolPages} downloadUrl="https://yujifukami.github.io/IKI-Kaiso-VSTO/" />;
+  return <KaisoNavLinks pages={pages} toolGroups={toolGroups} downloadUrl="https://yujifukami.github.io/IKI-Kaiso-VSTO/" />;
 }
 
 export function KaisoImage({

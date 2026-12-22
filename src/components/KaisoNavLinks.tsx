@@ -5,6 +5,8 @@ import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
 
 type NavPage = { href: string; label: string };
+type ToolItem = NavPage & { icon: string };
+type ToolGroup = { label: string; items: ToolItem[] };
 
 // 今見ているページのボタンを塗りつぶして、どこを見ているか分かるようにする (2026-12-06 深見さんの要望)
 function isCurrent(pathname: string, href: string) {
@@ -59,6 +61,51 @@ function NavButton({
   );
 }
 
+// リボンの道具のボタン：本物のリボンのように、上に絵・下に名前 (2026-12-22 深見さんの要望)
+// 「便利な道具」のページの中の節 (#events など) へ行くボタンは、ページの場所だけで今の場所を決める
+function toolIsHere(pathname: string, href: string) {
+  return pathname.replace(/\/$/, "") === href.split("#")[0];
+}
+
+function ToolButton({
+  item,
+  isHere,
+  pending,
+  onGo,
+}: {
+  item: ToolItem;
+  isHere: boolean;
+  pending: boolean;
+  onGo: (href: string) => void;
+}) {
+  return (
+    <Link
+      href={item.href}
+      aria-current={isHere ? "page" : undefined}
+      title={item.label.replace("\n", "")}
+      onClick={(e) => {
+        if (e.metaKey || e.ctrlKey || e.shiftKey || e.button !== 0) return;
+        if (!isHere) onGo(item.href);
+      }}
+      className={
+        "group flex w-[4.25rem] flex-col items-center gap-1 rounded border px-1 pb-1 pt-1.5 text-center transition duration-150 ease-out sm:w-[4.75rem] " +
+        "focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-400 active:scale-95 " +
+        (isHere
+          ? "border-blue-500 bg-blue-100 text-blue-800 shadow-inner"
+          : pending
+            ? "animate-pulse border-blue-300 bg-blue-50 text-blue-700"
+            : "border-transparent text-gray-700 hover:-translate-y-0.5 hover:border-blue-300 hover:bg-blue-50 hover:text-blue-700 hover:shadow-sm")
+      }
+    >
+      <span className="flex h-8 w-8 items-center justify-center">
+        {/* eslint-disable-next-line @next/next/no-img-element */}
+        <img src={item.icon} alt="" width={32} height={32} className="max-h-8 max-w-8 object-contain" />
+      </span>
+      <span className={"whitespace-pre-line text-[11px] leading-[1.3] sm:text-xs " + (isHere ? "font-bold" : "font-medium")}>{item.label}</span>
+    </Link>
+  );
+}
+
 function DownloadButton({ url, className }: { url: string; className: string }) {
   // 外のサイト (配布ページ) へ行くボタン。ページのボタンと見間違えないよう、緑の枠と ↗ を付ける
   return (
@@ -78,7 +125,7 @@ function DownloadButton({ url, className }: { url: string; className: string }) 
   );
 }
 
-export function KaisoNavLinks({ pages, toolPages, downloadUrl }: { pages: NavPage[]; toolPages: NavPage[]; downloadUrl: string }) {
+export function KaisoNavLinks({ pages, toolGroups, downloadUrl }: { pages: NavPage[]; toolGroups: ToolGroup[]; downloadUrl: string }) {
   const pathname = usePathname() ?? "";
   const [pendingHref, setPendingHref] = useState<string | null>(null);
   // ページが変わったら「読み込み中」の印を消す
@@ -101,9 +148,26 @@ export function KaisoNavLinks({ pages, toolPages, downloadUrl }: { pages: NavPag
         {/* パソコン：右上に置く */}
         <DownloadButton url={downloadUrl} className="hidden shrink-0 sm:inline-flex" />
       </div>
-      <div className="mt-2 flex flex-wrap items-center gap-1.5 border-t border-gray-200 pt-2 sm:gap-2">
-        <span className="w-full px-1 text-xs font-medium text-gray-500 sm:w-auto">リボンの道具</span>
-        {toolPages.map(button)}
+      <div className="mt-2 border-t border-gray-200 pt-2">
+        <p className="mb-1.5 px-1 text-xs font-medium text-gray-500">リボンの道具（Excel の「階層化」タブと同じ並び。押すと使い方のページへ）</p>
+        <div className="flex flex-wrap gap-y-2 rounded-md border border-gray-200 bg-white py-1.5">
+          {toolGroups.map((g) => (
+            <div key={g.label} className="flex flex-col border-r border-gray-200 px-1 last:border-r-0">
+              <div className="flex flex-1 items-start gap-0.5">
+                {g.items.map((item) => (
+                  <ToolButton
+                    key={item.href}
+                    item={item}
+                    isHere={toolIsHere(pathname, item.href)}
+                    pending={pendingHref === item.href}
+                    onGo={setPendingHref}
+                  />
+                ))}
+              </div>
+              <p className="mt-1 text-center text-[11px] text-gray-500">{g.label}</p>
+            </div>
+          ))}
+        </div>
       </div>
       {/* スマートフォン：一番下に横いっぱいで置く */}
       <DownloadButton url={downloadUrl} className="mt-3 flex w-full sm:hidden" />
