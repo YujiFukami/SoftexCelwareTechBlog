@@ -162,7 +162,7 @@ export function KaisoNavLinks({ pages, toolGroups, downloadUrl }: { pages: NavPa
       </div>
       <div className="mt-2 border-t border-gray-200 pt-2">
         <div className="mb-1.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-1">
-          <p className="text-xs font-medium text-gray-500">リボンの道具（Excel の「階層化」タブと同じ並び。押すと使い方のページへ）</p>
+          <p className="text-xs font-medium text-gray-500">リボンの道具（Excel の「階層化」「階層化 DNA」タブと同じ並び。押すと使い方のページへ）</p>
           {/* 札の見方。札の色・字は src/lib/kaisoEditions.ts */}
           <Link href="/tools/kaiso/editions" className="inline-flex items-center gap-1.5 text-[11px] text-gray-500 hover:text-blue-700">
             <span className="inline-flex items-center gap-1">

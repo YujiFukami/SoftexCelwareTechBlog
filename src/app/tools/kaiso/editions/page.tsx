@@ -122,7 +122,7 @@ export default function KaisoEditionsPage() {
 
       <KaisoSection id="features" title="機能ごとの表">
         <p>
-          札の見方：<EditionBadges ids={["vsto"]} /> は{vsto.name}、<EditionBadges ids={["dna"]} /> は{dna.name}で使えることを示します。
+          札の見方：<EditionBadges ids={["vsto"]} /> は {vsto.name}、<EditionBadges ids={["dna"]} /> は {dna.name}で使えることを示します。
           両方で使える物には札が 2 つ並びます。
         </p>
         {editionGroups.map((g) => {
@@ -192,7 +192,7 @@ export default function KaisoEditionsPage() {
             リボンに「{vsto.tabName}」と「{dna.tabName}」の 2 つのタブが出ます。どちらのボタンも使えます。
           </li>
           <li>
-            キー（コマンド呼び出し・ブックマーク・範囲ずらし）は{vsto.name}が受けます。同じキーを 2 つの版が取り合わないようにするためです。
+            キー（コマンド呼び出し・ブックマーク・範囲ずらし）は {vsto.name}が受けます。同じキーを 2 つの版が取り合わないようにするためです。
           </li>
           <li>
             VBA から呼ぶ名前は、{vsto.name}が <code>{vsto.vbaName}</code>、{dna.name}が <code>{dna.vbaName}</code> です（

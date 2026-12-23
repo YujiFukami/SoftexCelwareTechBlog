@@ -127,7 +127,7 @@ export const editionFeatures: EditionFeature[] = [
     title: "更新の知らせ",
     group: "入れ方・更新・VBA",
     vsto: {},
-    dna: { note: "同じ Excel に VSTO 版がいないときだけ出す" },
+    dna: { note: "同じ Excel に VSTO 版が入っていないときだけ出す" },
   },
   {
     href: "/tools/kaiso/vba-api",

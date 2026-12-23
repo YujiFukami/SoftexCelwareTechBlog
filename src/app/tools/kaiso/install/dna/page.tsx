@@ -36,7 +36,7 @@ export default function KaisoInstallDnaPage() {
         <p>
           {dna.longName}は、<strong>xll ファイルを 1 つ置いて、Excel の［アドイン］で選ぶだけ</strong>で使えます。
           setup.exe も証明書の登録も要りません。会社の PC などでインストールしにくいときや、試しに使いたいときに向いています。
-          機能は{vsto.name}と同じです。
+          機能は {vsto.name}と同じです。
         </p>
       }
     >
@@ -155,7 +155,7 @@ export default function KaisoInstallDnaPage() {
           ]}
         />
         <p>
-          新しい版が出たときの知らせは、Excel を起動したときに出ます（同じ Excel に{vsto.name}も入っているときは、{vsto.name}の知らせだけが出ます）。
+          新しい版が出たときの知らせは、Excel を起動したときに出ます（同じ Excel に {vsto.name}も入っているときは、{vsto.name}の知らせだけが出ます）。
         </p>
       </KaisoSection>
 
