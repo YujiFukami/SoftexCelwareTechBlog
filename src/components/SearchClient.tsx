@@ -45,24 +45,18 @@ export default function SearchClient({ items }: { items: SearchItem[] }) {
   const [type, setType] = useState<"all" | SearchItemType>("all");
 
   const queryTerms = useMemo(() => normalizeQuery(query), [query]);
-  const results = useMemo(() => {
-    if (queryTerms.length === 0) return items.slice(0, 20);
+  const visibleResults = useMemo(() => {
+    // 種別の絞り込みを先にする（検索語が空のときも、選んだ種別の先頭20件を出す）
+    const candidates = type === "all" ? items : items.filter((item) => item.type === type);
+    if (queryTerms.length === 0) return candidates.slice(0, 20);
 
-    return items
+    return candidates
       .map((item) => ({ item, score: scoreItem(item, queryTerms) }))
-      .filter(({ item, score }) => {
-        if (score <= 0) return false;
-        return type === "all" || item.type === type;
-      })
+      .filter(({ score }) => score > 0)
       .sort((a, b) => b.score - a.score || a.item.title.localeCompare(b.item.title, "ja"))
       .slice(0, 80)
       .map(({ item }) => item);
   }, [items, queryTerms, type]);
-
-  const visibleResults =
-    queryTerms.length === 0 && type !== "all"
-      ? results.filter((item) => item.type === type)
-      : results;
 
   return (
     <div className="space-y-6">
