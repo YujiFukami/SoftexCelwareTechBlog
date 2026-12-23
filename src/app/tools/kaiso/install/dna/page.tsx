@@ -167,7 +167,7 @@ export default function KaisoInstallDnaPage() {
           ]}
         />
         <p>
-          一覧から名前も消したいときは、ファイルを消した後に［Excel アドイン］で階層化フォームにチェックを入れます。
+          一覧から名前も消したいときは、ファイルを消した後に［Excel アドイン］で「{dna.tabName}」にチェックを入れます。
           「見つかりません。一覧から削除しますか」と聞かれるので、［はい］を押します。
         </p>
       </KaisoSection>
