@@ -5,15 +5,23 @@ slug: "heatmap-weekday-hour"
 tags: ["Next.js", "React", "ヒートマップ", "可視化", "Tailwind CSS"]
 description: "HTMLテーブルとCSSだけで曜日×時間帯のヒートマップを描画。ライブラリ不要でコピペですぐ使えるコード付き。"
 date: "2026-04-15"
+updated: "2026-12-23"
 ---
 
 ## はじめに
 
 ダッシュボードや分析画面を作っていると、「曜日ごと・時間帯ごとの傾向を一目で把握したい」という要件に出会うことがありますよね。
 
-ヒートマップはそんな場面にぴったりの可視化手法ですが、D3.jsや<Term>Recharts</Term>などのライブラリを導入するほどでもない、というケースも多いのではないでしょうか。
+ヒートマップ（数値の大小を色の濃さで表す表）はそんな場面にぴったりの可視化手法ですが、D3.jsや<Term>Recharts</Term>などのライブラリを導入するほどでもない、というケースも多いのではないでしょうか。
 
-実は、**HTMLテーブルと背景色のグラデーションだけ**で、見栄えのよいヒートマップが作れます。外部ライブラリは一切不要で、Tailwind CSSがあればすぐに使えます。
+実は、**HTMLテーブルと背景色の濃淡だけ**で、見栄えのよいヒートマップが作れます。外部ライブラリは一切不要で、Tailwind CSSがあればすぐに使えます。この記事では、作業記録を「曜日×時間帯」で集計し、7行×24列の表に色を付けて表示するコンポーネントを、そのまま貼れる形で紹介します。
+
+**この記事の前提**
+
+- 対象：<Term>Next.js</Term>（App Router）や<Term>React</Term>の画面に、軽いヒートマップを1つ足したい人
+- 必要なもの：Next.js と Tailwind CSS が入ったプロジェクト。追加のライブラリはいりません
+- 動かす場所：コンポーネントのファイルを作り、表示したいページから読み込みます（手順は後述）
+- 確認した時期：2026年12月。React 19・Tailwind CSS v4 と Chrome で、架空のデータを使って表示を確かめています
 
 ## こんな場面で使えます
 
@@ -24,83 +32,153 @@ date: "2026-04-15"
 
 ## 実装コード
 
-### データの準備
+### そのまま動くコンポーネント
 
-まず、7曜日 x 24時間の2次元配列を用意して、データを集計します。
-
-```typescript
-// 7曜日 × 24時間 の2次元配列
-const heatmap: number[][] = Array.from({ length: 7 }, () => Array(24).fill(0))
-
-// 作業履歴からヒートマップデータを生成
-histories.forEach(h => {
-  const start = new Date(h.started_at)
-  const dayOfWeek = start.getDay()  // 0=日, 1=月, ...
-  const hour = start.getHours()
-  heatmap[dayOfWeek][hour] += h.duration_sec
-})
-```
-
-`getDay()` は日曜日が `0`、月曜日が `1` で返ってきます。これをそのまま配列のインデックスとして使えるので便利です。
-
-### 表示コンポーネント
-
-集計したデータをテーブルとして描画します。各セルの背景色の濃さでデータの大小を表現する仕組みです。
+集計と表示をまとめた、完全なコンポーネントです。データを渡さないときは、架空のサンプルデータで表示されます。
 
 ```tsx
-const DAY_LABELS = ['日', '月', '火', '水', '木', '金', '土']
-const maxVal = Math.max(...heatmap.flat())
+// components/WeekdayHourHeatmap.tsx
+type WorkLog = {
+  started_at: string // 開始日時（ISO形式の文字列）
+  duration_sec: number // 作業時間（秒）
+}
 
-// 色の濃さを計算（0〜1の範囲に正規化）
-const intensity = (val: number) => maxVal > 0 ? val / maxVal : 0
+// 架空のサンプルデータ（2026-12-07 は月曜日）
+const SAMPLE_LOGS: WorkLog[] = [
+  { started_at: '2026-12-07T09:10:00+09:00', duration_sec: 5400 }, // 月 9時台 1時間30分
+  { started_at: '2026-12-07T13:00:00+09:00', duration_sec: 3600 }, // 月 13時台 1時間
+  { started_at: '2026-12-08T10:30:00+09:00', duration_sec: 1800 }, // 火 10時台 30分
+  { started_at: '2026-12-09T09:05:00+09:00', duration_sec: 7200 }, // 水 9時台 2時間
+  { started_at: '2026-12-10T15:20:00+09:00', duration_sec: 2700 }, // 木 15時台 45分
+  { started_at: '2026-12-11T09:00:00+09:00', duration_sec: 10800 }, // 金 9時台 3時間
+  { started_at: '2026-12-13T21:00:00+09:00', duration_sec: 1200 }, // 日 21時台 20分
+]
+
+const DAY_LABELS = ['日', '月', '火', '水', '木', '金', '土']
+const WEEKDAY_INDEX: Record<string, number> = { Sun: 0, Mon: 1, Tue: 2, Wed: 3, Thu: 4, Fri: 5, Sat: 6 }
+
+// 日本時間での「曜日」と「時」を取り出す（サーバーでもブラウザでも同じ結果にするため）
+const tokyoFormatter = new Intl.DateTimeFormat('en-US', {
+  timeZone: 'Asia/Tokyo',
+  weekday: 'short',
+  hour: 'numeric',
+  hourCycle: 'h23',
+})
+
+function getTokyoDayAndHour(date: Date) {
+  const parts = tokyoFormatter.formatToParts(date)
+  const weekday = parts.find(p => p.type === 'weekday')?.value ?? 'Sun'
+  const hour = Number(parts.find(p => p.type === 'hour')?.value ?? 0)
+  return { dayOfWeek: WEEKDAY_INDEX[weekday], hour }
+}
+
+// 7曜日 × 24時間 の2次元配列に、作業時間（秒）を足し込む
+function buildHeatmap(logs: WorkLog[]): number[][] {
+  const heatmap: number[][] = Array.from({ length: 7 }, () => Array(24).fill(0))
+  logs.forEach(log => {
+    const { dayOfWeek, hour } = getTokyoDayAndHour(new Date(log.started_at))
+    heatmap[dayOfWeek][hour] += log.duration_sec
+  })
+  return heatmap
+}
 
 // 秒数を「○時間○分」形式に変換
-const formatTime = (sec: number) => {
+function formatTime(sec: number) {
   const h = Math.floor(sec / 3600)
   const m = Math.floor((sec % 3600) / 60)
   return `${h}時間${m}分`
 }
 
-<div className="overflow-x-auto">
-  <table className="w-full text-xs border-collapse">
-    <thead>
-      <tr>
-        <th className="w-8"></th>
-        {Array.from({ length: 24 }, (_, i) => (
-          <th key={i} className="px-0.5 py-1 text-gray-500 font-normal">
-            {i}
-          </th>
-        ))}
-      </tr>
-    </thead>
-    <tbody>
-      {DAY_LABELS.map((day, di) => (
-        <tr key={di}>
-          <td className="text-gray-600 font-medium pr-1 text-right">{day}</td>
-          {heatmap[di].map((val, hi) => (
-            <td
-              key={hi}
-              className="p-0.5"
-              title={`${day}曜 ${hi}時台: ${formatTime(val)}`}
-            >
-              <div
-                className="w-full aspect-square rounded-sm"
-                style={{
-                  backgroundColor: val > 0
-                    ? `rgba(59, 130, 246, ${0.15 + intensity(val) * 0.85})`
-                    : '#f3f4f6',
-                }}
-              />
-            </td>
+export default function WeekdayHourHeatmap({ logs = SAMPLE_LOGS }: { logs?: WorkLog[] }) {
+  const heatmap = buildHeatmap(logs)
+  const maxVal = Math.max(...heatmap.flat())
+
+  // 色の濃さを計算（0〜1の範囲に正規化）
+  const intensity = (val: number) => (maxVal > 0 ? val / maxVal : 0)
+
+  return (
+    <div className="overflow-x-auto">
+      <table className="w-full min-w-[640px] table-fixed text-xs border-collapse">
+        <thead>
+          <tr>
+            <th className="w-8"></th>
+            {Array.from({ length: 24 }, (_, i) => (
+              <th key={i} className="px-0.5 py-1 text-gray-500 font-normal">
+                {i}
+              </th>
+            ))}
+          </tr>
+        </thead>
+        <tbody>
+          {DAY_LABELS.map((day, di) => (
+            <tr key={di}>
+              <td className="text-gray-600 font-medium pr-1 text-right">{day}</td>
+              {heatmap[di].map((val, hi) => (
+                <td key={hi} className="p-0.5" title={`${day}曜 ${hi}時台: ${formatTime(val)}`}>
+                  <div
+                    className="w-full aspect-square rounded-sm"
+                    style={{
+                      backgroundColor:
+                        val > 0 ? `rgba(59, 130, 246, ${0.15 + intensity(val) * 0.85})` : '#f3f4f6',
+                    }}
+                  />
+                </td>
+              ))}
+            </tr>
           ))}
-        </tr>
-      ))}
-    </tbody>
-  </table>
-</div>
+        </tbody>
+      </table>
+    </div>
+  )
+}
 ```
 
-ポイントは `rgba(59, 130, 246, ...)` の部分です。Tailwindのblue-500に相当する色を使い、透明度（alpha値）でデータの大きさを表現しています。
+### 動かし方
+
+1. 上のコードを `components/WeekdayHourHeatmap.tsx` として保存します（置き場所はプロジェクトに合わせて変えてかまいません）
+2. 表示したいページで読み込みます
+
+```tsx
+// app/heatmap/page.tsx
+import WeekdayHourHeatmap from '@/components/WeekdayHourHeatmap'
+
+export default function Page() {
+  return (
+    <main className="p-6">
+      <h1 className="mb-4 font-bold">曜日×時間帯の作業時間</h1>
+      <WeekdayHourHeatmap />
+    </main>
+  )
+}
+```
+
+`@/components/...` の書き方は、`tsconfig.json` に `@/*` の別名を設定している場合です（`create-next-app` の初期設定ならそのまま使えます）。設定していない場合は、相対パスで読み込んでください。
+
+`npm run dev` で `http://localhost:3000/heatmap` を開くと、7行×24列のマス目が表示されます。サンプルデータでは、月・水・金の9時台、月の13時台、火の10時台、木の15時台、日の21時台のマスが青くなり、いちばん長い「金曜9時台（3時間）」がもっとも濃くなれば成功です。マスにマウスを乗せると「金曜 9時台: 3時間0分」のように値が出ます。
+
+本番では、データベースから取り出した記録を `logs` に渡します。
+
+```tsx
+<WeekdayHourHeatmap logs={workLogs} />
+```
+
+### 集計のしくみ
+
+まず、7曜日×24時間の2次元配列（表の形の配列）を0で埋めて用意し、記録1件ごとに「何曜日の何時台か」を求めて、その場所に作業時間（秒）を足し込みます。
+
+曜日は日曜日を `0`、月曜日を `1` …土曜日を `6` とし、これをそのまま配列の行番号として使います。JavaScript の `getDay()` と同じ番号の付け方なので、表の1行目が日曜日になります。
+
+曜日と時を取り出すのに `getDay()`・`getHours()` ではなく `Intl.DateTimeFormat` で日本時間（`Asia/Tokyo`）を指定しているのは、Next.js ではコンポーネントがサーバーで描画されることがあるためです。`getDay()` や `getHours()` は**動いているコンピューターの時刻帯**で計算するので、時刻帯が UTC（協定世界時）のサーバーで描画すると、日本時間から9時間ずれた場所に色が付きます。たとえば日本時間の月曜9時30分（UTCでは月曜0時30分）の記録が、「月曜0時台」に入ってしまいます。時刻帯を明示しておけば、サーバーでもブラウザでも同じ結果になります。
+
+### 色の付け方
+
+各マスの背景色は、`rgba(59, 130, 246, 透明度)` で決めています。`59, 130, 246` は Tailwind の blue-500 に相当する青で、透明度（alpha値）でデータの大きさを表します。
+
+- いちばん大きい値を1として、各マスの値を0〜1に換算します（`intensity`）
+- 透明度は `0.15 + intensity × 0.85` です。値が小さくても最低0.15の濃さがあるので、「少しだけある」マスも見分けられます
+- 値が0のマスは、薄いグレー（`#f3f4f6`）にします
+
+表には `table-fixed` を付けて、24列の幅をそろえています。これがないと、列の幅が見出しの数字の桁数（`9` と `10` など）に引っ張られて、マスの大きさがばらつきます。
 
 ## 使い方・カスタマイズ
 
@@ -113,18 +191,27 @@ const formatTime = (sec: number) => {
 | **ゼロ値の色** | `#f3f4f6` | `#ffffff` で白、`#e5e7eb` でやや濃いグレー |
 | **セル形状** | `aspect-square` | `h-4` などで固定高さにも変更可能 |
 | **集計単位** | `duration_sec` の加算部分 | `+= 1` にすれば回数カウントに |
+| **時刻帯** | `timeZone: 'Asia/Tokyo'` | 海外拠点のデータなら、その地域の時刻帯に |
 
 色をブランドカラーに変えたい場合は、RGB値を差し替えるだけでOKです。
 
 ## 注意点・ハマりポイント
 
 - **24時間すべて表示する**: データがない時間帯もグレー（`#f3f4f6`）で表示しましょう。空欄にすると全体像がつかめなくなります
-- **`title` 属性でツールチップ**: ホバーで詳細値を確認できます。別途ツールチップライブラリを入れる必要はありません
-- **スマホ対応**: `overflow-x-auto` を忘れずに。24列のテーブルはスマホでは横スクロールが必要です
+- **`title` 属性でツールチップ**: ホバーで詳細値を確認できます。別途ツールチップライブラリを入れる必要はありません。ただし、スマホではホバーができないため値は見られません。スマホで数値を見せたい場合は、表の下に合計を出すなどの工夫が必要です
+- **スマホ対応**: 24列の表はスマホの幅には収まりません。表に `min-w-[640px]` で最低幅を付け、外側の `overflow-x-auto` で横スクロールさせています。最低幅がないと、横スクロールにならずにマスが小さく押しつぶされます
 - **`aspect-square` の効果**: セルを正方形に保つことで、GitHubの草グラフのような見た目になります
+- **長い作業は開始時刻のマスにまとめて入る**: このコードは、作業時間をすべて「開始した時間帯」に足します。9時から3時間続いた作業も、9時台のマスに3時間として入ります。時間帯ごとの在席状況を正確に見たい場合は、作業を1時間ごとに区切ってから、それぞれのマスに足す処理が必要です
+- **時刻の文字列には時刻帯を付ける**: `'2026-12-07T09:10:00'` のように時刻帯の付かない文字列は、動いているコンピューターの時刻帯の時刻として読まれます。データベースから受け取る値は、`Z` や `+09:00` の付いた形にしておくと安全です
+
+## 使う場面／使わない場面
+
+- **使う場面**：1週間分の傾向を「曜日×時間帯」で一目で見たいとき。データの件数が数千件程度までで、ブラウザやサーバーでそのまま集計できるとき
+- **使わない場面**：ズーム・凡例の切り替え・期間の絞り込みなど、操作できるグラフが必要なときは、<Term>Recharts</Term>などのグラフライブラリの方が早く作れます。記録が数十万件あるような場合は、データベース側で曜日と時ごとに集計してから、結果（7×24の数値）だけを渡す方が軽くなります
 
 ## まとめ
 
 - **ライブラリ不要**で、HTMLテーブル + Tailwind CSSだけでヒートマップが作れる
 - `rgba()` の透明度を使って色の濃淡を表現するシンプルな仕組み
+- 曜日と時は時刻帯を指定して取り出すと、サーバーで描画しても日本時間のマスに入る
 - 集計ロジックを差し替えれば、作業時間以外にもアクセスログや注文データなど様々なデータに応用可能

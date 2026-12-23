@@ -3,71 +3,234 @@ title: "Next.js + Supabaseで自動保存を実装するパターン（localStor
 category: "nextjs"
 slug: "auto-save-pattern"
 tags: ["Supabase", "React", "自動保存", "localStorage", "UX"]
-description: "保存ボタン不要の自動保存パターン。SupabaseとlocalStorageの使い分けと楽観的更新の実装方法を解説。"
+description: "保存ボタン不要の自動保存パターン。SupabaseとlocalStorageの使い分け、楽観的更新と失敗時の戻し方、localStorageをSSRで壊さない読み込み方を解説。"
 date: "2026-04-15"
+updated: "2026-12-23"
 ---
 
 ## はじめに
 
 設定画面で値を変更するたびに「保存」ボタンを押す必要がある...これ、ちょっと面倒に感じたことはありませんか？
 
-最近のWebアプリでは、変更を即座に自動保存する**保存ボタン不要**のUIが主流になっています。ユーザーが値を変えた瞬間にデータベースに保存され、完了のフィードバックが表示される、というパターンです。
+最近のWebアプリでは、変更を即座に自動保存する**保存ボタン不要**のUIがよく使われます。ユーザーが値を変えた瞬間にデータベースに保存され、完了のフィードバックが表示される、というパターンです。
 
-この記事では、<Term>Supabase</Term>への自動保存と<Term>localStorage</Term>への自動保存、そしてこの2つを**併用する場合の設計指針**を紹介します。
+この記事では、<Term>Supabase</Term>への自動保存と<Term>localStorage</Term>への自動保存、そしてこの2つを**併用する場合の設計指針**を紹介します。保存に失敗したときに画面を元に戻す方法と、localStorage をサーバー側の描画で壊さない読み込み方も扱います。
+
+**この記事の前提**
+
+- 対象：<Term>Next.js</Term>（App Router）と Supabase で、設定画面やプロフィール画面を作っている人
+- 必要なもの：Next.js 13 以降、`@supabase/supabase-js` 2系（ブラウザ用のクライアントは `@supabase/ssr` で作る想定）、ログイン済みのユーザー
+- 動かす場所：コードはすべて `'use client'` を付けたクライアントコンポーネントに書きます。表の作成と権限の設定は Supabase の SQL Editor で行います
+- 確認した時期：2026年12月。Supabase に実際につないだ動作確認はしていない、設計パターンとしての説明です
 
 ## こんな場面で使えます
 
-- ユーザー設定画面（デフォルト作業、表示設定など）
+- ユーザー設定画面（最初に選ばれる作業、表示設定など）
 - プロフィール編集画面
 - トグルスイッチやセレクトボックスなど、操作のたびに即反映したい項目
-- デバイス固有のカスタマイズ（メッセージ文面、背景色など）
+- デバイス固有のカスタマイズ（あいさつの文面、背景色など）
 
 ## 実装コード
 
 ### パターン1: Supabase自動保存（楽観的更新）
 
-「楽観的更新」とは、データベースの応答を待たずに先にUIを更新する手法です。ユーザーの体感速度が大きく向上します。
+「楽観的更新」とは、データベースの応答を待たずに先に画面を更新する手法です。保存の往復（数百ミリ秒かかることもあります）を待たずに画面が変わるので、ユーザーは待たされたと感じにくくなります。そのかわり、保存に失敗したときは画面を元の値に戻す必要があります。
+
+<figure>
+  <img src="/articles/nextjs/auto-save-pattern/optimistic-update-timeline.png" alt="楽観的更新の時間の流れ。操作の直後に画面が変わり、保存の結果が返ってきたら、成功ならそのまま、失敗なら元の値に戻してエラーを出す" />
+  <figcaption>楽観的更新では、画面を先に変えてから保存します。結果が返ってきたら、成功ならそのまま、失敗なら元の値に戻します（時間は説明用の目安）。</figcaption>
+</figure>
 
 ```tsx
-const [saving, setSaving] = useState(false)
+const saveSetting = async (field: string, value: string | boolean) => {
+  const previous = settings[field]
 
-const handleChange = async (field: string, value: string | boolean) => {
-  // 1. UIを即座に更新（楽観的更新）
+  // 1. 画面を先に更新する（楽観的更新）
   setSettings(prev => ({ ...prev, [field]: value }))
 
-  // 2. DBに保存
+  // 2. DBに保存する
   setSaving(true)
   const { error } = await supabase
     .from('user_settings')
-    .upsert({ user_id: userId, [field]: value })
-
+    .upsert({ user_id: userId, [field]: value }, { onConflict: 'user_id' })
   setSaving(false)
 
   if (error) {
-    // 保存失敗時はUIを戻す（またはエラー表示）
-    console.error(error)
+    // 3. 失敗したら画面を元の値に戻し、エラーを伝える
+    setSettings(prev => ({ ...prev, [field]: previous }))
+    setErrorMessage('保存できませんでした。通信状態を確かめて、もう一度変更してください')
   }
 }
 ```
 
-`upsert` はレコードが存在すれば更新、なければ挿入する操作（`INSERT ... ON CONFLICT UPDATE`）です。レコードの有無を気にせず使えるので、設定の保存には最適です。
+`upsert` はレコードが存在すれば更新、なければ挿入する操作で、SQL の `INSERT ... ON CONFLICT ... DO UPDATE` にあたります。レコードの有無を気にせず使えるので、設定の保存に向いています。
+
+`onConflict: 'user_id'` は「`user_id` が同じ行があれば、それを更新する」という指定です。`user_id` が主キーなら省略できますが、主キーが別の列（`id` など）のときは、`user_id` に一意制約を付けたうえでこの指定が必要です。
+
+渡した列だけが更新され、ほかの列はそのまま残ります。ただし最初の1回は行が新しく作られるので、渡していない列には既定値が入ります。既定値のない必須の列があると、最初の保存が失敗します。
 
 ### パターン2: localStorage自動保存
 
-メッセージの文面や色設定など、デバイスごとに異なる値は<Term>localStorage</Term>に保存します。
+あいさつの文面や色設定など、デバイスごとに異なる値は<Term>localStorage</Term>に保存します。
 
 ```tsx
-const [message, setMessage] = useState(() =>
-  localStorage.getItem('rakulog-clock-in-msg') ?? 'おはようございます！'
-)
+const DEFAULT_GREETING = 'おはようございます！'
+const [greeting, setGreeting] = useState(DEFAULT_GREETING)
 
-const handleMessageChange = (val: string) => {
-  setMessage(val)
-  localStorage.setItem('rakulog-clock-in-msg', val)
+// 画面が表示された後で、保存してある値を読み込む
+useEffect(() => {
+  const saved = localStorage.getItem('myapp-greeting-msg')
+  if (saved !== null) setGreeting(saved)
+}, [])
+
+const handleGreetingChange = (val: string) => {
+  setGreeting(val)
+  localStorage.setItem('myapp-greeting-msg', val)
 }
 ```
 
-`useState(() => ...)` の関数形式で初期値を設定しています。これにより、SSR（サーバーサイドレンダリング）時に<Term>localStorage</Term>にアクセスしてエラーになるのを防ぎます。
+`localStorage` はブラウザにしかない機能です。Next.js では `'use client'` を付けたコンポーネントも、最初の HTML を作るためにサーバー側で一度描画されます（SSR、サーバーサイドレンダリング）。そのため、描画中に `localStorage` を読むと、サーバー側で `localStorage is not defined` のエラーになります。
+
+`useState(() => localStorage.getItem(...))` のように初期値の関数の中で読んでも、その関数はサーバー側の描画でも実行されるので、このエラーは防げません。`typeof window` で分けて読む方法もありますが、サーバーとブラウザで最初の表示が食い違い、ハイドレーション（サーバーで作った HTML にブラウザ側の React をつなぐ処理）のずれの警告が出ます。
+
+上のコードのように、まず既定値で表示し、`useEffect` の中で読み込むのが安全です。`useEffect` はブラウザでしか実行されません。代わりに、読み込むまでの一瞬だけ既定値が見えます。
+
+## 完全な使用例
+
+ここまでの2つを1つの設定画面にまとめた例です。表を作る SQL と、クライアントコンポーネントの全体を載せます。
+
+### 1. 表と権限を作る（SQL Editor）
+
+```sql
+create table public.user_settings (
+  user_id uuid primary key references auth.users (id) on delete cascade,
+  show_end_message boolean not null default true,
+  default_task text not null default '事務作業'
+);
+
+alter table public.user_settings enable row level security;
+
+create policy "本人の設定を読む" on public.user_settings
+  for select using (auth.uid() = user_id);
+create policy "本人の設定を作る" on public.user_settings
+  for insert with check (auth.uid() = user_id);
+create policy "本人の設定を変える" on public.user_settings
+  for update using (auth.uid() = user_id) with check (auth.uid() = user_id);
+```
+
+`upsert` は、行が無ければ挿入、あれば更新なので、<Term>RLS</Term> では select・insert・update の3つを許可しておきます。どれかが無いと、保存が権限エラーで失敗します。
+
+### 2. 設定画面のコンポーネント
+
+`app/settings/SettingsForm.tsx` などに置き、ログイン済みユーザーの ID を `userId` として渡します。
+
+```tsx
+'use client'
+
+import { useEffect, useState } from 'react'
+import { createBrowserClient } from '@supabase/ssr'
+
+const supabase = createBrowserClient(
+  process.env.NEXT_PUBLIC_SUPABASE_URL!,
+  process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!
+)
+
+type Settings = {
+  show_end_message: boolean
+  default_task: string
+}
+
+const DEFAULT_SETTINGS: Settings = { show_end_message: true, default_task: '事務作業' }
+const DEFAULT_GREETING = 'おはようございます！'
+const GREETING_KEY = 'myapp-greeting-msg'
+
+export default function SettingsForm({ userId }: { userId: string }) {
+  const [settings, setSettings] = useState<Settings>(DEFAULT_SETTINGS)
+  const [saving, setSaving] = useState(false)
+  const [errorMessage, setErrorMessage] = useState('')
+  const [greeting, setGreeting] = useState(DEFAULT_GREETING)
+
+  // Supabase から設定を読み込む（まだ行が無ければ既定値のまま）
+  useEffect(() => {
+    supabase
+      .from('user_settings')
+      .select('show_end_message, default_task')
+      .eq('user_id', userId)
+      .maybeSingle()
+      .then(({ data }) => {
+        if (data) setSettings(data)
+      })
+  }, [userId])
+
+  // localStorage から、この端末だけの設定を読み込む
+  useEffect(() => {
+    const saved = localStorage.getItem(GREETING_KEY)
+    if (saved !== null) setGreeting(saved)
+  }, [])
+
+  const saveSetting = async <K extends keyof Settings>(field: K, value: Settings[K]) => {
+    const previous = settings[field]
+    setErrorMessage('')
+    setSettings(prev => ({ ...prev, [field]: value }))
+
+    setSaving(true)
+    const { error } = await supabase
+      .from('user_settings')
+      .upsert({ user_id: userId, [field]: value }, { onConflict: 'user_id' })
+    setSaving(false)
+
+    if (error) {
+      setSettings(prev => ({ ...prev, [field]: previous }))
+      setErrorMessage('保存できませんでした。通信状態を確かめて、もう一度変更してください')
+    }
+  }
+
+  const handleGreetingChange = (val: string) => {
+    setGreeting(val)
+    localStorage.setItem(GREETING_KEY, val)
+  }
+
+  return (
+    <div className="space-y-4">
+      <label className="flex items-center gap-2">
+        <input
+          type="checkbox"
+          checked={settings.show_end_message}
+          onChange={e => saveSetting('show_end_message', e.target.checked)}
+        />
+        終了メッセージを表示する
+      </label>
+
+      <label className="flex items-center gap-2">
+        最初に選ぶ作業
+        <select
+          value={settings.default_task}
+          onChange={e => saveSetting('default_task', e.target.value)}
+        >
+          <option value="事務作業">事務作業</option>
+          <option value="外回り">外回り</option>
+        </select>
+      </label>
+
+      <label className="block">
+        あいさつの文面（この端末だけ）
+        <input value={greeting} onChange={e => handleGreetingChange(e.target.value)} />
+      </label>
+
+      {saving && <span className="text-sm text-gray-400">保存中...</span>}
+      {errorMessage && <p className="text-sm text-red-600">{errorMessage}</p>}
+    </div>
+  )
+}
+```
+
+環境変数の名前は、Supabase のプロジェクトの設定に合わせて変えてください。新しく作ったプロジェクトでは、anon key の代わりに publishable key を使う場合があります。
+
+動かしたら、次の3つを確かめます。
+
+- チェックやセレクトを変えると、すぐに画面が変わり、Supabase の Table Editor で `user_settings` の行が更新されている
+- 開発者ツールの Network タブで通信をオフラインにして変更すると、いったん変わった画面が元に戻り、赤いエラー文が出る
+- あいさつの文面を変えてページを再読み込みすると、同じ端末では文面が残り、別のブラウザでは既定値のまま
 
 ## 使い方・カスタマイズ
 
@@ -77,20 +240,20 @@ const handleMessageChange = (val: string) => {
 
 | 保存先 | 用途 | 例 |
 |---|---|---|
-| **Supabase** | ユーザー共通（別デバイスでも反映したい） | デフォルト開始作業、表示設定 |
-| **localStorage** | デバイス固有 / 見た目のカスタマイズ | メッセージ文面、背景色、文字色 |
+| **Supabase** | ユーザー共通（別デバイスでも反映したい） | 最初に選ぶ作業、表示設定 |
+| **localStorage** | デバイス固有 / 見た目のカスタマイズ | あいさつの文面、背景色、文字色 |
 
 迷ったときは「別のデバイスでログインしたときにも同じ設定がいいか？」と考えてみましょう。Yesなら <Term>Supabase</Term>、Noなら<Term>localStorage</Term>です。
 
 ### localStorageのキー命名規則
 
-キー名が衝突しないように、アプリ名をプレフィックスにつけるのがおすすめです。
+キー名が衝突しないように、アプリ名をプレフィックスにつけるのがおすすめです。同じドメインで動くほかの画面やライブラリも、同じ localStorage を使うためです。
 
-```
+```text
 {アプリ名}-{機能}-{項目}
 ```
 
-例: `rakulog-clock-in-msg`, `rakulog-clock-in-bg`, `rakulog-show-end-msg`
+例: `myapp-greeting-msg`, `myapp-greeting-bg`, `myapp-show-end-msg`
 
 ### 保存中インジケータを表示する
 
@@ -104,12 +267,20 @@ const handleMessageChange = (val: string) => {
 
 ## 注意点・ハマりポイント
 
-- **楽観的更新の失敗時**: 保存に失敗した場合、UIを元に戻す処理（ロールバック）を入れないと、画面とデータベースの状態が不一致になります
-- **SSR対策**: `localStorage` はブラウザ専用APIです。`useState(() => ...)` の遅延初期化を使うか、`useEffect` 内でアクセスしてください
-- **連打対策**: ユーザーが高速に値を変更する場合、リクエストが大量に飛ぶ可能性があります。`debounce`（一定時間入力を待ってから送信）を導入すると効果的です
+- **楽観的更新の失敗時**: 保存に失敗した場合、画面を元に戻す処理（ロールバック）を入れないと、画面とデータベースの状態が食い違います。上の例では、変更前の値を `previous` に取っておいて戻しています
+- **SSR対策**: `localStorage` はブラウザ専用の機能です。描画中や `useState` の初期値の関数では読まず、`useEffect` の中で読んでください
+- **連続した変更**: 同じ項目を素早く何度も変えると、リクエストが大量に飛び、返ってくる順番が入れ替わることもあります。文字入力のように連続で変わる項目は、<Term>debounce</Term>（入力が止まってから一定時間後に1回だけ送る）を入れると、送る回数も順番の入れ替わりも減らせます
+- **保存中の表示**: 上の例の `saving` は画面全体で1つです。複数の項目を同時に保存すると、先に終わった保存で「保存中...」が消えます。気になる場合は、保存中の件数を数えるなどして調整します
+
+## 使う場面／使わない場面
+
+- 向いている：1項目ずつ独立した設定（トグル、セレクト、短い文字）で、間違えてもすぐ直せるもの
+- 向かない：複数の項目をそろえて確定させたいフォーム（住所の一式、申込内容など）。途中の状態が保存されてしまうので、保存ボタンでまとめて送る方が安全です
+- 向かない：金額や権限など、保存の失敗や取り消しが大きな問題になる項目。保存の結果を確かめてから画面を変える方が分かりやすくなります
 
 ## まとめ
 
-- 自動保存は**楽観的更新**で実装すると体感速度が向上する
+- 自動保存は**楽観的更新**で実装すると、操作のたびに待たされない画面になる。失敗したときは元の値に戻す
 - <Term>Supabase</Term>と<Term>localStorage</Term>は「別デバイスでも同じ設定が必要か？」で使い分ける
-- `upsert` + `saving` ステートで、シンプルかつ確実な自動保存が実現できる
+- `upsert` は `onConflict` で重複の判定に使う列を指定し、RLS では select・insert・update を許可する
+- localStorage は `useEffect` の中で読むと、サーバー側の描画でエラーにならない

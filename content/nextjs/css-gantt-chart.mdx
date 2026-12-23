@@ -5,13 +5,21 @@ slug: "css-gantt-chart"
 tags: ["Next.js", "CSS", "ガントチャート", "タイムライン", "React"]
 description: "外部ライブラリなしでCSSのパーセント指定だけでタイムライン表示を実装。作業履歴の時系列表示に最適です。"
 date: "2026-04-15"
+updated: "2026-12-23"
 ---
 
 ## はじめに
 
 作業履歴やスケジュールをタイムライン形式で表示したいとき、ガントチャート系のライブラリを導入するのは少し大げさに感じることがありますよね。
 
-実は、**CSSの`left`と`width`をパーセントで指定するだけ**で、シンプルなタイムライン（ガントチャート）が描画できます。ライブラリのバンドルサイズを気にする必要もなく、デザインも自由にカスタマイズできます。
+実は、**CSSの`left`と`width`をパーセントで指定するだけ**で、シンプルなタイムライン（ガントチャート）が描画できます。ライブラリのバンドルサイズ（画面と一緒に読み込まれるプログラムの量）を気にする必要もなく、デザインも自由にカスタマイズできます。この記事では、1日の作業記録を横棒で並べるコンポーネントを、そのまま貼れる形で紹介します。
+
+**この記事の前提**
+
+- 対象：<Term>Next.js</Term>や<Term>React</Term>の画面に、1日分の作業やスケジュールを横棒で並べたい人
+- 必要なもの：Next.js（または React）と Tailwind CSS。追加のライブラリはいりません
+- 動かす場所：コンポーネントのファイルを作り、表示したいページから読み込みます（手順は後述）
+- 確認した時期：2026年12月。React 19・Tailwind CSS v4 と Chrome で、架空のデータを使って表示を確かめています
 
 ## こんな場面で使えます
 
@@ -22,79 +30,188 @@ date: "2026-04-15"
 
 ## 実装コード
 
-### 時間範囲とバー位置の計算
+### そのまま動くコンポーネント
 
-まず、タイムラインの表示範囲と各バーの位置をパーセントで計算します。
+時間範囲の計算、時間軸、グリッド線、作業バーまでをまとめた、完全なコンポーネントです。データを渡さないときは、架空の1日分の作業記録で表示されます。
 
 ```tsx
-// 時間範囲の計算
-const clockIn = parseTime(workDay.clock_in)   // 時刻を「分」に変換（例: 9:30 → 570）
-const clockOut = parseTime(workDay.clock_out)  // 時刻を「分」に変換（例: 18:00 → 1080）
-const rangeStart = Math.floor(clockIn / 60) * 60   // 開始時間を切り捨て（570 → 540 = 9:00）
-const rangeEnd = Math.ceil(clockOut / 60) * 60      // 終了時間を切り上げ（1080 → 1080 = 18:00）
-const totalRange = rangeEnd - rangeStart             // 表示範囲の合計分数
+// components/DayTimeline.tsx
+type WorkDay = {
+  clock_in: string // 出勤時刻 "HH:mm"
+  clock_out: string // 退勤時刻 "HH:mm"
+}
 
-// 各バーの位置計算（パーセント）
-const leftPct = ((startMin - rangeStart) / totalRange) * 100
-const widthPct = ((endMin - startMin) / totalRange) * 100
+type TaskLog = {
+  id: string
+  task_name: string
+  start: string // 開始時刻 "HH:mm"
+  end: string // 終了時刻 "HH:mm"
+  color?: string
+}
+
+// 架空のサンプルデータ（ある1日の作業記録）
+const SAMPLE_DAY: WorkDay = { clock_in: '09:30', clock_out: '18:00' }
+const SAMPLE_TASKS: TaskLog[] = [
+  { id: 't1', task_name: '朝礼', start: '09:30', end: '09:45', color: '#10B981' },
+  { id: 't2', task_name: '資料作成', start: '09:45', end: '12:00' },
+  { id: 't3', task_name: '昼休憩', start: '12:00', end: '13:00', color: '#9CA3AF' },
+  { id: 't4', task_name: '打ち合わせ', start: '13:00', end: '14:30', color: '#F59E0B' },
+  { id: 't5', task_name: '電話対応', start: '14:30', end: '14:40', color: '#EF4444' },
+  { id: 't6', task_name: '資料作成', start: '14:40', end: '18:00' },
+]
+
+// "09:30" → 570（0時からの分数）
+function parseTime(hhmm: string): number {
+  const [h, m] = hhmm.split(':').map(Number)
+  return h * 60 + m
+}
+
+// 95 → "1時間35分"
+function formatDuration(min: number): string {
+  const h = Math.floor(min / 60)
+  const m = min % 60
+  return h > 0 ? `${h}時間${m}分` : `${m}分`
+}
+
+export default function DayTimeline({
+  workDay = SAMPLE_DAY,
+  tasks = SAMPLE_TASKS,
+}: {
+  workDay?: WorkDay
+  tasks?: TaskLog[]
+}) {
+  // 時間範囲の計算
+  const clockIn = parseTime(workDay.clock_in) // 例: 9:30 → 570
+  const clockOut = parseTime(workDay.clock_out) // 例: 18:00 → 1080
+  const rangeStart = Math.floor(clockIn / 60) * 60 // 切り捨て（570 → 540 = 9:00）
+  const rangeEnd = Math.ceil(clockOut / 60) * 60 // 切り上げ（1080 → 1080 = 18:00）
+  const totalRange = rangeEnd - rangeStart // 表示範囲の合計分数（540分）
+
+  // 時刻（分）→ 左端からの位置（%）
+  const toPct = (min: number) => ((min - rangeStart) / totalRange) * 100
+
+  // 軸に並べる「時」の一覧（9, 10, ... 18）
+  const hours: number[] = []
+  for (let h = rangeStart / 60; h <= rangeEnd / 60; h++) hours.push(h)
+
+  return (
+    <div className="w-full px-4">
+      {/* 時間軸ヘッダー */}
+      <div className="relative h-6 border-b border-gray-300">
+        {hours.map(h => (
+          <div
+            key={h}
+            className="absolute -translate-x-1/2 text-xs text-gray-500"
+            style={{ left: `${toPct(h * 60)}%` }}
+          >
+            {h}:00
+          </div>
+        ))}
+      </div>
+
+      <div className="relative pt-2">
+        {/* グリッド線（1時間ごと） */}
+        <div className="absolute inset-0 pointer-events-none">
+          {hours.map(h => (
+            <div
+              key={h}
+              className="absolute top-0 bottom-0 border-l border-gray-200"
+              style={{ left: `${toPct(h * 60)}%` }}
+            />
+          ))}
+        </div>
+
+        {/* 作業バー（1件につき1行） */}
+        {tasks.map(item => {
+          const startMin = parseTime(item.start)
+          const endMin = parseTime(item.end)
+          const leftPct = toPct(startMin)
+          const widthPct = ((endMin - startMin) / totalRange) * 100
+          const isNarrow = widthPct <= 15 // 狭いバーはラベルを外に出す
+          const label = `${item.task_name}（${formatDuration(endMin - startMin)}）`
+
+          return (
+            <div key={item.id} className={`relative h-8 ${isNarrow ? 'mb-5' : 'mb-1'}`}>
+              <div
+                className="absolute top-0 h-full rounded text-xs text-white flex items-center px-1 overflow-hidden"
+                style={{
+                  left: `${leftPct}%`,
+                  width: `${widthPct}%`,
+                  backgroundColor: item.color || '#3B82F6',
+                }}
+                title={`${item.start}〜${item.end} ${label}`}
+              >
+                {!isNarrow && <span className="truncate">{label}</span>}
+              </div>
+              {isNarrow && (
+                <div
+                  className="absolute whitespace-nowrap text-[10px] text-gray-500"
+                  style={{ left: `${leftPct}%`, top: '100%' }}
+                >
+                  {label}
+                </div>
+              )}
+            </div>
+          )
+        })}
+      </div>
+    </div>
+  )
+}
 ```
 
-ポイントは、0時~24時ではなく**実際の勤務時間帯に絞って表示範囲を決める**ことです。これにより、バーが小さくなりすぎず見やすくなります。
+### 動かし方
+
+1. 上のコードを `components/DayTimeline.tsx` として保存します
+2. 表示したいページで読み込みます
+
+```tsx
+// app/timeline/page.tsx
+import DayTimeline from '@/components/DayTimeline'
+
+export default function Page() {
+  return (
+    <main className="p-6">
+      <h1 className="mb-4 font-bold">今日の作業</h1>
+      <DayTimeline />
+    </main>
+  )
+}
+```
+
+`npm run dev` で `http://localhost:3000/timeline` を開くと、上に「9:00 〜 18:00」の時間軸、その下に1時間ごとの縦線と、6本の色付きのバーが階段状に並びます。「資料作成（3時間20分）」のような長いバーには中に作業名が入り、「朝礼」「電話対応」のような短いバーは、作業名がバーの下に出れば成功です。
+
+本番では、データベースから取り出した出勤・退勤時刻と作業記録を渡します。
+
+```tsx
+<DayTimeline workDay={{ clock_in: '08:45', clock_out: '17:30' }} tasks={tasksOfToday} />
+```
+
+### 時間範囲とバー位置の計算
+
+バーの位置は、「表示範囲の左端から何%の場所で始まり、全体の何%の長さか」で決めます。
+
+- `left` ＝（作業の開始 − 表示範囲の開始）÷ 表示範囲の長さ × 100
+- `width` ＝（作業の終了 − 作業の開始）÷ 表示範囲の長さ × 100
+
+時刻はすべて「0時からの分数」にそろえて計算します。`parseTime` が `"09:30"` を `570`（9×60＋30）に変える関数です。サンプルの場合、表示範囲は9:00〜18:00の540分なので、10:00に始まって1時間続く作業なら、`left` は 60÷540×100 ≒ 11.1%、`width` も 60÷540×100 ≒ 11.1% になります。
+
+ポイントは、0時〜24時ではなく**実際の勤務時間帯に絞って表示範囲を決める**ことです。出勤時刻を切り捨て（`Math.floor`）、退勤時刻を切り上げ（`Math.ceil`）て、9:30〜18:00の勤務なら9:00〜18:00を表示範囲にします。これにより、バーが小さくなりすぎず見やすくなります。
+
+<figure>
+  <img src="/articles/nextjs/css-gantt-chart/gantt-range-compare.png" alt="同じ作業記録を、0時から24時の範囲で描いた図と、9時から18時に絞って描いた図の比較。絞った方はバーの中に作業名と時間が入っている" />
+  <figcaption>同じ架空のデータを、表示範囲だけ変えて描いた例。0〜24時だと勤務時間は横幅の4割弱しか使えず、作業名がすべてバーの外に出てしまいます。</figcaption>
+</figure>
 
 ### レイアウト構造
 
 タイムラインは「時間軸ヘッダー」「グリッド線」「作業バー」の3層で構成します。
 
-```tsx
-{/* 時間軸ヘッダー */}
-<div className="relative h-6 border-b border-gray-300">
-  {hours.map(h => {
-    const pct = ((h * 60 - rangeStart) / totalRange) * 100
-    return (
-      <div key={h} className="absolute text-xs text-gray-500" style={{ left: `${pct}%` }}>
-        {h}:00
-      </div>
-    )
-  })}
-</div>
+- **時間軸ヘッダー**：`relative` の箱の中に、各時刻の文字を `absolute` と `left: ○%` で置きます。`-translate-x-1/2` で文字の中央を目盛りの位置に合わせ、外側の `px-4` で、両端の「9:00」「18:00」がはみ出しても切れないようにしています
+- **グリッド線**：バーの並ぶ箱（`relative`）いっぱいに `absolute inset-0` の層を重ね、その中に1時間ごとの縦線を引きます。`pointer-events-none` で、線がバーへのマウス操作を邪魔しないようにしています
+- **作業バー**：1件につき1行（`relative h-8`）を作り、その中にバーを `absolute` と `left`・`width` で置きます
 
-{/* グリッド線（1時間ごと） */}
-<div className="absolute inset-0">
-  {hours.map(h => {
-    const pct = ((h * 60 - rangeStart) / totalRange) * 100
-    return (
-      <div
-        key={h}
-        className="absolute top-0 bottom-0 border-l border-gray-200"
-        style={{ left: `${pct}%` }}
-      />
-    )
-  })}
-</div>
-
-{/* 作業バー */}
-{histories.map(item => (
-  <div key={item.id} className="relative h-8 mb-1">
-    <div
-      className="absolute top-0 h-full rounded text-xs text-white flex items-center px-1 overflow-hidden"
-      style={{
-        left: `${leftPct}%`,
-        width: `${widthPct}%`,
-        backgroundColor: item.color || '#3B82F6',
-      }}
-    >
-      {widthPct > 15 ? (
-        <span className="truncate">{item.task_name} ({duration})</span>
-      ) : null}
-    </div>
-    {widthPct <= 15 && (
-      <div className="absolute text-[10px] text-gray-500" style={{ left: `${leftPct}%`, top: '100%' }}>
-        {item.task_name}
-      </div>
-    )}
-  </div>
-))}
-```
+`absolute` の要素は、いちばん近い `relative` の親を基準に位置が決まります。親に `relative` を付け忘れると、バーや線がページの端を基準に配置されて、思わぬ場所に出るので注意してください。
 
 ## 使い方・カスタマイズ
 
@@ -105,21 +222,31 @@ const widthPct = ((endMin - startMin) / totalRange) * 100
 | **バーの高さ** | `h-8` クラス | `h-6` で細く、`h-10` で太く |
 | **バーの色** | `backgroundColor` | タスクごとにDBの`color`カラムで色分け |
 | **グリッド間隔** | `hours`配列の生成ロジック | 30分刻みにすることも可能 |
-| **ラベル表示の閾値** | `widthPct > 15` | 値を変えて、バー内にラベルを出す基準を調整 |
+| **ラベル表示の閾値** | `widthPct <= 15` | 値を変えて、バー内にラベルを出す基準を調整 |
 
 ### 狭いバーのラベル処理
 
-短い作業（数分程度）はバーの幅がとても狭くなり、中にテキストが入りきりません。上のコードでは`widthPct`が15%以下の場合、ラベルをバーの外（下側）に表示する処理を入れています。この閾値はデータに合わせて調整してください。
+短い作業（数分程度）はバーの幅がとても狭くなり、中にテキストが入りきりません。上のコードでは`widthPct`が15%以下の場合、ラベルをバーの外（下側）に表示し、その行の下の余白を広げて（`mb-5`）次の行と重ならないようにしています。
+
+15%はパーセントでの基準なので、画面の幅によって実際の幅（px）は変わります。サンプルでは1時間の「昼休憩」（約11%）も外に出ますが、画面が広ければ中に入れても読めます。データの長さや画面の幅に合わせて調整してください。バーの中に収まりきらない文字は `truncate` で「…」と省略され、マウスを乗せると `title` で全体が見られます。
 
 ## 注意点・ハマりポイント
 
 - **表示範囲は出勤~退勤に絞る**のがコツです。0~24時で描画すると、バーが極端に小さくなって読めなくなります
-- `parseTime`関数は自前で用意する必要があります。`"09:30"` のような文字列を分（570）に変換する関数を作っておきましょう
-- コンテナの`width`を`100%`にしておけば、画面幅に応じてバーが自動的にリサイズされるため、**レスポンシブ対応は不要**です
+- **`parseTime` は「HH:mm」の形の文字列が前提**です。データベースの日時（`2026-12-07T09:30:00+09:00` など）を使う場合は、日本時間の「時」と「分」を取り出してから渡してください
+- **日付をまたぐ勤務には対応していません**。22:00〜翌6:00のような勤務では、退勤（360分）が出勤（1320分）より小さくなり、幅がマイナスになります。夜勤を扱う場合は、翌日分に1440分（24時間）を足してから計算します
+- **退勤前（終了時刻が空）のデータ**は、そのままでは計算できません。表示の時点の時刻を退勤時刻の代わりにするなど、空のときの扱いを決めておきます
+- コンテナの`width`を`100%`にしておけば、画面幅に応じてバーが自動的に伸び縮みします。ただし、スマホのような狭い画面では時間軸の文字や作業名が詰まるため、目盛りを2時間おきにする、横スクロールさせるなどの調整が必要になることがあります
 - 時間の切り捨て・切り上げ（`Math.floor` / `Math.ceil`）で軸の端をキリの良い時間にすると、見た目がきれいになります
+
+## 使う場面／使わない場面
+
+- **使う場面**：1日分の作業記録や予定を「いつ・どれだけ」で見せたいとき。項目が数十件程度で、表示するだけでよいとき
+- **使わない場面**：バーをドラッグして予定を動かす、作業どうしの依存関係（矢印）を描く、何か月にもわたるプロジェクトを日・週単位で切り替えて見る、といった本格的なガントチャートが必要な場合は、専用のライブラリを使う方が早く確実です
 
 ## まとめ
 
 - CSSの`left`と`width`をパーセント指定するだけで、**ライブラリ不要のタイムライン表示**が実現できる
 - 表示範囲を実際の勤務時間帯に絞り、グリッド線を入れることで見やすくなる
-- 狭いバーのラベル処理やレスポンシブ対応も、シンプルなロジックで対応可能
+- バーの位置は作業ごとに計算し、狭いバーはラベルをバーの外に出す
+- 日付をまたぐ勤務や退勤前のデータは、計算の前に扱いを決めておく

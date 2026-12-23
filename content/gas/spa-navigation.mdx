@@ -3,17 +3,25 @@ title: "GASでSPA風の画面遷移を実装して高速な画面切替を実現
 category: "gas"
 slug: "spa-navigation"
 tags: ["GAS", "SPA", "画面遷移", "UI", "パフォーマンス"]
-description: "Google Apps ScriptのWebアプリでinnerHTMLの書き換えによるSPA風画面遷移を実装。ページ再読み込みなしで高速な画面切替を実現。"
+description: "Google Apps ScriptのWebアプリでinnerHTMLの書き換えによるSPA風画面遷移を実装。ページ再読み込みなしで画面を切り替え、取得済みのデータで「戻る」を一瞬にする方法を、そのまま動く例つきで解説。"
 date: "2026-04-15"
+updated: "2026-12-23"
 ---
 
 ## はじめに
 
-GAS（Google Apps Script）のWebアプリで画面を切り替えたいとき、ページ遷移（`doGet` の再実行）をすると2〜5秒も待たされてしまいます。これでは画面が複数あるアプリだと、操作するたびにストレスが溜まりますよね。
+GAS（Google Apps Script）の<Term>Webアプリ</Term>で画面を切り替えたいとき、ページ遷移（`doGet` の再実行）をすると、そのたびにサーバーでHTMLを作り直して読み込むので、数秒待たされることがあります。画面が複数あるアプリだと、操作するたびにストレスが溜まりますよね。
 
-そこで使えるのが、**<Term>SPA</Term>（シングルページアプリケーション）風の画面遷移**です。ページ全体を再読み込みするのではなく、`innerHTML` の書き換えで画面を切り替えることで、**瞬時に画面が切り替わる**ようになります。
+そこで使えるのが、**<Term>SPA</Term>（シングルページアプリケーション）風の画面遷移**です。ページ全体を再読み込みするのではなく、`innerHTML` の書き換えで画面を切り替えることで、サーバーとのやり取りを「データの取得」だけに減らせます。一度取ったデータで描ける画面（一覧に戻るなど）は、待ち時間なしで切り替わります。
 
 ReactやVueのような本格的なフレームワークは不要です。素のJavaScriptだけで実現できるパターンを紹介します。
+
+**この記事の前提**
+
+- 対象：GASのWebアプリ（`doGet` で画面を返すもの）で、一覧と詳細のように複数の画面を行き来させたい人
+- 必要なもの：Googleアカウントと、Apps Script のエディタ（script.google.com）。ランタイムは V8
+- 動かす場所：`Code.gs` はサーバー側、`index.html` の `<script>` はブラウザ側で動きます。ブラウザ側からサーバー側の関数は <Term>google.script.run</Term> で呼びます
+- 確認した時期：2026年12月。ブラウザ側のコードは、`google.script.run` を偽物に置き換えた状態で、ヘッドレスの Chrome で動きを確かめています
 
 ## こんな場面で使えます
 
@@ -22,18 +30,28 @@ ReactやVueのような本格的なフレームワークは不要です。素の
 - タブ切り替えで複数の画面を見せたい場合
 - 「戻る」ボタンで前の画面に素早く戻りたいとき
 
+## 仕組み：どこで待ち時間が減るのか
+
+<figure>
+  <img src="/articles/gas/spa-navigation/reload-vs-spa.png" alt="ページ遷移とSPA風の画面切り替えの待ち時間の比較。ページ遷移はサーバーでHTMLを作り直してページ全体を読み込む。SPA風の詳細表示はデータだけを取りに行き、一覧へ戻るときはサーバーに行かずに手元のデータで描き直す" />
+  <figcaption>ページ遷移では毎回ページ全体を作り直します。SPA風では、詳細を開くときはデータだけを取りに行き、一覧へ戻るときはサーバーに行きません（長さは説明用の目安）。</figcaption>
+</figure>
+
+ページ遷移では、画面を切り替えるたびに `doGet` が動き、HTML・CSS・JavaScript をすべて読み込み直します。SPA風では、最初に一度だけページを読み込み、その後は同じページの中の1つの枠（ここでは `id="content"` の要素）の中身だけを書き換えます。
+
 ## 実装コード
 
 ### 状態管理オブジェクト
 
-まず、画面間で共有するデータを保持するオブジェクトを用意します。これが画面遷移を高速にする鍵です。
+まず、画面間で共有するデータを保持するオブジェクトを用意します。これが画面遷移を速くする鍵です。
 
 ```javascript
 var state = {
+  currentView: 'list',   // 表示中の画面（'list' か 'detail'）
   searchResults: null,   // 検索結果を保持
-  comments: null,        // 詳細データを保持
-  selectedItem: null,    // 選択中のアイテム
-  sortDesc: true         // ソート順などのUI状態
+  detail: null,          // 詳細データを保持
+  selectedId: null,      // 選択中のアイテムのID
+  listScrollY: 0         // 一覧のスクロール位置
 };
 ```
 
@@ -46,27 +64,41 @@ var state = {
 ```javascript
 // 画面1: 検索結果リスト
 function renderList(data) {
-  var el = document.getElementById('content');
   var html = '';
+  if (data.length === 0) html = '<p>見つかりませんでした</p>';
   for (var i = 0; i < data.length; i++) {
-    html += '<div class="item" onclick="showDetail(\'' + data[i].id + '\')">';
+    html += '<div class="item" data-id="' + escapeHtml(data[i].id) + '">';
     html += escapeHtml(data[i].name);
     html += '</div>';
   }
-  el.innerHTML = html;
+  document.getElementById('content').innerHTML = html;
 }
 
 // 画面2: 詳細表示
 function renderDetail(item) {
-  var el = document.getElementById('content');
-  var html = '<button onclick="goBack()">戻る</button>';
-  html += '<div>' + escapeHtml(item.detail) + '</div>';
-  el.innerHTML = html;
+  var html = '<button type="button" id="backBtn">戻る</button>';
+  html += '<h2>' + escapeHtml(item.name) + '</h2>';
+  html += '<p>' + escapeHtml(item.detail) + '</p>';
+  document.getElementById('content').innerHTML = html;
   window.scrollTo(0, 0);  // ページ先頭にスクロール
 }
 ```
 
 ポイントは、どちらの関数も同じ `content` 要素の `innerHTML` を書き換えているということです。ページ遷移は起きず、DOMの中身だけが変わります。
+
+IDは `onclick="showDetail('…')"` のように文字列で埋め込まず、`data-id` 属性に入れています。`onclick` の中に埋め込むと、IDに `'` が含まれたときに JavaScript の文が壊れ、`escapeHtml` で変換しても防げません（属性の値は、JavaScript として読まれる前に元の文字へ戻されるため）。クリックは次のように、枠全体で1か所にまとめて受け取ります。
+
+```javascript
+// クリックはまとめて1か所で受ける（書き換えた後の要素にも効く）
+document.getElementById('content').addEventListener('click', function (e) {
+  var item = e.target.closest('.item');
+  if (item) {
+    showDetail(item.dataset.id);
+    return;
+  }
+  if (e.target.id === 'backBtn') goBack();
+});
+```
 
 ### 画面遷移の処理
 
@@ -75,14 +107,17 @@ function renderDetail(item) {
 ```javascript
 // リスト → 詳細
 function showDetail(id) {
-  state.selectedItem = id;
+  state.selectedId = id;
+  state.listScrollY = window.scrollY;  // 戻ったときのためにスクロール位置を覚える
   showLoading('読み込み中...');
   google.script.run
-    .withSuccessHandler(function(data) {
-      state.comments = data;
+    .withSuccessHandler(function (data) {
+      if (state.selectedId !== id) return;  // 別のアイテムが後から選ばれていたら捨てる
+      state.detail = data;
+      state.currentView = 'detail';
       renderDetail(data);
     })
-    .withFailureHandler(function(err) {
+    .withFailureHandler(function (err) {
       showMessage('エラー: ' + err.message);
     })
     .getDetail(id);
@@ -90,60 +125,231 @@ function showDetail(id) {
 
 // 詳細 → リストに戻る（サーバー再呼び出し不要）
 function goBack() {
-  if (state.searchResults) {
-    renderList(state.searchResults);  // キャッシュ済みデータで即描画
-  }
+  if (!state.searchResults) return;
+  state.currentView = 'list';
+  renderList(state.searchResults);  // 保持してあるデータで即描画
+  window.scrollTo(0, state.listScrollY);
 }
 ```
 
-`showDetail` ではサーバーにデータを取りに行きますが、`goBack` では `state.searchResults` に保持してあるデータをそのまま使うため、**一瞬で前の画面に戻れます**。
+`showDetail` ではサーバーにデータを取りに行きますが、`goBack` では `state.searchResults` に保持してあるデータをそのまま使うため、**一瞬で前の画面に戻れます**。スクロール位置も戻すので、長い一覧の途中から詳細を開いた場合も、元の場所に戻れます。
+
+`google.script.run` は結果が返ってくる順番を保証しません。読み込み中に別のアイテムを続けてクリックすると、先に頼んだ方の結果が後から届くことがあります。成功時の関数の先頭で `state.selectedId` と比べているのは、そうした古い結果で画面を上書きしないためです。
+
+## 完全な使用例
+
+次の2つのファイルを1つの Apps Script プロジェクトに作ると、そのまま動きます。データは架空のものを、スクリプトの中に直接書いています。
+
+### Code.gs（サーバー側）
+
+```javascript
+function doGet() {
+  return HtmlService.createHtmlOutputFromFile('index')
+    .setTitle('文房具の在庫')
+    .addMetaTag('viewport', 'width=device-width, initial-scale=1');
+}
+
+// 架空のデータ（実際の運用ではスプレッドシートなどから読む）
+var SAMPLE_ITEMS = [
+  { id: 'A001', name: 'ボールペン（黒）', detail: '在庫 120本。発注点は 50本です。' },
+  { id: 'A002', name: 'ボールペン（赤）', detail: '在庫 40本。発注点を下回っています。' },
+  { id: 'B001', name: 'ノート A4', detail: '在庫 300冊。' },
+  { id: 'C001', name: '付せん 75mm', detail: '在庫 85個。' }
+];
+
+// 一覧用：名前に keyword を含むものの ID と名前だけを返す
+function searchItems(keyword) {
+  return SAMPLE_ITEMS
+    .filter(function (item) { return item.name.indexOf(keyword) !== -1; })
+    .map(function (item) { return { id: item.id, name: item.name }; });
+}
+
+// 詳細用：1件分のデータを返す
+function getDetail(id) {
+  var item = SAMPLE_ITEMS.find(function (x) { return x.id === id; });
+  if (!item) throw new Error('見つかりません: ' + id);
+  return item;
+}
+```
+
+### index.html（ブラウザ側）
+
+```html
+<!DOCTYPE html>
+<html>
+<head>
+  <base target="_top">
+  <meta charset="utf-8">
+  <style>
+    body { font-family: sans-serif; margin: 16px; }
+    .item { padding: 12px; border-bottom: 1px solid #ddd; cursor: pointer; }
+    .item:hover { background: #f3f6fb; }
+    .loading, .message { padding: 12px; color: #555; }
+  </style>
+</head>
+<body>
+  <form id="searchForm">
+    <input id="keyword" value="ペン">
+    <button>検索</button>
+  </form>
+  <div id="content"></div>
+
+  <script>
+    var state = {
+      currentView: 'list',
+      searchResults: null,
+      detail: null,
+      selectedId: null,
+      listScrollY: 0
+    };
+
+    function escapeHtml(value) {
+      if (value === null || value === undefined) return '';
+      return String(value)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+    function showLoading(msg) {
+      document.getElementById('content').innerHTML =
+        '<div class="loading">' + escapeHtml(msg) + '</div>';
+    }
+
+    function showMessage(msg) {
+      document.getElementById('content').innerHTML =
+        '<div class="message">' + escapeHtml(msg) + '</div>';
+    }
+
+    function renderList(data) {
+      var html = '';
+      if (data.length === 0) html = '<p>見つかりませんでした</p>';
+      for (var i = 0; i < data.length; i++) {
+        html += '<div class="item" data-id="' + escapeHtml(data[i].id) + '">';
+        html += escapeHtml(data[i].name);
+        html += '</div>';
+      }
+      document.getElementById('content').innerHTML = html;
+    }
+
+    function renderDetail(item) {
+      var html = '<button type="button" id="backBtn">戻る</button>';
+      html += '<h2>' + escapeHtml(item.name) + '</h2>';
+      html += '<p>' + escapeHtml(item.detail) + '</p>';
+      document.getElementById('content').innerHTML = html;
+      window.scrollTo(0, 0);
+    }
+
+    function search(keyword) {
+      showLoading('検索中...');
+      google.script.run
+        .withSuccessHandler(function (data) {
+          state.searchResults = data;
+          state.currentView = 'list';
+          renderList(data);
+        })
+        .withFailureHandler(function (err) {
+          showMessage('エラー: ' + err.message);
+        })
+        .searchItems(keyword);
+    }
+
+    function showDetail(id) {
+      state.selectedId = id;
+      state.listScrollY = window.scrollY;
+      showLoading('読み込み中...');
+      google.script.run
+        .withSuccessHandler(function (data) {
+          if (state.selectedId !== id) return;
+          state.detail = data;
+          state.currentView = 'detail';
+          renderDetail(data);
+        })
+        .withFailureHandler(function (err) {
+          showMessage('エラー: ' + err.message);
+        })
+        .getDetail(id);
+    }
+
+    function goBack() {
+      if (!state.searchResults) return;
+      state.currentView = 'list';
+      renderList(state.searchResults);
+      window.scrollTo(0, state.listScrollY);
+    }
+
+    document.getElementById('content').addEventListener('click', function (e) {
+      var item = e.target.closest('.item');
+      if (item) {
+        showDetail(item.dataset.id);
+        return;
+      }
+      if (e.target.id === 'backBtn') goBack();
+    });
+
+    document.getElementById('searchForm').addEventListener('submit', function (e) {
+      e.preventDefault();  // フォーム送信でページが読み込み直されるのを止める
+      search(document.getElementById('keyword').value);
+    });
+
+    search(document.getElementById('keyword').value);  // 最初の一覧を出す
+  </script>
+</body>
+</html>
+```
+
+エディタの「デプロイ → テストデプロイ」で表示されるURLを開き、次のように動けば成功です。
+
+1. 「ボールペン（黒）」「ボールペン（赤）」の2件が一覧に出る
+2. 1件をクリックすると「読み込み中...」の後に詳細が出る（ここはサーバーとの往復の分だけ待つ）
+3. 「戻る」を押すと、待ち時間なしで一覧に戻る
+4. 検索欄を「ノート」にして検索すると、一覧が「ノート A4」の1件に変わる
 
 ## 使い方・カスタマイズ
 
 ### 画面が3つ以上ある場合
 
-画面の数が増えてきたら、現在どの画面を表示しているかを管理する変数を追加しましょう。
+画面の数が増えてきたら、`state.currentView` で表示中の画面を管理し、描画を1つの関数にまとめると整理しやすくなります（抜粋。`renderEdit` は編集画面を描く関数として、自分で用意します）。
 
 ```javascript
-var state = {
-  currentView: 'list',  // 'list' | 'detail' | 'edit'
-  // ...他のデータ
-};
-
 function navigate(view) {
   state.currentView = view;
   switch (view) {
     case 'list':   renderList(state.searchResults); break;
-    case 'detail': renderDetail(state.comments); break;
-    case 'edit':   renderEdit(state.selectedItem); break;
+    case 'detail': renderDetail(state.detail); break;
+    case 'edit':   renderEdit(state.detail); break;
   }
 }
 ```
 
 ### ローディング表示と組み合わせる
 
-`google.script.run` は非同期処理なので、サーバーからデータを取得する間はローディング表示を出しましょう。CSSスピナーの実装については[CSSスピナーの記事](/articles/gas/css-spinner)を参考にしてください。
+`google.script.run` は非同期処理なので、サーバーからデータを取得する間はローディング表示を出しましょう。上の例では文字だけの `showLoading` を使っています。くるくる回る表示にしたい場合は[CSSスピナーの記事](/articles/gas/css-spinner)を参考にしてください。
 
-```javascript
-function showDetail(id) {
-  showLoading('読み込み中...');  // ← ローディング表示
-  google.script.run
-    .withSuccessHandler(function(data) {
-      renderDetail(data);       // ← 取得完了で画面切替
-    })
-    .getDetail(id);
-}
-```
+### ブラウザの「戻る」ボタンにも対応したい場合
+
+この記事の作りでは、画面を切り替えてもブラウザの履歴は増えません。そのため、ブラウザやスマホの「戻る」を押すと、アプリの一覧ではなく、Webアプリを開く前のページへ戻ってしまいます。
+
+Apps Script には、Webアプリの中で履歴を操作する `google.script.history` が用意されています。`google.script.history.push(状態, null, ハッシュ)` で履歴を1つ積み、`google.script.history.setChangeHandler(関数)` で「戻る」「進む」が押されたときに受け取った状態から画面を描き直す、という形で対応できます。使えるのは Webアプリだけで、サイドバーやダイアログでは使えません（[公式リファレンス](https://developers.google.com/apps-script/guides/html/reference/history)）。
 
 ## 注意点・ハマりポイント
 
 - **`window.scrollTo(0, 0)` を忘れずに**。画面を切り替えたときにスクロール位置が前の画面のままだと、ユーザーが混乱します
-- `innerHTML` に変数を埋め込む際は、必ず `escapeHtml()` でエスケープしてください（[HTMLエスケープの記事](/articles/gas/html-escape)を参照）
-- `google.script.run` のエラーハンドリング（`withFailureHandler`）を入れておかないと、サーバーエラー時に画面が固まったままになります
-- ブラウザの「戻るボタン」には対応できません。あくまでアプリ内のボタンで画面遷移を制御する設計です
+- `innerHTML` に変数を埋め込む際は、必ず `escapeHtml()` でエスケープしてください（[HTMLエスケープの記事](/articles/gas/html-escape)を参照）。IDなどを `onclick` の中に埋め込むのは避け、`data-` 属性に入れます
+- `google.script.run` のエラーハンドリング（`withFailureHandler`）を入れておかないと、サーバーエラー時に「読み込み中...」のまま画面が止まります（詳しくは[google.script.runのエラーハンドリングの記事](/articles/gas/script-run-error-handling)）
+- `state` に保持したデータは、ほかの人がスプレッドシートを更新しても自動では変わりません。最新の値が大事な画面では、戻るときにも取り直すか、「再読み込み」ボタンを用意します
+
+## 使う場面／使わない場面
+
+- 向いている：一覧と詳細、タブなど、同じデータを何度も行き来する画面。サーバーへの問い合わせが減るので、GASの実行回数の節約にもなります
+- 向かない：画面ごとにURLを共有・ブックマークしたいアプリ。画面を切り替えてもURLが変わらないため、`google.script.history` で対応するか、`doGet` の URL パラメータで画面を分けます
+- 向かない：画面が数十あって、それぞれが大きいアプリ。最初に読み込むHTMLが大きくなりすぎるので、画面単位で分けるか、フレームワークの利用を検討します
 
 ## まとめ
 
-- `innerHTML` の書き換えで画面を切り替えれば、**ページ遷移なしで瞬時に画面が変わる**
+- `innerHTML` の書き換えで画面を切り替えれば、**ページ遷移なしで画面が変わる**
 - `state` オブジェクトにデータを保持しておくことで、**「戻る」操作でサーバーへの再問い合わせが不要**になる
+- IDは `data-` 属性に入れ、クリックは枠全体で1か所にまとめて受ける
 - 画面が増えたら `currentView` で表示中の画面を管理するとスッキリ整理できる

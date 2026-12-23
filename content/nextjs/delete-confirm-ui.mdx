@@ -5,15 +5,28 @@ slug: "delete-confirm-ui"
 tags: ["React", "UI", "削除確認", "Supabase", "UX"]
 description: "モーダルを使わずにインラインで削除確認を表示するパターン。スマホでも操作しやすいUXを実現。"
 date: "2026-04-15"
+updated: "2026-12-23"
 ---
 
 ## はじめに
 
 リスト画面に「削除ボタン」を付けるとき、確認ダイアログをどう実装するか迷ったことはありませんか？
 
-`window.confirm()` は見た目がそっけないし、モーダルダイアログは実装が大げさ。特にスマホでは、モーダルが画面全体を覆ってしまい、「どのアイテムを消そうとしていたんだっけ？」とコンテキストを見失いがちです。
+`window.confirm()` は見た目を変えられず、モーダルダイアログ（画面の上に重ねて表示する確認窓）は実装が大げさ。特にスマホでは、モーダルが画面全体を覆ってしまい、「どのアイテムを消そうとしていたんだっけ？」とコンテキスト（いま何を操作しているかの手がかり）を見失いがちです。
 
 そこでおすすめなのが、**削除ボタンの位置にそのまま確認UIを表示する「インライン確認パターン」**です。軽量で、コンテキストを失わず、スマホでも操作しやすい方法です。
+
+**この記事の前提**
+
+- 対象：<Term>React</Term>や<Term>Next.js</Term>で一覧画面を作っていて、削除の確認をシンプルに付けたい人
+- 必要なもの：React（Next.js の App Router でも可）と Tailwind CSS。アイコンに [Lucide React](https://lucide.dev/)（`npm install lucide-react`）を使います
+- 動かす場所：コンポーネントのファイルを作り、表示したいページから読み込みます。データベースへの削除は後半で <Term>Supabase</Term> の例を示します
+- 確認した時期：2026年12月。React 19・Tailwind CSS v4 と Chrome で、架空のデータを使って動作を確かめています（Supabase の部分は抜粋のコード例です）
+
+<figure>
+  <img src="/articles/nextjs/delete-confirm-ui/modal-vs-inline.png" alt="モーダルで削除を確認する画面と、押した行の右側だけが確認表示に変わるインライン確認の画面を並べた比較図" />
+  <figcaption>左はモーダル、右はこの記事のインライン確認。インラインなら、消そうとしている行が見えたまま確認できます。</figcaption>
+</figure>
 
 ## こんな場面で使えます
 
@@ -24,73 +37,170 @@ date: "2026-04-15"
 
 ## 実装コード
 
-### ステート管理
+### そのまま動くコンポーネント
 
-まず、「どのアイテムの削除確認が表示されているか」を管理するステートと、削除処理の関数を用意します。
+まずは、データベースにつながず画面だけで試せる完全な例です。削除処理は `deleteItemOnServer` という関数に分けてあり、ここでは0.5秒待つだけの「代わり」にしています。
 
 ```tsx
-const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
-const [deleting, setDeleting] = useState(false)
+// components/DeletableList.tsx
+'use client'
 
-const handleDelete = async (id: string) => {
-  setDeleting(true)
-  const { error } = await supabase
-    .from('work_history')
-    .delete()
-    .eq('history_id', id)
+import { useState } from 'react'
+import { Trash2 } from 'lucide-react'
 
-  if (!error) {
-    // ローカルステートから除去
-    setHistories(prev => prev.filter(h => h.history_id !== id))
+type Item = {
+  id: string
+  name: string
+}
+
+// 架空のサンプルデータ
+const INITIAL_ITEMS: Item[] = [
+  { id: 'a1', name: '企画書の下書きを作る' },
+  { id: 'a2', name: '会議室を予約する' },
+  { id: 'a3', name: '週報を提出する' },
+]
+
+// 本番では、ここをデータベースの削除処理に置き換える（記事の後半を参照）
+async function deleteItemOnServer(id: string): Promise<void> {
+  await new Promise(resolve => setTimeout(resolve, 500)) // 通信の待ち時間の代わり
+  console.log(`削除しました: ${id}`)
+}
+
+export default function DeletableList() {
+  const [items, setItems] = useState<Item[]>(INITIAL_ITEMS)
+  const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null)
+  const [deleting, setDeleting] = useState(false)
+  const [errorMessage, setErrorMessage] = useState<string | null>(null)
+
+  const handleDelete = async (id: string) => {
+    setDeleting(true)
+    setErrorMessage(null)
+    try {
+      await deleteItemOnServer(id)
+      // 削除が成功してから、画面の一覧から取り除く
+      setItems(prev => prev.filter(item => item.id !== id))
+    } catch {
+      setErrorMessage('削除できませんでした。時間をおいてもう一度お試しください。')
+    } finally {
+      setDeleting(false)
+      setConfirmDeleteId(null)
+    }
   }
-  setDeleting(false)
-  setConfirmDeleteId(null)
+
+  return (
+    <div className="max-w-md border border-gray-200 rounded">
+      {errorMessage && <p className="p-3 text-sm text-red-600">{errorMessage}</p>}
+
+      {items.map(item => (
+        <div key={item.id} className="flex items-center justify-between p-3 border-b border-gray-200">
+          <div>{item.name}</div>
+
+          {confirmDeleteId === item.id ? (
+            // 確認UI（インライン表示）
+            <div className="flex items-center gap-2">
+              <span className="text-xs text-red-600">削除しますか？</span>
+              <button
+                onClick={() => handleDelete(item.id)}
+                disabled={deleting}
+                className="px-2 py-1 text-xs bg-red-600 text-white rounded hover:bg-red-700 disabled:opacity-50"
+              >
+                {deleting ? '削除中...' : '削除'}
+              </button>
+              <button
+                onClick={() => setConfirmDeleteId(null)}
+                disabled={deleting}
+                className="px-2 py-1 text-xs bg-gray-200 text-gray-600 rounded hover:bg-gray-300 disabled:opacity-50"
+              >
+                キャンセル
+              </button>
+            </div>
+          ) : (
+            // 通常時：削除アイコンボタン
+            <button
+              onClick={() => setConfirmDeleteId(item.id)}
+              disabled={deleting}
+              aria-label={`「${item.name}」を削除`}
+              className="p-1.5 text-gray-400 hover:text-red-500 hover:bg-red-50 rounded disabled:opacity-50"
+            >
+              <Trash2 size={16} />
+            </button>
+          )}
+        </div>
+      ))}
+
+      {items.length === 0 && <p className="p-3 text-sm text-gray-500">項目はありません。</p>}
+    </div>
+  )
 }
 ```
 
-`confirmDeleteId` に値が入っているアイテムだけ、確認UIが表示される仕組みです。
+### 動かし方
 
-### リスト部分のJSX
-
-リスト内の各アイテムで、通常時は削除アイコン、確認時は「削除しますか？」のUIに切り替えます。
+1. `npm install lucide-react` でアイコンを入れます
+2. 上のコードを `components/DeletableList.tsx` として保存します
+3. 表示したいページで読み込みます
 
 ```tsx
-{items.map(item => (
-  <div key={item.id} className="flex items-center justify-between p-3 border-b">
-    <div>{item.name}</div>
+// app/delete-demo/page.tsx
+import DeletableList from '@/components/DeletableList'
 
-    {confirmDeleteId === item.id ? (
-      // 確認UI（インライン表示）
-      <div className="flex items-center gap-2">
-        <span className="text-xs text-red-600">削除しますか？</span>
-        <button
-          onClick={() => handleDelete(item.id)}
-          disabled={deleting}
-          className="px-2 py-1 text-xs bg-red-600 text-white rounded hover:bg-red-700 disabled:opacity-50"
-        >
-          {deleting ? '削除中...' : '削除'}
-        </button>
-        <button
-          onClick={() => setConfirmDeleteId(null)}
-          className="px-2 py-1 text-xs bg-gray-200 text-gray-600 rounded hover:bg-gray-300"
-        >
-          キャンセル
-        </button>
-      </div>
-    ) : (
-      // 通常時：削除アイコンボタン
-      <button
-        onClick={() => setConfirmDeleteId(item.id)}
-        className="p-1.5 text-gray-400 hover:text-red-500 hover:bg-red-50 rounded"
-      >
-        <Trash2 size={16} />
-      </button>
-    )}
-  </div>
-))}
+export default function Page() {
+  return (
+    <main className="p-6">
+      <DeletableList />
+    </main>
+  )
+}
 ```
 
-`Trash2` は [Lucide React](https://lucide.dev/) のアイコンです。お使いのアイコンライブラリに合わせて差し替えてください。
+`npm run dev` で `http://localhost:3000/delete-demo` を開き、次のように動けば成功です。
+
+1. 3件の項目が並び、右端にごみ箱のアイコンが出る
+2. 「会議室を予約する」のごみ箱を押すと、その行の右側だけが「削除しますか？ ［削除］［キャンセル］」に変わる
+3. 「削除」を押すと、ボタンが一瞬「削除中...」になり、その行が一覧から消える（開発者ツールのコンソールに「削除しました: a2」と出る）
+4. 「キャンセル」を押すと、元のごみ箱アイコンに戻る
+
+先頭の `'use client'` は、このコンポーネントがブラウザで動く <Term>Client Component</Term> であることを Next.js に伝える印です。`useState` やクリックの処理を使うので必要です。
+
+### ステートの役割
+
+このパターンで使うステート（画面の状態を覚えておく変数）は、次の3つです。
+
+| ステート | 中身 | 役割 |
+|------|---------|-----------|
+| `confirmDeleteId` | 確認中の項目のID（なければ `null`） | この値と同じIDの行だけ、確認UIを表示する |
+| `deleting` | 削除の処理中なら `true` | 処理中はボタンを押せなくして、二重クリックを防ぐ |
+| `errorMessage` | 失敗したときの文 | 削除に失敗したことを一覧の上に表示する |
+
+リストの各行では、`confirmDeleteId === item.id` かどうかで、ごみ箱アイコンと確認UIを切り替えています。`confirmDeleteId` は1つの値しか持てないので、別の行のごみ箱を押すと、前の行の確認UIは自動的に閉じます。
+
+`Trash2` は [Lucide React](https://lucide.dev/) のアイコンです。お使いのアイコンライブラリに合わせて差し替えてください。アイコンだけのボタンは画面読み上げソフトに用途が伝わらないため、`aria-label` で「「会議室を予約する」を削除」のような説明を付けています。
+
+## データベースから削除する（Supabase の例）
+
+本番では、`deleteItemOnServer` の中身をデータベースの削除処理に置き換えます。<Term>Supabase</Term> を使う場合の例です（抜粋。`supabase` はプロジェクトで作成済みのクライアント、`todo_items` は架空のテーブル名です）。
+
+```tsx
+import { supabase } from '@/lib/supabase' // 作成済みのSupabaseクライアント
+
+async function deleteItemOnServer(id: string): Promise<void> {
+  const { data, error } = await supabase
+    .from('todo_items')
+    .delete()
+    .eq('id', id)
+    .select('id') // 実際に削除できた行を返してもらう
+
+  if (error) throw error
+  // RLSで削除が許されていない場合など、エラーにならず0件で終わることがある
+  if (!data || data.length === 0) {
+    throw new Error('削除できる行がありませんでした')
+  }
+}
+```
+
+関数がエラーを投げると、コンポーネント側の `catch` に入り、一覧はそのままでエラー文が表示されます。成功したときだけ、一覧から行が消えます。
+
+`.select('id')` を付けているのは、<Term>RLS</Term>（行ごとの権限設定）で削除が許されていない行を消そうとしたとき、Supabase は**エラーを返さず、0件を削除しただけで終わる**ことがあるためです。これに気づかないと、画面からは消えたのにデータベースには残っている、という食い違いが起きます。なお、削除した行を返してもらうには、そのテーブルを読み取る権限（SELECT のポリシー）も必要になる場合があります。
 
 ## 使い方・カスタマイズ
 
@@ -104,13 +214,18 @@ const handleDelete = async (id: string) => {
 | インライン確認 | コンテキスト維持、軽量 | 見落としリスク |
 | スワイプ削除 | スマホネイティブ感 | 実装が複雑 |
 
-管理画面やリスト画面では、インライン確認がもっともバランスの取れた選択肢です。
+管理画面やリスト画面では、インライン確認がバランスの取れた選択肢になりやすいです。
 
 ### 関連データの自動補正が必要な場合
 
-時系列データのように、削除時に前後のレコードを繋ぎ直す必要がある場合は、以下のように拡張できます。
+作業記録のように、1件を消したときに前後の記録をつなぎ直す必要がある場合の拡張例です。ここでは、**各記録が「次の記録の開始時刻」で終わる**付け方（作業を切り替えるたびに新しい記録を始めるタイマー型）を前提にしています。途中の記録を消すと、前の記録を次の記録の開始まで延ばしてすき間を埋め、最後の記録を消すと、1つ前の記録を「作業中（終了時刻なし）」に戻します。
 
 ```typescript
+// 抜粋：histories は開始時刻の順に並んだ作業記録の配列、supabase は作成済みのクライアント
+// 2つの日時の差（秒）
+const diffSec = (from: string, to: string) =>
+  Math.round((new Date(to).getTime() - new Date(from).getTime()) / 1000)
+
 const handleDelete = async (id: string) => {
   const idx = histories.findIndex(h => h.history_id === id)
   const prev = idx > 0 ? histories[idx - 1] : null
@@ -138,15 +253,26 @@ const handleDelete = async (id: string) => {
 }
 ```
 
+この抜粋では、考え方を見やすくするために、エラーの確認・`deleting` の切り替え・画面の一覧（`histories`）の更新を省いています。実際に使うときは、それぞれの `error` を確かめてください。
+
+また、「前の記録の更新」と「本体の削除」は別々の通信なので、途中で失敗すると、片方だけ反映された状態が残ります。確実に両方そろえたい場合は、2つの処理をデータベースの関数（<Term>Supabase Database Functions</Term>）にまとめ、<Term>RPC</Term> で1回だけ呼び出す形にすると、1つの<Term>トランザクション</Term>（全部成功するか、全部取り消すかのまとまり）として実行できます。
+
 ## 注意点・ハマりポイント
 
 - **`confirmDeleteId` は1つだけ**: 同時に複数のアイテムが確認状態になることを防いでいます。別のアイテムの削除ボタンを押すと、前の確認UIは自動的に閉じます
 - **`deleting` で二重クリック防止**: 削除処理中はボタンを `disabled` にして、誤って二度押しするのを防ぎます
 - **楽観的更新ではない点に注意**: この実装ではDB削除が成功してからローカルステートを更新しています。レスポンスが遅い環境では、先にUIから消して失敗時に戻す「楽観的更新」も検討してみてください
+- **0件削除に気づけるようにする**: Supabase の削除は、権限がなくてもエラーにならないことがあります。上の例のように、削除できた件数を確かめてから画面を更新します
 - **赤色の統一**: 確認テキスト・削除ボタンを赤系で統一して、「これは危険な操作ですよ」と視覚的に伝えています
+
+## 使う場面／使わない場面
+
+- **使う場面**：一覧の1行ずつを消す操作で、消しても大きな問題にならないもの（ToDo、下書き、ログなど）。とくに、スマホで行を確かめながら消したいとき
+- **使わない場面**：アカウントの削除や、関連データがまとめて消える操作など、取り消せない影響が大きいものは、モーダルで内容を説明したり、名前の入力を求めたりして、はっきり確認する方が安全です。誤操作が多い画面では、削除後に「元に戻す」を数秒出す方法も検討できます
 
 ## まとめ
 
 - モーダルの代わりに**インラインで確認UIを表示**することで、コンテキストを維持したまま削除操作ができる
-- `confirmDeleteId` と `deleting` の2つのステートだけで実装でき、**追加ライブラリは不要**
-- スマホでも操作しやすく、管理画面やリスト画面での削除確認にぴったり
+- `confirmDeleteId` と `deleting` の2つのステートが中心で、**追加のUIライブラリは不要**
+- データベースの削除は、エラーと「0件削除」の両方を確かめてから画面を更新する
+- スマホでも操作しやすく、管理画面やリスト画面での削除確認に向いている

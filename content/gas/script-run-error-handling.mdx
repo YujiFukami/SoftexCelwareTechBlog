@@ -3,17 +3,25 @@ title: "google.script.runのエラーハンドリング完全パターン【GAS 
 category: "gas"
 slug: "script-run-error-handling"
 tags: ["GAS", "JavaScript", "エラーハンドリング", "google.script.run", "非同期処理"]
-description: "GASのgoogle.script.runで失敗時にエラーが握りつぶされる問題を防ぐ。ボタン制御・ローディング付きの実装パターン。"
+description: "GASのgoogle.script.runで失敗が画面に出ず、ボタンが押せなくなる問題を防ぐ。withFailureHandler・ボタン制御・ローディング表示に、呼び出し前のエラーを拾うtry...catchまで加えた、そのまま動く実装パターン。"
 date: "2026-04-15"
+updated: "2026-12-23"
 ---
 
 ## はじめに
 
-GAS（Google Apps Script）でWebアプリを作っていると、`google.script.run` でサーバー側の関数を呼び出す場面が必ず出てきますよね。
+GAS（Google Apps Script）で<Term>Webアプリ</Term>を作っていると、<Term>google.script.run</Term> でサーバー側の関数を呼び出す場面が必ず出てきますよね。
 
-ところが、エラーハンドリングを忘れると厄介なことが起きます。サーバー側でエラーが発生しても**画面には何も表示されず、ボタンも反応しなくなる**。ユーザーからすると「壊れた？」としか思えない状態です。
+ところが、エラーハンドリングを忘れると厄介なことが起きます。サーバー側でエラーが発生しても**画面には何も表示されず、ボタンも押せないまま、ローディング表示も消えない**。ユーザーからすると「壊れた？」としか思えない状態です。
 
-この記事では、`google.script.run` を安全に使うための**エラーハンドリング + ボタン制御 + ローディング表示**をセットにした実装パターンを紹介します。コピペで使えるコード付きです。
+この記事では、`google.script.run` を安全に使うための**エラーハンドリング + ボタン制御 + ローディング表示**をセットにした実装パターンを紹介します。最後に、そのまま動く完全な例も載せます。
+
+**この記事の前提**
+
+- 対象：GASのWebアプリ（`doGet` で画面を返すもの）で、ボタンからサーバー側の関数を呼んでいる人
+- 必要なもの：Googleアカウントと、記録先のスプレッドシート。スクリプトは、そのスプレッドシートの「拡張機能 → Apps Script」で作ります（`getActiveSpreadsheet()` を使うため）
+- 動かす場所：`Code.gs` はサーバー側、`index.html` の `<script>` はブラウザ側で動きます
+- 確認した時期：2026年12月。`google.script.run` の仕様は[公式リファレンス](https://developers.google.com/apps-script/guides/html/reference/run)で確かめています
 
 ## こんな場面で使えます
 
@@ -26,7 +34,7 @@ GAS（Google Apps Script）でWebアプリを作っていると、`google.script
 
 ### 基本パターン（JavaScript）
 
-以下が `google.script.run` を安全に呼び出すための基本パターンです。
+以下が `google.script.run` を安全に呼び出すための基本パターンです（`showLoading`・`showMessage`・`renderResult` は表示用の関数で、後の「完全な使用例」に全体があります）。
 
 ```javascript
 function doAction() {
@@ -51,11 +59,13 @@ function doAction() {
 
 1. ボタンを `disabled` にして二重送信を防ぐ
 2. ローディング表示を出す
-3. サーバー関数を呼び出す
+3. サーバー関数を呼び出す（結果を待たずに、すぐ次の行へ進む）
 4. 成功時 → 結果を表示してボタンを復帰
 5. 失敗時 → エラーメッセージを表示してボタンを復帰
 
 ポイントは、**成功・失敗どちらの場合もボタンを復帰させる**ことです。これを忘れると、エラー時にボタンが押せなくなったまま固まります。
+
+`google.script.run` は、呼び出した時点では結果を返しません。サーバーの処理が終わったあとで、成功なら `withSuccessHandler` に渡した関数が、失敗なら `withFailureHandler` に渡した関数が呼ばれます。そのため、ボタンを戻す処理は呼び出しの次の行ではなく、この2つの関数の中に書きます。
 
 ### ボタンのCSS（disabled状態）
 
@@ -73,7 +83,7 @@ button:disabled {
 ```javascript
 function showLoading(msg) {
   document.getElementById('content').innerHTML =
-    '<div class="loading"><div class="spinner"></div><div>' + msg + '</div></div>';
+    '<div class="loading"><div class="spinner"></div><div>' + escapeHtml(msg) + '</div></div>';
 }
 
 function showMessage(msg) {
@@ -82,7 +92,16 @@ function showMessage(msg) {
 }
 ```
 
-`showMessage` では `escapeHtml` を使っている点に注目してください。エラーメッセージをそのまま `innerHTML` に入れると、<Term>XSS</Term>（クロスサイトスクリプティング）のリスクがあります。必ずエスケープ処理を入れましょう。
+`showMessage` では `escapeHtml` を使っている点に注目してください。エラーメッセージには、ユーザーが入力した値やスプレッドシートの値が混ざることがあります。それをそのまま `innerHTML` に入れると、<Term>XSS</Term>（クロスサイトスクリプティング）のリスクがあります。必ずエスケープ処理を入れましょう。`escapeHtml` の中身は[HTMLエスケープの記事](/articles/gas/html-escape)にあります。
+
+## エラーはどこに届くのか
+
+<figure>
+  <img src="/articles/gas/script-run-error-handling/error-paths.png" alt="google.script.runのエラーの届き先。呼び出しの前にブラウザ側で起きたエラーはtry...catchでしか拾えない。サーバー側の関数で起きたエラーはwithFailureHandlerに届き、付けていなければブラウザのコンソールに出るだけになる" />
+  <figcaption>エラーが起きる場所によって、届く先が変わります。サーバー側のエラーは <code>withFailureHandler</code> へ、呼び出す前のブラウザ側のエラーは <code>try...catch</code> で拾います。</figcaption>
+</figure>
+
+`withFailureHandler` を付けていないと、サーバー側のエラーは**ブラウザの開発者ツールのコンソールに出るだけ**です。画面には何も出ないので、ユーザーから見ると握りつぶされたのと同じになります。
 
 ## 使い方・カスタマイズ
 
@@ -104,6 +123,8 @@ function serverFunction(param1, param2) {
 }
 ```
 
+サーバー側で `throw new Error('...')` すると、そのメッセージがブラウザ側の `withFailureHandler` に `err.message` として届きます。入力の不備など、ユーザーに伝えたい失敗は、分かりやすい文で `throw` しておくと画面にそのまま出せます。
+
 ### チェックリスト
 
 `google.script.run` を書くたびに、以下を確認してみてください。
@@ -117,21 +138,22 @@ function serverFunction(param1, param2) {
 
 ## 注意点・ハマりポイント
 
-- **`withFailureHandler` を付けないとエラーが握りつぶされます**。これが最大の落とし穴です。サーバー側で例外が発生しても、画面には何も起きません
-- GASのサーバー関数には**最大6分のタイムアウト**があります。大量データを処理する場合は分割処理を検討してください
-- サーバー関数が返せるデータは**<Term>JSON</Term>互換の型のみ**です。`Date` 型はそのまま返せないので、`.toISOString()` などで文字列に変換してから返しましょう
+- **`withFailureHandler` を付けないと、エラーが画面に出ません**。これが最大の落とし穴です。サーバー側で例外が発生しても、ブラウザのコンソールに記録されるだけで、画面には何も起きません
+- GASのスクリプトの実行時間には上限があり、2026年12月時点では1回あたり6分です。大量データを処理する場合は分割処理を検討してください
+- サーバー関数とやり取りできる値は、数値・文字列・真偽値・`null` と、それらでできたオブジェクトや配列が基本です。`Date` 型や関数は渡すことも返すこともできません。`Date` を返すと、呼び出しが失敗したり、成功時の関数に `null` が届いたりすることがあるので、`.toISOString()` などで文字列に変換してから返しましょう
 
 ### `withFailureHandler` で拾えない呼び出し前エラー
 
-`withFailureHandler` は、GAS側のサーバー関数が実行されたあとに発生した例外を受け取るためのハンドラです。つまり、ブラウザ側で `google.script.run.xxx(payload)` を呼ぶ前後に同期的な例外が出た場合は、`withFailureHandler` まで届きません。
+`withFailureHandler` は、サーバー側の関数を呼び出したあとの失敗を受け取るためのハンドラです。ブラウザ側で `google.script.run.xxx(payload)` を呼ぶ前や、呼ぶ時点でその場で起きたエラー（同期的な例外）は、`withFailureHandler` まで届きません。
 
-特に、次のような値をそのまま渡すと、サーバー側の実行ログにも残らず、画面だけが止まったように見えることがあります。
+たとえば、次のような値をそのまま渡すと、呼び出しの時点でブラウザ側でエラーになることがあります。サーバーの関数は動いていないので、Apps Script の実行ログにも残らず、画面だけが「処理中...」のまま止まったように見えます。
 
-- DOM要素
+- DOM要素（`form` 要素は例外で、渡せます）
 - 関数
 - `Date` オブジェクト
-- `undefined` を含む複雑なオブジェクト
 - 循環参照を含むオブジェクト
+
+また、`payload` を組み立てる途中のコード（入力欄の値の読み取りなど）でエラーが出た場合も同じです。
 
 この対策として、`google.script.run` の呼び出し全体を `try...catch` で囲み、画面の復帰処理も共通化しておくと安全です。
 
@@ -145,7 +167,7 @@ function runSafe(payload) {
     google.script.run
       .withSuccessHandler(function(result) {
         button.disabled = false;
-        showMessage(result.message || '完了しました');
+        showMessage(result && result.message ? result.message : '完了しました');
       })
       .withFailureHandler(function(error) {
         button.disabled = false;
@@ -159,7 +181,118 @@ function runSafe(payload) {
 }
 ```
 
+この例では、サーバー側の関数が `{ message: '保存しました' }` のようなオブジェクトを返す前提です。前の節の `serverFunction` のように文字列を返す場合は、`result.message` ではなく `result` をそのまま表示します。
+
 実務では「サーバー側のエラー」と「呼び出し前のブラウザ側エラー」を分けて考えるだけで、原因調査がかなり楽になります。
+
+## 完全な使用例
+
+ここまでの部品をすべて入れた、そのまま動く例です。スプレッドシートの「拡張機能 → Apps Script」で、次の2つのファイルを作ります。
+
+### Code.gs（サーバー側）
+
+```javascript
+function doGet() {
+  return HtmlService.createHtmlOutputFromFile('index')
+    .setTitle('記録フォーム')
+    .addMetaTag('viewport', 'width=device-width, initial-scale=1');
+}
+
+function saveRecord(payload) {
+  var name = String(payload.name || '').trim();
+  if (!name) throw new Error('名前を入力してください');
+
+  var sheet = SpreadsheetApp.getActiveSpreadsheet().getSheets()[0];
+  sheet.appendRow([name, Number(payload.count) || 0, new Date()]);
+  return { message: name + ' さんの記録を保存しました' };
+}
+```
+
+### index.html（ブラウザ側）
+
+```html
+<!DOCTYPE html>
+<html>
+<head>
+  <base target="_top">
+  <meta charset="utf-8">
+  <style>
+    body { font-family: sans-serif; margin: 16px; }
+    button { padding: 8px 16px; background: #2563eb; color: #fff; border: 0; border-radius: 4px; }
+    button:disabled { background: #93c5fd; cursor: not-allowed; }
+    .message { margin-top: 12px; }
+  </style>
+</head>
+<body>
+  <p><input id="name" placeholder="名前（例: 山田 花子）"></p>
+  <p><input id="count" type="number" value="3"></p>
+  <button id="actionBtn" type="button">データを保存</button>
+  <div id="content"></div>
+
+  <script>
+    function escapeHtml(value) {
+      if (value === null || value === undefined) return '';
+      return String(value)
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+    }
+
+    function showLoading(msg) {
+      document.getElementById('content').innerHTML =
+        '<div class="message">' + escapeHtml(msg) + '</div>';
+    }
+
+    function showMessage(msg) {
+      document.getElementById('content').innerHTML =
+        '<div class="message">' + escapeHtml(msg) + '</div>';
+    }
+
+    function runSafe() {
+      var button = document.getElementById('actionBtn');
+      button.disabled = true;
+      showLoading('処理中です...');
+
+      try {
+        var payload = {
+          name: document.getElementById('name').value,
+          count: document.getElementById('count').value
+        };
+        google.script.run
+          .withSuccessHandler(function (result) {
+            button.disabled = false;
+            showMessage(result && result.message ? result.message : '完了しました');
+          })
+          .withFailureHandler(function (error) {
+            button.disabled = false;
+            showMessage(error && error.message ? error.message : '処理に失敗しました');
+          })
+          .saveRecord(payload);
+      } catch (error) {
+        button.disabled = false;
+        showMessage(error && error.message ? error.message : '呼び出し前の処理で失敗しました');
+      }
+    }
+
+    document.getElementById('actionBtn').addEventListener('click', runSafe);
+  </script>
+</body>
+</html>
+```
+
+エディタの「デプロイ → テストデプロイ」で表示されるURLを開き、次のように動けば成功です。
+
+1. 名前を入れて「データを保存」を押すと、ボタンが薄い色になり「処理中です...」と出る
+2. 数秒以内に「（名前） さんの記録を保存しました」と出て、ボタンが元に戻る。スプレッドシートの1枚目のシートに1行増えている
+3. 名前を空のまま押すと、「名前を入力してください」と出て、ボタンが元に戻る（サーバー側の `throw` が `withFailureHandler` に届いた）
+
+## 使う場面／使わない場面
+
+- 向いている：ボタン1つでサーバー側の処理を1回呼ぶ画面（保存、検索、送信）。ほぼすべての `google.script.run` に入れてよい形です
+- 足りない場面：複数の人が同時に同じ行を書き換える処理。ボタンの `disabled` は同じ画面の中の二重送信しか防げないので、サーバー側でも[LockServiceによる排他制御](/articles/gas/gas-lockservice-double-submit-rollback)を入れます
+- 足りない場面：6分を超えそうな重い処理。エラー表示では解決しないので、処理を分けて少しずつ呼ぶ形にします
 
 ## 関連記事
 
@@ -171,6 +304,7 @@ function runSafe(payload) {
 
 ## まとめ
 
-- `google.script.run` には必ず **`withSuccessHandler`** と **`withFailureHandler`** の両方を設定する
-- ボタンの **disabled 制御**と**ローディング表示**をセットで実装すると、ユーザー体験が大きく改善する
+- `google.script.run` には必ず **`withSuccessHandler`** と **`withFailureHandler`** の両方を設定する。付けないと、サーバー側のエラーはコンソールに出るだけになる
+- ボタンの **disabled 制御**と**ローディング表示**をセットで実装し、成功・失敗のどちらでもボタンを戻す
+- 呼び出し前のブラウザ側のエラーは `withFailureHandler` に届かないので、`try...catch` で囲む
 - エラーメッセージの表示には **`escapeHtml`** を忘れずに

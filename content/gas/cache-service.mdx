@@ -3,15 +3,28 @@ title: "GAS CacheServiceでスプレッドシートの読み込みを高速化�
 category: "gas"
 slug: "cache-service"
 tags: ["GAS", "CacheService", "パフォーマンス", "スプレッドシート"]
-description: "Google Apps ScriptのCacheServiceでスプレッドシートのデータをキャッシュし、2回目以降の読み込みを高速化する方法を解説。"
+description: "Google Apps ScriptのCacheServiceでスプレッドシートのデータをキャッシュし、2回目以降の読み込みを高速化する方法を解説。100KBの上限、日付の型が変わる点、更新時の消し方まで、貼ればそのまま動くコード付きでまとめます。"
 date: "2026-04-15"
+updated: "2026-12-23"
 ---
 
 ## はじめに
 
-GAS（Google Apps Script）でスプレッドシートのデータを読み込むと、数百行でも1〜3秒かかることがありますよね。ユーザーが画面を開くたびに毎回この待ち時間が発生すると、体感的にかなり重く感じてしまいます。
+<Term>Google Apps Script</Term>（GAS）でスプレッドシートのデータを読み込むと、データの量やシートの作りによっては、数百行でも1〜3秒ほどかかることがあります。利用者が画面を開くたびに毎回この待ち時間が発生すると、かなり重く感じます。
 
-実は、GASには `CacheService` という組み込みのキャッシュ機能があります。これを使えば、一度読み込んだデータをメモリに保持しておき、**2回目以降はスプレッドシートへのアクセスをスキップ**できます。数秒かかっていた処理がほぼ一瞬になるので、効果は絶大です。
+GASには <Term>CacheService</Term> という組み込みのキャッシュ（一度読んだデータを一時的に置いておく場所）があります。これを使えば、一度読み込んだデータをGoogleのサーバー側に一時的に置いておき、**2回目以降はスプレッドシートを開かずに**データを返せます。スプレッドシートを開いて読む時間がまるごと無くなるので、待ち時間を大きく減らせます。
+
+**この記事の前提**
+
+- 対象：GASのWebアプリやスクリプトで、同じシートを何度も読んでいて遅さに困っている人
+- 必要なもの：Googleアカウントと、Apps Scriptのエディタ（script.google.com、またはスプレッドシートの「拡張機能 → Apps Script」）
+- 動かす場所：コードはすべて `.gs` ファイル（サーバー側）に置きます
+- 確認した時期：2026年12月。容量や有効期限の上限は、Apps Scriptの公式リファレンス（CacheService・Cache）の記載に合わせています
+
+<figure>
+  <img src="/articles/gas/cache-service/cache-hit-miss-flow.png" alt="1回目はキャッシュに無いのでスプレッドシートを読んでキャッシュに置き、2回目以降はキャッシュから返すだけになる流れと、データ更新時にcache.removeで消す流れを示した図" />
+  <figcaption>1回目だけスプレッドシートを読み、2回目以降はキャッシュから返します。データを更新したらキャッシュを消し、次の呼び出しで読み直させます（長さは目安です）。</figcaption>
+</figure>
 
 ## こんな場面で使えます
 
@@ -22,12 +35,17 @@ GAS（Google Apps Script）でスプレッドシートのデータを読み込�
 
 ## 実装コード
 
-以下の関数は、キャッシュにデータがあればそこから返し、なければスプレッドシートから取得してキャッシュに保存します。
+以下の関数は、キャッシュにデータがあればそこから返し、なければスプレッドシートから取得してキャッシュに保存します。`SPREADSHEET_ID` などの定数は、自分のスプレッドシートに合わせて書き換えてください。
 
 ```javascript
+var SPREADSHEET_ID = 'ここにスプレッドシートのIDを入れる';
+var SHEET_NAME = '商品マスタ';   // 架空のシート名
+var DATA_START_ROW = 2;          // 1行目は見出し
+var CACHE_KEY = 'allData';
+
 function getAllData_() {
   var cache = CacheService.getScriptCache();
-  var cached = cache.get('allData');
+  var cached = cache.get(CACHE_KEY);
   if (cached) {
     return JSON.parse(cached);
   }
@@ -36,19 +54,25 @@ function getAllData_() {
   var ss = SpreadsheetApp.openById(SPREADSHEET_ID);
   var sheet = ss.getSheetByName(SHEET_NAME);
   var lastRow = sheet.getLastRow();
-  var values = sheet.getRange(DATA_START_ROW, 1, lastRow - DATA_START_ROW + 1, 8).getValues();
+  if (lastRow < DATA_START_ROW) return []; // データが1行も無いとき
+
+  var values = sheet.getRange(DATA_START_ROW, 1, lastRow - DATA_START_ROW + 1, 3).getValues();
 
   var data = [];
   for (var i = 0; i < values.length; i++) {
-    // データ加工処理...
-    data.push({ /* ... */ });
+    data.push({
+      code: String(values[i][0]),   // A列：商品コード
+      name: String(values[i][1]),   // B列：商品名
+      price: Number(values[i][2])   // C列：単価
+    });
   }
 
   // キャッシュに保存（最大6時間 = 21600秒）
   try {
-    cache.put('allData', JSON.stringify(data), 21600);
+    cache.put(CACHE_KEY, JSON.stringify(data), 21600);
   } catch (e) {
-    // データが100KBを超える場合はキャッシュできない → そのまま続行
+    // 1つの値が100KBを超えるとエラーになる → キャッシュせずに続行
+    console.warn('キャッシュに置けませんでした: ' + e.message);
   }
 
   return data;
@@ -57,18 +81,38 @@ function getAllData_() {
 
 処理の流れはこうです。
 
-1. `CacheService.getScriptCache()` でキャッシュオブジェクトを取得
-2. `cache.get('allData')` でキャッシュ済みデータがあるかチェック
+1. `CacheService.getScriptCache()` でキャッシュを取り出す
+2. `cache.get(CACHE_KEY)` でキャッシュ済みデータがあるかチェック
 3. あれば `JSON.parse` してそのまま返す（スプレッドシートにはアクセスしない）
 4. なければスプレッドシートから取得し、`cache.put` でキャッシュに保存
 
-`try-catch` で囲んでいるのは、キャッシュの容量制限（約100KB）を超えた場合にエラーで止まらないようにするためです。
+`try-catch` で囲んでいるのは、キャッシュの容量制限（1つの値につき100KBまで）を超えた場合に、エラーで処理全体が止まらないようにするためです。
+
+### 試し方
+
+架空のデータで試すときは、スプレッドシートに「商品マスタ」というシートを作り、1行目に「商品コード・商品名・単価」、2行目から数百行ほど架空の値を入れます。上のコードと次の関数を同じ `.gs` ファイルに貼り、`demoCacheSpeed` を実行します。
+
+```javascript
+function demoCacheSpeed() {
+  CacheService.getScriptCache().remove(CACHE_KEY); // 前回の結果を消して、1回目から試す
+
+  var t1 = Date.now();
+  var first = getAllData_();
+  Logger.log('1回目（シートを読む）: ' + (Date.now() - t1) + 'ms / ' + first.length + '件');
+
+  var t2 = Date.now();
+  var second = getAllData_();
+  Logger.log('2回目（キャッシュから）: ' + (Date.now() - t2) + 'ms / ' + second.length + '件');
+}
+```
+
+実行ログで、2回目の時間が1回目より短く、件数が同じなら成功です。かかる時間はデータの量やその時のGoogle側の状態で変わるので、何回か実行して見比べてください。2回目も1回目と同じくらい遅く、ログに「キャッシュに置けませんでした」と出ている場合は、100KBを超えています（後述）。
 
 ## 使い方・カスタマイズ
 
 ### キャッシュの有効期限を変える
 
-`cache.put` の第3引数が有効期限（秒）です。用途に合わせて調整してみましょう。
+`cache.put` の第3引数が有効期限（秒）です。省略すると10分（600秒）になります。用途に合わせて調整してみましょう。
 
 | 用途 | 秒数 | 設定値 |
 |---|---|---|
@@ -78,34 +122,54 @@ function getAllData_() {
 
 ### データ更新時にキャッシュをクリアする
 
-データを更新したら、古いキャッシュを消しておかないと更新が反映されません。
+データを更新したら、古いキャッシュを消しておかないと、有効期限が切れるまで古いデータが返り続けます。
 
 ```javascript
 function clearCache() {
   var cache = CacheService.getScriptCache();
-  cache.remove('allData');
+  cache.remove(CACHE_KEY);
 }
 ```
 
-データの保存処理と一緒に呼び出すようにしておくと安心です。
+GASからシートに書き込む保存処理の最後で、`clearCache()` を呼んでおくと安心です。
+
+```javascript
+// 架空の保存処理の例：1行追加したあとにキャッシュを消す
+function addItem(code, name, price) {
+  var sheet = SpreadsheetApp.openById(SPREADSHEET_ID).getSheetByName(SHEET_NAME);
+  sheet.appendRow([code, name, price]);
+  clearCache();
+}
+```
+
+人がシートを直接書き換えた場合は、この処理を通らないのでキャッシュは消えません。手で直すことが多いシートなら、有効期限を短めにするか、`onEdit` のトリガーから `clearCache()` を呼ぶ方法があります。
 
 ### ユーザーごとにキャッシュを分ける
 
-全ユーザー共通のデータなら `getScriptCache()` でOKですが、ユーザーごとに異なるデータをキャッシュしたい場合は `getUserCache()` を使います。
+全ユーザー共通のデータなら `getScriptCache()` でOKです。ユーザーごとに異なるデータをキャッシュしたい場合は `getUserCache()` を使います。
 
 ```javascript
 var cache = CacheService.getUserCache();
 ```
 
+ただし、Webアプリの公開設定（「次のユーザーとして実行」を自分にするか、アクセスしているユーザーにするか）によって、誰が「ユーザー」として扱われるかが変わります。思った通りに分かれているかは、2つのアカウントで開いて確かめてから使ってください。
+
 ## 注意点・ハマりポイント
 
-- **容量制限は約100KB**です。数千行のデータだと超える可能性があるため、`try-catch` は必ず入れておきましょう
+- **1つの値は100KBまで**です。数千行のデータだと超えることがあるため、`try-catch` は必ず入れておきましょう。日本語が多いデータは、同じ行数でも上限に届きやすくなります。超える場合は、使う列だけに絞る、シートや月ごとにキーを分ける、gzipで縮める、といった方法があります。gzipで縮めるコードは「[GAS Webアプリを遅くしない・止めない設計チェックリスト](/articles/gas/gas-webapp-performance-design-checklist)」に載せています
 - キャッシュに保存できるのは**文字列だけ**です。オブジェクトや配列は `JSON.stringify` で文字列に変換する必要があります
+- `JSON.stringify` を通すと、**日付（`Date`）は文字列に変わります**。1回目は `Date` が返り、2回目からは `"2026-04-15T00:00:00.000Z"` のような文字列が返る、という食い違いが起きます。日付の列は、キャッシュに置く前に `Utilities.formatDate` などで文字列にそろえておくと、1回目と2回目で同じ形になります
 - 最大有効期限は**6時間（21600秒）**です。それ以上保持することはできません
-- キャッシュはあくまで一時的なものです。確実にデータが必要な場面では、キャッシュミス時のフォールバック処理を忘れずに
+- 有効期限の前でも、Google側の都合でキャッシュが消えることがあります。`cache.get` が `null` を返したらスプレッドシートから読み直す、という作りは必ず残しておきます（上のコードはそうなっています）
+
+## 使う場面／使わない場面
+
+- **使う場面**：読む回数が多く、書き換えは少ないデータ。商品や担当者のマスタ、設定値、数分〜数時間古くても困らない集計結果など
+- **使わない場面**：在庫数や予約の空き状況のように、書き込んだ直後から正しい値が必要なデータ。キャッシュの消し忘れがそのまま誤表示になるので、毎回シートを読むか、読む範囲そのものを小さくする方法を先に考えます
 
 ## まとめ
 
-- `CacheService` を使えば、スプレッドシートの読み込みを**2回目以降ほぼ一瞬**にできる
-- 容量制限（100KB）があるため、`try-catch` で囲んで安全に使う
+- `CacheService` を使えば、2回目以降はスプレッドシートを開かずにデータを返せるので、待ち時間を大きく減らせる
+- 1つの値は100KBまでなので、`try-catch` で囲んで、置けなくても止まらないようにする
+- 日付は文字列に変わるので、置く前に形をそろえる
 - データ更新時には `cache.remove()` でキャッシュクリアを忘れずに

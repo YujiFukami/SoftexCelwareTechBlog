@@ -3,26 +3,36 @@ title: "GASでHTMLエスケープ関数を実装してXSS対策する方法"
 category: "gas"
 slug: "html-escape"
 tags: ["GAS", "セキュリティ", "XSS", "HTML"]
-description: "Google Apps ScriptのWebアプリでXSS脆弱性を防ぐHTMLエスケープ関数の実装方法。コピペで使えるコード付き。"
+description: "Google Apps ScriptのWebアプリでXSS脆弱性を防ぐHTMLエスケープ関数の実装方法。onclick属性に値を入れるときの落とし穴と、data属性を使う安全な書き方もまとめます。コピペで使えるコード付き。"
 date: "2026-04-15"
+updated: "2026-12-23"
 ---
 
 ## はじめに
 
-GAS（Google Apps Script）でWebアプリを作ると、`innerHTML` を使ってHTMLを動的に組み立てる場面がたくさんありますよね。
+<Term>Google Apps Script</Term>（GAS）でWebアプリを作ると、画面側のJavaScriptで `innerHTML` を使ってHTMLを組み立てる場面がたくさんあります。
 
-ReactやVueなら自動でエスケープしてくれますが、GASにはそういった仕組みがありません。ユーザーが入力したデータやスプレッドシートの値をそのままHTMLに埋め込むと、**<Term>XSS</Term>（クロスサイトスクリプティング）**という脆弱性が生まれてしまいます。
+ReactやVueは表示する値を自動でエスケープしてくれますが、`innerHTML` に文字列を入れる書き方では、何もしてくれません。ユーザーが入力したデータやスプレッドシートの値をそのままHTMLに埋め込むと、**<Term>XSS</Term>（クロスサイトスクリプティング）**という脆弱性が生まれます。
 
-たとえば、スプレッドシートのセルに `<script>alert('危険')</script>` という文字列が入っていたら、それがそのまま実行されてしまう可能性があるということです。
+たとえば、スプレッドシートのセルに `<img src=x onerror=alert('危険')>` という文字列が入っていたら、画面に表示した瞬間にその中のJavaScriptが動いてしまいます。GASのWebアプリでは、動いたコードが `google.script.run` 経由でサーバー側の関数を呼べるため、画面の見た目が崩れるだけでは済まないことがあります。
 
-この記事では、コピペですぐ使えるHTMLエスケープ関数を紹介します。GASでWebアプリを作るなら、必ずセットで用意しておきましょう。
+この記事では、コピペですぐ使える<Term>HTMLエスケープ</Term>関数と、`onclick` などの属性に値を入れるときの安全な書き方を紹介します。
+
+**この記事の前提**
+
+- 対象：GASの<Term>HTML Service</Term>でWebアプリを作り、画面側のJavaScriptで `innerHTML` を使ってHTMLを組み立てている人
+- 必要なもの：Googleアカウントと、Apps Scriptのエディタ（script.google.com、またはスプレッドシートの「拡張機能 → Apps Script」）
+- 動かす場所：エスケープ関数は、HTMLファイルの `<script>` タグの中（ブラウザ側）に置きます
+- 確認した時期：2026年12月。コードはChromeで動作を確かめました
+
+なお、HTML Serviceのテンプレート（`<?= ... ?>`）で値を出力する場合は、GASが自動でエスケープしてくれます。この記事が対象にしているのは、`google.script.run` で受け取ったデータを、ブラウザ側のJavaScriptで `innerHTML` に入れる書き方です。
 
 ## こんな場面で使えます
 
 - スプレッドシートのデータをHTML上にテーブル表示するとき
 - ユーザーが入力したテキストを画面に表示するとき
 - `innerHTML` で動的にHTMLを生成するすべての場面
-- `onclick` などのイベント属性に動的な値を埋め込むとき
+- ボタンなどの属性（`data-*`、`title`、`value` など）に動的な値を入れるとき
 
 ## 実装コード
 
@@ -31,9 +41,9 @@ ReactやVueなら自動でエスケープしてくれますが、GASにはそう
 以下の関数をHTMLファイルの `<script>` タグ内に追加してください。
 
 ```javascript
-function escapeHtml(str) {
-  if (!str) return '';
-  return String(str)
+function escapeHtml(value) {
+  if (value === null || value === undefined) return '';
+  return String(value)
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;')
@@ -42,7 +52,16 @@ function escapeHtml(str) {
 }
 ```
 
-やっていることはシンプルです。HTMLで特別な意味を持つ5つの文字（`&`、`<`、`>`、`"`、`'`）を、それぞれ安全な文字参照に置き換えています。
+やっていることはシンプルです。HTMLで特別な意味を持つ5つの文字（`&`、`<`、`>`、`"`、`'`）を、それぞれ文字参照（画面には元の文字として表示されるが、HTMLのタグや属性の区切りとしては扱われない書き方）に置き換えています。
+
+先頭の行では、`null` と `undefined` だけを空文字にしています。`if (!value)` と書くと、数値の `0` や `false` まで空文字になり、「在庫 0」が空欄で表示されてしまうので注意してください。
+
+| 入力 | 出力 |
+|---|---|
+| `<b>太字</b>` | `&lt;b&gt;太字&lt;/b&gt;` |
+| `A&B` | `A&amp;B` |
+| `0` | `0` |
+| `null` | 空文字 |
 
 ### 使い方
 
@@ -56,12 +75,92 @@ html += '<div>' + userData + '</div>';
 html += '<div>' + escapeHtml(userData) + '</div>';
 ```
 
-`onclick` などの属性値に埋め込む場合も同様です。
+### 貼ればそのまま動く例
+
+GASのプロジェクトに次の2つのファイルを作り、「デプロイ → テストデプロイ」で表示されるURLを開きます。画面に `<img src=x onerror=alert('危険')>` という**文字がそのまま**表示され、アラートが出なければ成功です。
+
+`コード.gs`
 
 ```javascript
-// onclick属性にも使う
-html += '<div onclick="fn(\'' + escapeHtml(value).replace(/'/g, "\\'") + '\')">';
+function doGet() {
+  return HtmlService.createHtmlOutputFromFile('index');
+}
+
+// 本来はスプレッドシートから読む値。ここでは架空の値を返す
+function getItems() {
+  return [
+    { name: '見本商品A', note: '通常のメモ' },
+    { name: '見本商品B', note: "<img src=x onerror=alert('危険')>" },
+    { name: '見本商品C', note: 0 }
+  ];
+}
 ```
+
+`index.html`
+
+```html
+<!DOCTYPE html>
+<html>
+  <head>
+    <base target="_top">
+  </head>
+  <body>
+    <div id="list">読み込み中...</div>
+    <script>
+      function escapeHtml(value) {
+        if (value === null || value === undefined) return '';
+        return String(value)
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;')
+          .replace(/'/g, '&#39;');
+      }
+
+      google.script.run
+        .withSuccessHandler(function (items) {
+          var html = '';
+          items.forEach(function (item) {
+            html += '<div><b>' + escapeHtml(item.name) + '</b>：'
+              + escapeHtml(item.note) + '</div>';
+          });
+          document.getElementById('list').innerHTML = html;
+        })
+        .getItems();
+    </script>
+  </body>
+</html>
+```
+
+試しに `escapeHtml(item.note)` を `item.note` に変えると、アラートが出ることも確かめられます（確かめたら元に戻してください）。
+
+### onclick属性に値を入れるときは、data属性に変える
+
+クリックした行の値を関数に渡したいとき、次のように `onclick` の中へ値を入れたくなります。しかし、**この書き方はエスケープしても安全になりません**。
+
+```javascript
+// NG: escapeHtml しても XSS が起きる
+html += '<div onclick="fn(\'' + escapeHtml(value) + '\')">開く</div>';
+```
+
+ブラウザは、属性の値を読むときに `&#39;` を `'` に戻してから、JavaScriptとして実行します。そのため、`value` が `');alert(1);//` だと、実行されるのは `fn('');alert(1);//')` になり、`alert(1)` が動きます。HTMLエスケープは「HTMLとしての区切り」を守るもので、属性の中の「JavaScriptとしての区切り」は守れないためです。
+
+値は `data-*` 属性に入れ、クリックの処理は `addEventListener` で付けます。
+
+```javascript
+// OK: 値は data 属性へ、処理は addEventListener で
+html += '<button type="button" class="js-open" data-value="'
+  + escapeHtml(value) + '">開く</button>';
+document.getElementById('list').innerHTML = html;
+
+document.getElementById('list').addEventListener('click', function (e) {
+  var button = e.target.closest('.js-open');
+  if (!button) return;
+  fn(button.dataset.value); // 元の文字列のまま受け取れる
+});
+```
+
+`data-value` の値は、ブラウザが文字参照を元に戻してから `dataset.value` に入れるので、`fn` には元の文字列がそのまま届きます。`addEventListener` は一覧の親要素に1回だけ付けておけば、行が何件あっても動きます。
 
 ## 使い方・カスタマイズ
 
@@ -74,7 +173,8 @@ html += '<div onclick="fn(\'' + escapeHtml(value).replace(/'/g, "\\'") + '\')">'
 | ユーザー入力値 | 必須 | 悪意ある入力の可能性がある |
 | スプレッドシートの値 | 必須 | 誰がどんな値を入れるかわからない |
 | 自分で定義した固定文字列 | 不要 | 内容が確定しているため |
-| URLに埋め込む値 | `encodeURIComponent()` を使う | HTMLエスケープとは別の処理が必要 |
+| URLに埋め込む値 | `encodeURIComponent()` を使ったうえで、HTMLエスケープもする | URLの区切りとHTMLの区切りは別物のため |
+| `onclick` などイベント属性の中 | エスケープでは防げない | `data-*` 属性と `addEventListener` に変える |
 
 ### URLの中に値を埋め込む場合
 
@@ -85,16 +185,26 @@ var url = 'https://example.com/search?q=' + encodeURIComponent(userInput);
 html += '<a href="' + escapeHtml(url) + '">検索</a>';
 ```
 
-URLを組み立ててから、さらにHTMLエスケープをかけるのがポイントです。
+URLを組み立ててから、さらにHTMLエスケープをかけるのがポイントです。たとえば `userInput` が `A&B "x"` なら、`href` には `https://example.com/search?q=A%26B%20%22x%22` が入ります。
+
+なお、URL全体を利用者やスプレッドシートから受け取る場合は、`javascript:` で始まる値がリンクとして動いてしまいます。エスケープでは防げないので、`https://` で始まるかどうかを確かめてから使います。
 
 ## 注意点・ハマりポイント
 
 - **`&` の置換は必ず最初に行ってください**。後から置換すると、`&lt;` の `&` が `&amp;lt;` に二重変換されてしまいます
-- `null` や `undefined` が渡された場合に備えて、先頭で `if (!str) return ''` のチェックを入れています
-- この関数はあくまで**HTML文脈でのエスケープ**です。SQLインジェクション対策にはなりません（GASではスプレッドシートが主なデータソースなのであまり心配はいりませんが）
+- 空の値の判定は `value === null || value === undefined` にします。`if (!value)` だと `0` や `false` が消えます
+- 値を文字として表示するだけなら、`innerHTML` ではなく `textContent` に入れる方法もあります。`textContent` はタグとして解釈しないので、エスケープ自体が要りません
+- この関数はあくまで**HTMLの中に文字を置くためのエスケープ**です。`<script>` タグの中、`onclick` などのイベント属性の中、`style` 属性の中では効きません。そうした場所には利用者の値を入れない作りにします
+- SQLインジェクション対策にはなりません（GASではスプレッドシートが主なデータソースなので、SQLを組み立てる場面は多くありません）
+
+## 使う場面／使わない場面
+
+- **使う場面**：表示する件数や形が毎回変わり、`innerHTML` にまとめてHTMLを入れたいとき。一覧、検索結果、カード表示など
+- **使わない場面**：1つの値を表示するだけなら `textContent` で足ります。サーバー側で一度だけ画面を作るなら、HTML Serviceのテンプレート（`<?= ... ?>`）に任せる方が、エスケープの書き忘れが起きません
 
 ## まとめ
 
-- GASのWebアプリでは自動エスケープがないため、**HTMLエスケープ関数は必須**
+- `innerHTML` に文字列を入れる書き方では自動エスケープがないため、**HTMLエスケープ関数は必須**
 - `innerHTML` に埋め込む変数には**すべて `escapeHtml()` を適用**する
-- `&` の置換を最初に行う順番を守ることが重要
+- `&` の置換を最初に行う順番を守り、`0` や `false` を消さない判定にする
+- `onclick` の中にはエスケープしても値を入れない。`data-*` 属性と `addEventListener` を使う

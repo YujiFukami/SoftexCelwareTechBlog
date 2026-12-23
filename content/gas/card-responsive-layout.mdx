@@ -3,23 +3,36 @@ title: "GASでカード型レスポンシブレイアウトを実装する方法
 category: "gas"
 slug: "card-responsive-layout"
 tags: ["GAS", "CSS", "レスポンシブ", "カードUI", "スマホ対応"]
-description: "GAS WebアプリでPC中央寄せ・スマホ全幅のカード型レイアウトを実装。コピペで使えるCSS付き。"
+description: "GAS WebアプリでPC中央寄せ・スマホ全幅のカード型レイアウトを実装。doGetでのviewport設定とあわせて、コピペで動くCSS・HTML・GASコード付きで紹介します。"
 date: "2026-04-15"
+updated: "2026-12-23"
 ---
 
 ## はじめに
 
-GAS（Google Apps Script）でWebアプリを作ったとき、PCでは良い感じに見えるのに、スマホで開くとレイアウトが崩れてしまった、という経験はありませんか？
+<Term>Google Apps Script</Term>（GAS）でWebアプリを作ったとき、PCでは良い感じに見えるのに、スマホで開くとレイアウトが崩れてしまうことがあります。
 
-特にデータの一覧表示では、テーブル（`<table>`）をそのままスマホで表示すると横スクロールが発生して非常に見づらくなります。
+特にデータの一覧表示では、表（`<table>`）をそのままスマホで表示すると、列が入りきらずに横スクロールが必要になり、読みにくくなりがちです。
 
-この記事では、**PCでは中央寄せで読みやすく、スマホでは画面幅いっぱいに広がるカード型レイアウト**のパターンを紹介します。CSSだけで実現できて、コピペですぐに使えます。
+この記事では、**PCでは中央寄せで読みやすく、スマホでは画面幅いっぱいに広がるカード型レイアウト**のパターンを紹介します。見た目はCSSだけで作れて、コピペですぐに使えます。
+
+**この記事の前提**
+
+- 対象：GASの<Term>HTML Service</Term>でWebアプリを作り、スプレッドシートのデータを一覧で見せたい人
+- 必要なもの：Googleアカウントと、Apps Scriptのエディタ（script.google.com、またはスプレッドシートの「拡張機能 → Apps Script」）
+- 動かす場所：CSSとHTMLはプロジェクトのHTMLファイル（例：`index.html`）、`doGet` は `.gs` ファイル
+- 確認した時期：2026年12月。見た目はChromeで、PCの幅とスマホの幅（375px）を並べて確かめました
+
+<figure>
+  <img src="/articles/gas/card-responsive-layout/layout-pc-vs-smartphone.png" alt="同じカード一覧を、PCの幅900pxとスマホの幅375pxで表示して並べた画像。PCではカードが中央に寄り、スマホでは画面いっぱいに広がっている" />
+  <figcaption>同じCSSのまま、PCの幅ではカードが最大640pxで中央に寄り、スマホの幅では画面いっぱいに広がります。長いURLもカードの中で折り返します。</figcaption>
+</figure>
 
 ## こんな場面で使えます
 
 - スプレッドシートから取得したデータを一覧表示するとき
-- 名前・日付・ステータスなどのメタ情報をラベル付きで表示するとき
-- テーブル表示をやめてスマホでも見やすいUIに変えたいとき
+- 名前・日付・ステータスなどの項目をラベル付きで表示するとき
+- 表での表示をやめて、スマホでも見やすい画面に変えたいとき
 - GAS Webアプリ全般のベースレイアウトとして
 
 ## 実装コード
@@ -72,8 +85,8 @@ GAS（Google Apps Script）でWebアプリを作ったとき、PCでは良い感
 
 - `.container` は `max-width: 640px` と `margin: 0 auto` で、PCでは中央寄せ、スマホでは自動的に画面幅いっぱいになります
 - `.card` は白背景 + 角丸 + 控えめな影で、見た目のまとまりを作ります
-- `.card-meta` は <Term>CSS Grid</Term> の2列レイアウト（`auto 1fr`）で、ラベルは幅固定、値は残りの幅をすべて使います
-- `@media (max-width: 480px)` でスマホ時は余白や角丸を少し小さくして、画面を有効活用します
+- `.card-meta` は <Term>CSS Grid</Term> の2列レイアウト（`auto 1fr`）です。左の列（ラベル）は一番長いラベルに合わせた幅になり、右の列（値）は残りの幅をすべて使います
+- `@media (max-width: 480px)` で、画面の幅が480px以下のときだけ余白や角丸を少し小さくして、画面を有効に使います
 
 ### HTML部分
 
@@ -90,24 +103,92 @@ GAS（Google Apps Script）でWebアプリを作ったとき、PCでは良い感
 </div>
 ```
 
-### JavaScriptでカードを動的に生成する例
+ラベルと値を交互に並べるだけで、グリッドが自動で2列に振り分けます。
 
-スプレッドシートから取得したデータをカードとして表示する場合は、このように書けます。
+### スマホで効かせるには、doGetでviewportを設定する
+
+スマホの幅で `@media (max-width: 480px)` を効かせるには、`doGet` で viewport（スマホのブラウザに「画面の幅に合わせて表示してよい」と伝える設定）を入れておく必要があります。
 
 ```javascript
-function renderCards(dataArray) {
-  var html = '';
-  dataArray.forEach(function(row) {
-    html += '<div class="card"><div class="card-meta">'
-      + '<span class="meta-label">名前</span>'
-      + '<span class="meta-value">' + escapeHtml(row[0]) + '</span>'
-      + '<span class="meta-label">日付</span>'
-      + '<span class="meta-value">' + escapeHtml(row[1]) + '</span>'
-      + '</div></div>';
-  });
-  document.getElementById('content').innerHTML = html;
+function doGet() {
+  return HtmlService.createHtmlOutputFromFile('index')
+    .addMetaTag('viewport', 'width=device-width, initial-scale=1');
 }
 ```
+
+GASのWebアプリでは、HTMLファイルの `<head>` に `<meta name="viewport">` を書いても効きません。これが無いと、スマホはPC向けの広い幅で描いてから縮めて表示するため、カードも文字も小さくなり、メディアクエリも効きません。詳しい理由は「[GAS Webアプリのスマホ余白を抑えるHTMLテンプレート](/articles/gas/gas-smartphone-template)」で説明しています。
+
+### 貼ればそのまま動く例
+
+スプレッドシートから取得したデータをカードとして表示する、ひと通りの例です。GASのプロジェクトに次の2つのファイルを作り、「デプロイ → テストデプロイ」で表示されるURLをPCとスマホで開きます。架空の3件がカードで並び、スマホでは画面いっぱいに広がれば成功です。
+
+`コード.gs`
+
+```javascript
+function doGet() {
+  return HtmlService.createHtmlOutputFromFile('index')
+    .addMetaTag('viewport', 'width=device-width, initial-scale=1');
+}
+
+// 本来は sheet.getDataRange().getValues() などで読む。ここでは架空の値を返す
+function getRows() {
+  return [
+    ['山田太郎', '2026/04/15', '対応中'],
+    ['佐藤花子', '2026/04/16', '完了'],
+    ['鈴木一郎', '2026/04/17', '未着手']
+  ];
+}
+```
+
+スプレッドシートから読む場合、日付のセルは `Date` 型になります。`Date` 型を含む値は `google.script.run` で画面に渡せないことがあるので、`Utilities.formatDate` などで文字列にしてから返します。
+
+`index.html`
+
+```html
+<!DOCTYPE html>
+<html>
+  <head>
+    <base target="_top">
+    <style>
+      body { margin: 0; background: #f1f3f5; }
+      /* ここに上の「CSS部分」をそのまま貼る */
+    </style>
+  </head>
+  <body>
+    <div class="container" id="content">読み込み中...</div>
+    <script>
+      function escapeHtml(value) {
+        if (value === null || value === undefined) return '';
+        return String(value)
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')
+          .replace(/"/g, '&quot;')
+          .replace(/'/g, '&#39;');
+      }
+
+      function renderCards(dataArray) {
+        var html = '';
+        dataArray.forEach(function (row) {
+          html += '<div class="card"><div class="card-meta">'
+            + '<span class="meta-label">名前</span>'
+            + '<span class="meta-value">' + escapeHtml(row[0]) + '</span>'
+            + '<span class="meta-label">日付</span>'
+            + '<span class="meta-value">' + escapeHtml(row[1]) + '</span>'
+            + '<span class="meta-label">ステータス</span>'
+            + '<span class="meta-value">' + escapeHtml(row[2]) + '</span>'
+            + '</div></div>';
+        });
+        document.getElementById('content').innerHTML = html;
+      }
+
+      google.script.run.withSuccessHandler(renderCards).getRows();
+    </script>
+  </body>
+</html>
+```
+
+`escapeHtml` は、スプレッドシートの値に `<` などが入っていてもタグとして動かないようにする関数です。理由と使い方は「[GASでHTMLエスケープ関数を実装してXSS対策する方法](/articles/gas/html-escape)」で説明しています。`renderCards` だけを別の画面に持っていく場合も、`escapeHtml` は一緒に貼ってください。
 
 ## 使い方・カスタマイズ
 
@@ -120,13 +201,19 @@ function renderCards(dataArray) {
 
 ## 注意点・ハマりポイント
 
-- `max-width: 640px` はスマホ横幅（360〜414px）とPC画面の両方で最適なバランスです。むやみに広げるとスマホで余白が消え、狭めるとPCでスカスカになります
+- `max-width: 640px` は、PCで1行が長くなりすぎず、スマホでは画面いっぱいに使える、ほどよい目安の値です。項目が多い画面や、PCで使う時間が長い画面では、もう少し広げても構いません
+- スマホで文字が小さいまま、余白も縮まないときは、まず `doGet` の `addMetaTag('viewport', ...)` が入っているかを確かめます
 - `box-shadow` は控えめに設定しましょう。影が強すぎるとくどい印象になります
-- `word-break: break-all` は長いURLやメールアドレスがカードからはみ出すのを防ぎます。この指定がないと横スクロールが発生することがあります
-- テーブル（`<table>`）よりカード型の方がスマホで圧倒的に見やすいです。データ一覧はカード型を検討してみてください
+- `word-break: break-all` は長いURLやメールアドレスがカードからはみ出すのを防ぎます。この指定がないと横スクロールが発生することがあります。ただし、英単語の途中でも折り返すので、英語の文章が多い場合は `overflow-wrap: anywhere` の方が自然に見えます
+
+## 使う場面／使わない場面
+
+- **使う場面**：1件ごとの情報を上から順に読む一覧。スマホで現場の人が確認する画面や、項目が5つ程度までの一覧に向いています
+- **使わない場面**：多くの行を横に見比べたい画面（金額の集計表、在庫の一覧など）。カードにすると1画面に入る件数が減り、比べにくくなります。PCで使うことが多いなら表のまま、スマホでも見せたいなら、画面の幅で表とカードを切り替える方法を検討します
 
 ## まとめ
 
-- **`max-width` + `margin: 0 auto`** で、PCでもスマホでも最適な幅になるコンテナが作れる
+- **`max-width` + `margin: 0 auto`** で、PCでは中央寄せ、スマホでは画面いっぱいになるコンテナが作れる
 - **<Term>CSS Grid</Term> の `auto 1fr`** で、ラベルと値をきれいに2列表示できる
-- テーブルよりカード型の方がスマホでは圧倒的に見やすく、GAS Webアプリのベースレイアウトとしておすすめ
+- GASのWebアプリでは、`doGet` の `addMetaTag('viewport', ...)` とセットで使う
+- 1件ずつ読む一覧ならカード、横に見比べる一覧なら表、と使い分ける
