@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { KaisoGuidePage, KaisoNote, KaisoSection } from "@/components/KaisoToolNav";
+import { FeatureEditionBadges } from "@/components/KaisoEditionBadges";
 
 const downloadUrl = "https://yujifukami.github.io/IKI-Kaiso-VSTO/";
 
@@ -44,7 +45,7 @@ export default function KaisoReleaseV31058Page() {
         </>
       }
     >
-      <KaisoSection title="リボンが専用タブになりました">
+      <KaisoSection title="リボンが専用タブになりました" edition="#shared">
         <p>
           これまで「開発」タブの中にあった階層化フォームのボタンは、専用のタブ「階層化フォーム」に移りました。
           タブの中は、今までのボタン（フォームを開く・更新確認・使い方・配布ページ）が入った「階層化フォーム」グループと、新しい機能の「ツール」グループに分かれています。
@@ -55,14 +56,14 @@ export default function KaisoReleaseV31058Page() {
         <div className="grid gap-3 md:grid-cols-2">
           {newFeatures.map((f) => (
             <Link key={f.href} href={f.href} className="rounded-lg border border-gray-200 bg-white p-4 hover:border-blue-300 hover:bg-blue-50">
-              <p className="mb-1 font-bold text-blue-700">{f.label}</p>
+              <p className="mb-1 flex flex-wrap items-center gap-2 font-bold text-blue-700">{f.label}<FeatureEditionBadges href={f.href} /></p>
               <p className="text-sm leading-6 text-gray-700">{f.text}</p>
             </Link>
           ))}
         </div>
       </KaisoSection>
 
-      <KaisoSection title="直したこと">
+      <KaisoSection title="直したこと" edition="#shared">
         <ul className="list-disc space-y-2 pl-5">
           <li>階層化フォームを開いた後に Excel を閉じると、異常終了の扱いになり、次に起動したとき「前回起動に失敗しました」と出ることがある不具合を直しました。</li>
           <li>モジュール構成図と関係図の並べ方を見直し、矢印が重なりにくく、全体が見やすくなりました。ウィンドウに合わせて全体を表示し、Ctrl＋ホイールで拡大・縮小できます。</li>
@@ -70,7 +71,7 @@ export default function KaisoReleaseV31058Page() {
         </ul>
       </KaisoSection>
 
-      <KaisoSection title="更新のしかた">
+      <KaisoSection title="更新のしかた" edition="/tools/kaiso/install">
         <p>
           Excel を起動すると自動で新しい版を確かめます。すぐ更新したいときは、リボンの「階層化フォーム」タブの「更新確認」を押してください。更新の後は Excel を開き直します。
         </p>

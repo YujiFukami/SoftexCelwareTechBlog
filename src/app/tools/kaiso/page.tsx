@@ -1,15 +1,17 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { KaisoImage, KaisoToolNav } from "@/components/KaisoToolNav";
+import { EditionBadges } from "@/components/KaisoEditionBadges";
+import { distributionTopUrl, editionOrder, editions } from "@/lib/kaisoEditions";
 
 export const metadata: Metadata = {
   title: "階層化フォーム (Kaiso) 使い方ガイド",
   description:
-    "Excel VBAプロジェクトを解析し、プロシージャ階層、検索、外部参照整理を支援するVSTOアドイン「階層化フォーム」の使い方ガイドです。",
+    "Excel VBAプロジェクトを解析し、プロシージャ階層、検索、外部参照整理を支援する Excel アドイン「階層化フォーム」の使い方ガイドです。VSTO 版と Excel-DNA 版の 2 つの版があります。",
   openGraph: {
     title: "階層化フォーム (Kaiso) 使い方ガイド",
     description:
-      "Excel VBAプロジェクトを解析し、プロシージャ階層、検索、外部参照整理を支援するVSTOアドインの使い方です。",
+      "Excel VBAプロジェクトを解析し、プロシージャ階層、検索、外部参照整理を支援する Excel アドインの使い方です。",
     images: ["/tools/kaiso/images/01-01.jpg"],
   },
 };
@@ -34,19 +36,37 @@ export default function KaisoTopPage() {
 
       <header className="mb-8">
         <p className="mb-2 text-sm font-medium text-blue-600">
-          Excel VSTO Add-in
+          Excel アドイン
         </p>
         <h1 className="mb-4 text-3xl font-bold text-gray-900 md:text-4xl">
           階層化フォーム (Kaiso)
         </h1>
         <p className="max-w-3xl text-base leading-8 text-gray-700">
           階層化フォームは、肥大化したExcel VBAプロジェクトを解析し、
-          モジュール、宣言、プロシージャ、呼び出し関係を確認しやすくするVSTOアドインです。
+          モジュール、宣言、プロシージャ、呼び出し関係を確認しやすくする Excel アドインです。
           引き継ぎ、リファクタリング、共通部品の整理で「どこから呼ばれているか」を追いやすくします。
         </p>
+        <div className="mt-4 max-w-3xl rounded-lg border border-gray-200 bg-gray-50 p-4 text-sm leading-7 text-gray-700">
+          <p className="mb-2 font-bold text-gray-900">2 つの版があります（機能は同じです）</p>
+          <ul className="space-y-1.5">
+            {editionOrder.map((id) => (
+              <li key={id} className="flex flex-wrap items-center gap-2">
+                <EditionBadges ids={[id]} />
+                <span className="font-medium">{editions[id].longName}</span>
+                <span className="text-gray-600">… {editions[id].downloadHint}</span>
+              </li>
+            ))}
+          </ul>
+          <p className="mt-2">
+            使い方のページでは、どちらの版で使えるかを札で示しています。
+            <Link href="/tools/kaiso/editions" className="ml-1 text-blue-700 underline">
+              VSTO 版と DNA 版の違い
+            </Link>
+          </p>
+        </div>
         <div className="mt-6 flex flex-wrap gap-3">
           <a
-            href="https://yujifukami.github.io/IKI-Kaiso-VSTO/"
+            href={distributionTopUrl}
             target="_blank"
             rel="noopener noreferrer"
             className="rounded bg-blue-600 px-5 py-2.5 text-sm font-medium text-white hover:bg-blue-700"
@@ -95,8 +115,14 @@ export default function KaisoTopPage() {
       <section className="rounded-lg border border-blue-100 bg-blue-50 p-5">
         <h2 className="mb-3 text-xl font-bold text-gray-900">次に読むページ</h2>
         <div className="grid gap-3 md:grid-cols-3">
+          <Link href="/tools/kaiso/editions" className="rounded bg-white p-4 text-sm font-medium text-blue-700 ring-1 ring-blue-100 hover:bg-blue-50">
+            VSTO 版と DNA 版の違い
+          </Link>
           <Link href="/tools/kaiso/install" className="rounded bg-white p-4 text-sm font-medium text-blue-700 ring-1 ring-blue-100 hover:bg-blue-50">
-            インストール手順
+            インストール手順（VSTO 版）
+          </Link>
+          <Link href="/tools/kaiso/install/dna" className="rounded bg-white p-4 text-sm font-medium text-blue-700 ring-1 ring-blue-100 hover:bg-blue-50">
+            インストール手順（DNA 版）
           </Link>
           <Link href="/tools/kaiso/quickstart" className="rounded bg-white p-4 text-sm font-medium text-blue-700 ring-1 ring-blue-100 hover:bg-blue-50">
             クイックスタート

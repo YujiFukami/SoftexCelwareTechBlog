@@ -1,9 +1,13 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
 import { KaisoNavLinks } from "./KaisoNavLinks";
+import { PageEditionBadges } from "./KaisoPageEditionBadges";
+import { distributionTopUrl, editions, type EditionId } from "@/lib/kaisoEditions";
+import { EditionBadges, FeatureEditionBadges } from "./KaisoEditionBadges";
 
 const pages = [
   { href: "/tools/kaiso", label: "概要" },
+  { href: "/tools/kaiso/editions", label: "2つの版" },
   { href: "/tools/kaiso/install", label: "インストール" },
   { href: "/tools/kaiso/quickstart", label: "クイックスタート" },
   { href: "/tools/kaiso/features/overview", label: "画面構成" },
@@ -74,7 +78,7 @@ const toolGroups = [
 ];
 
 export function KaisoToolNav() {
-  return <KaisoNavLinks pages={pages} toolGroups={toolGroups} downloadUrl="https://yujifukami.github.io/IKI-Kaiso-VSTO/" />;
+  return <KaisoNavLinks pages={pages} toolGroups={toolGroups} downloadUrl={distributionTopUrl} />;
 }
 
 export function KaisoImage({
@@ -119,7 +123,11 @@ export function KaisoGuidePage({
       </nav>
       <header className="mb-8">
         <p className="mb-2 text-sm font-medium text-blue-600">{eyebrow}</p>
-        <h1 className="mb-4 text-3xl font-bold text-gray-900 md:text-4xl">{title}</h1>
+        <div className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-2">
+          <h1 className="text-3xl font-bold text-gray-900 md:text-4xl">{title}</h1>
+          {/* 版の札 (表 src/lib/kaisoEditions.ts にあるページだけ) */}
+          <PageEditionBadges />
+        </div>
         <div className="max-w-3xl text-base leading-8 text-gray-700">{lead}</div>
       </header>
       <KaisoToolNav />
@@ -131,15 +139,21 @@ export function KaisoGuidePage({
 export function KaisoSection({
   id,
   title,
+  edition,
   children,
 }: {
   id?: string;
   title: string;
+  // 見出しの横に版の札を出すとき：src/lib/kaisoEditions.ts の表の行の場所 (更新情報の項目など。"#shared" は両方の版に共通の変更)
+  edition?: string;
   children: ReactNode;
 }) {
   return (
     <section id={id} className="mb-10 scroll-mt-24">
-      <h2 className="mb-4 border-l-4 border-blue-600 pl-3 text-2xl font-bold text-gray-900">{title}</h2>
+      <h2 className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-1 border-l-4 border-blue-600 pl-3 text-2xl font-bold text-gray-900">
+        <span>{title}</span>
+        {edition && <FeatureEditionBadges href={edition} />}
+      </h2>
       <div className="space-y-4 text-base leading-8 text-gray-700">{children}</div>
     </section>
   );
@@ -190,5 +204,55 @@ export function KaisoVideo({ src, poster, caption }: { src: string; poster?: str
       />
       <figcaption className="border-t border-gray-100 px-4 py-3 text-sm leading-6 text-gray-600">{caption}</figcaption>
     </figure>
+  );
+}
+
+// インストールのページの上の切り替え (VSTO 版／DNA 版)。今のページの版を塗る
+export function KaisoInstallSwitch({ current }: { current: EditionId }) {
+  const items: { id: EditionId; href: string }[] = [
+    { id: "vsto", href: "/tools/kaiso/install" },
+    { id: "dna", href: "/tools/kaiso/install/dna" },
+  ];
+  return (
+    <div className="mb-8">
+      <div className="grid gap-3 sm:grid-cols-2" role="tablist" aria-label="版を選ぶ">
+        {items.map(({ id, href }) => {
+          const e = editions[id];
+          const here = id === current;
+          return (
+            <Link
+              key={id}
+              href={href}
+              role="tab"
+              aria-selected={here}
+              className={
+                "flex items-center gap-3 rounded-lg border-2 p-4 transition " +
+                (here ? e.softClass + " shadow-sm" : "border-gray-200 bg-white text-gray-700 hover:border-gray-300 hover:bg-gray-50")
+              }
+            >
+              <EditionBadges ids={[id]} size="md" />
+              <span>
+                <span className="block font-bold">{e.longName}のインストール</span>
+                <span className="block text-xs text-gray-600">{e.downloadHint}</span>
+              </span>
+              {here && <span className="ml-auto text-xs font-bold" aria-hidden>表示中</span>}
+            </Link>
+          );
+        })}
+      </div>
+      <p className="mt-2 text-xs text-gray-500">
+        どちらを入れるか迷ったら <Link href="/tools/kaiso/editions" className="text-blue-700 underline">VSTO 版と DNA 版の違い</Link> を見てください。
+      </p>
+    </div>
+  );
+}
+
+// 写真をまだ撮っていない所の印 (撮れたら KaisoImage に置き換える)
+export function KaisoPhotoPending({ what }: { what: string }) {
+  return (
+    <div className="flex min-h-32 flex-col items-center justify-center gap-1 rounded-lg border-2 border-dashed border-gray-300 bg-gray-50 p-6 text-center">
+      <p className="text-sm font-bold text-gray-500">写真は準備中です</p>
+      <p className="text-xs text-gray-500">{what}</p>
+    </div>
   );
 }

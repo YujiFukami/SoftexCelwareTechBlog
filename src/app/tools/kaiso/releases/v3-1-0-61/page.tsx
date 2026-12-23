@@ -33,7 +33,7 @@ export default function KaisoReleaseV31061Page() {
         </>
       }
     >
-      <KaisoSection title="新しい機能：ご意見・ご要望">
+      <KaisoSection title="新しい機能：ご意見・ご要望" edition="/tools/kaiso/features/feedback">
         <Link href="/tools/kaiso/features/feedback" className="block rounded-lg border border-gray-200 bg-white p-4 hover:border-blue-300 hover:bg-blue-50">
           <p className="mb-1 font-bold text-blue-700">ご意見・ご要望</p>
           <p className="text-sm leading-6 text-gray-700">
@@ -48,7 +48,7 @@ export default function KaisoReleaseV31061Page() {
         </p>
       </KaisoSection>
 
-      <KaisoSection title="更新のしかた">
+      <KaisoSection title="更新のしかた" edition="/tools/kaiso/install">
         <p>
           Excel を起動すると自動で新しい版を確かめます。すぐ更新したいときは、リボンの「階層化」タブの「更新確認」を押してください。更新の後は Excel を開き直します。
         </p>

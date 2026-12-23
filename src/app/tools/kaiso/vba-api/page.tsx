@@ -1,7 +1,10 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { KaisoToolNav } from "@/components/KaisoToolNav";
+import { PageEditionBadges } from "@/components/KaisoPageEditionBadges";
 import CopyCode from "@/components/CopyCode";
+import { EditionBadges } from "@/components/KaisoEditionBadges";
+import { editionOrder, editions } from "@/lib/kaisoEditions";
 
 export const metadata: Metadata = {
   title: "階層化フォームをVBAから呼び出す方法",
@@ -56,9 +59,12 @@ export default function KaisoVbaApiPage() {
 
       <header className="mb-8">
         <p className="mb-2 text-sm font-medium text-blue-600">Automation API</p>
-        <h1 className="mb-4 text-3xl font-bold text-gray-900 md:text-4xl">
+        <div className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-2">
+          <h1 className="text-3xl font-bold text-gray-900 md:text-4xl">
           VBAから階層化フォームを呼び出す
         </h1>
+          <PageEditionBadges />
+        </div>
         <p className="max-w-3xl text-base leading-8 text-gray-700">
           階層化フォームは、Excelのリボン操作だけでなく、VBA側からAutomation APIとして呼び出すこともできます。
           イミディエイトウィンドウで即席検索したり、自分のマクロに検索・再解析・外部参照整理を組み込めます。
@@ -66,6 +72,44 @@ export default function KaisoVbaApiPage() {
       </header>
 
       <KaisoToolNav />
+
+      <section id="names" className="mb-10 scroll-mt-24">
+        <h2 className="mb-3 text-2xl font-bold text-gray-900">版ごとの名前</h2>
+        <p className="mb-4 text-sm leading-7 text-gray-700">
+          VBA から呼ぶときの名前は、版によって違います。両方の版を入れた Excel でも取り違えないよう、名前を分けています。
+          呼べること（下の公開メソッド）は同じです。
+        </p>
+        <div className="mb-4 overflow-hidden rounded-lg border border-gray-200">
+          <table className="w-full text-left text-sm">
+            <thead className="bg-gray-50 text-gray-700">
+              <tr>
+                <th className="px-4 py-3 font-semibold">版</th>
+                <th className="px-4 py-3 font-semibold">名前</th>
+                <th className="px-4 py-3 font-semibold">呼び出し方</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-gray-100">
+              {editionOrder.map((id) => (
+                <tr key={id}>
+                  <td className="px-4 py-3">
+                    <span className="inline-flex items-center gap-2">
+                      <EditionBadges ids={[id]} />
+                      {editions[id].longName}
+                    </span>
+                  </td>
+                  <td className="px-4 py-3 font-mono font-semibold">{editions[id].vbaName}</td>
+                  <td className="px-4 py-3 font-mono text-xs">Application.COMAddIns(&quot;{editions[id].vbaName}&quot;).Object</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <p className="text-sm leading-7 text-gray-700">
+          下のサンプル `.bas` は {editions.vsto.name}の名前（{editions.vsto.vbaName}）で書いてあります。
+          {editions.dna.name}で使うときは、`KaisoAddin` の中の <code>Application.COMAddIns(&quot;{editions.vsto.vbaName}&quot;)</code> を{" "}
+          <code>Application.COMAddIns(&quot;{editions.dna.vbaName}&quot;)</code> に書き換えてください（1 か所です）。
+        </p>
+      </section>
 
       <section className="mb-10 rounded-lg border border-blue-100 bg-blue-50 p-5">
         <h2 className="mb-3 text-xl font-bold text-gray-900">サンプルコード</h2>

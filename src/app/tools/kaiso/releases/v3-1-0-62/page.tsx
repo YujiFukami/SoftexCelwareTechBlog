@@ -33,7 +33,7 @@ export default function KaisoReleaseV31062Page() {
         </>
       }
     >
-      <KaisoSection title="新しい機能：範囲ずらし">
+      <KaisoSection title="新しい機能：範囲ずらし" edition="/tools/kaiso/features/cell-slide">
         <Link href="/tools/kaiso/features/cell-slide" className="block rounded-lg border border-gray-200 bg-white p-4 hover:border-blue-300 hover:bg-blue-50">
           <p className="mb-1 font-bold text-blue-700">範囲ずらし</p>
           <p className="text-sm leading-6 text-gray-700">
@@ -48,13 +48,13 @@ export default function KaisoReleaseV31062Page() {
         </p>
       </KaisoSection>
 
-      <KaisoSection title="配布ページ：PowerShell の 1 行で入れる・外す">
+      <KaisoSection title="配布ページ：PowerShell の 1 行で入れる・外す" edition="/tools/kaiso/install">
         <p>
           <a href={downloadUrl} target="_blank" rel="noopener noreferrer" className="text-blue-700 hover:underline">配布ページ</a>に、PowerShell に 1 行貼るだけでインストール・アンインストールできる方法を足しました。これまでのファイルをダウンロードする方法も、そのまま使えます。
         </p>
       </KaisoSection>
 
-      <KaisoSection title="更新のしかた">
+      <KaisoSection title="更新のしかた" edition="/tools/kaiso/install">
         <p>
           Excel を起動すると自動で新しい版を確かめます。すぐ更新したいときは、リボンの「階層化」タブの「更新確認」を押してください。更新の後は Excel を開き直します。
         </p>

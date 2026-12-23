@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { KaisoGuidePage, KaisoImage, KaisoNote, KaisoSection, KaisoVideo } from "@/components/KaisoToolNav";
+import { FeatureEditionBadges } from "@/components/KaisoEditionBadges";
 
 const downloadUrl = "https://yujifukami.github.io/IKI-Kaiso-VSTO/";
 
@@ -50,7 +51,7 @@ export default function KaisoReleaseV31060Page() {
         <div className="grid gap-3 md:grid-cols-2">
           {newFeatures.map((f) => (
             <Link key={f.href} href={f.href} className="rounded-lg border border-gray-200 bg-white p-4 hover:border-blue-300 hover:bg-blue-50">
-              <p className="mb-1 font-bold text-blue-700">{f.label}</p>
+              <p className="mb-1 flex flex-wrap items-center gap-2 font-bold text-blue-700">{f.label}<FeatureEditionBadges href={f.href} /></p>
               <p className="text-sm leading-6 text-gray-700">{f.text}</p>
             </Link>
           ))}
@@ -61,12 +62,12 @@ export default function KaisoReleaseV31060Page() {
         <KaisoImage src="/tools/kaiso/images/bookmark-bar.png" alt="数式バーの下に出たブックマークバー" caption="数式バーのすぐ下に出るブックマークのバー。" />
       </KaisoSection>
 
-      <KaisoSection title="タブの名前を短くしました">
+      <KaisoSection title="タブの名前を短くしました" edition="#shared">
         <p>リボンのタブの名前を「階層化フォーム」から「階層化」にしました。ほかのタブの場所を取りすぎないようにするためです。中のボタンは変わりません。</p>
         <KaisoImage src="/tools/kaiso/images/cell-color-ribbon.png" alt="リボンの「階層化」タブ。セルの色のグループが見える" caption="「階層化」タブ。「便利な道具」の隣に「セルの色」が増えました。" />
       </KaisoSection>
 
-      <KaisoSection title="リボンの場所">
+      <KaisoSection title="リボンの場所" edition="#shared">
         <ul className="list-disc space-y-2 pl-5">
           <li><strong>セルの色</strong>：「階層化」タブの「セルの色」グループ（「便利な道具」の隣）</li>
           <li><strong>ブックマーク</strong>：「階層化」タブの「便利な道具」グループ</li>
@@ -74,7 +75,7 @@ export default function KaisoReleaseV31060Page() {
         <p>どちらも、コマンド呼び出し（Ctrl+Shift+P）からも使えます（セルの色は in・calc・ref・back・color、ブックマークは bm や登録した名前）。</p>
       </KaisoSection>
 
-      <KaisoSection title="更新のしかた">
+      <KaisoSection title="更新のしかた" edition="/tools/kaiso/install">
         <p>
           Excel を起動すると自動で新しい版を確かめます。すぐ更新したいときは、リボンの「階層化」タブの「更新確認」を押してください。更新の後は Excel を開き直します。
         </p>

@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { KaisoImage, KaisoToolNav } from "@/components/KaisoToolNav";
+import { PageEditionBadges } from "@/components/KaisoPageEditionBadges";
 
 export const metadata: Metadata = {
   title: "階層化フォームで外部参照を独立化する",
@@ -17,7 +18,10 @@ export default function KaisoExternalRefPage() {
       </nav>
       <header className="mb-8">
         <p className="mb-2 text-sm font-medium text-blue-600">External Reference</p>
-        <h1 className="mb-4 text-3xl font-bold text-gray-900 md:text-4xl">外部参照を独立化する</h1>
+        <div className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-2">
+          <h1 className="text-3xl font-bold text-gray-900 md:text-4xl">外部参照を独立化する</h1>
+          <PageEditionBadges />
+        </div>
         <p className="max-w-3xl text-base leading-8 text-gray-700">
           共通アドインや別ブックのVBProjectを参照している場合、必要なプロシージャや宣言を自ブックへコピーし、関連ClassやUserFormを取り込むことで単独動作に近づけられます。
         </p>

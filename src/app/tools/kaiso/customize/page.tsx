@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { KaisoImage, KaisoToolNav } from "@/components/KaisoToolNav";
+import { PageEditionBadges } from "@/components/KaisoPageEditionBadges";
 
 export const metadata: Metadata = {
   title: "階層化フォームの表示設定とカスタマイズ",
@@ -18,7 +19,10 @@ export default function KaisoCustomizePage() {
       </nav>
       <header className="mb-8">
         <p className="mb-2 text-sm font-medium text-blue-600">Customize</p>
-        <h1 className="mb-4 text-3xl font-bold text-gray-900 md:text-4xl">表示設定とカスタマイズ</h1>
+        <div className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-2">
+          <h1 className="text-3xl font-bold text-gray-900 md:text-4xl">表示設定とカスタマイズ</h1>
+          <PageEditionBadges />
+        </div>
         <p className="max-w-3xl text-base leading-8 text-gray-700">
           階層化フォームは、長時間コードを読む前提のツールです。テーマ、フォント、シンタックスカラー、各ペインの配色を調整して、
           自分の作業環境に合わせた見やすい表示にできます。

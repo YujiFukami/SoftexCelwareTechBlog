@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { KaisoImage, KaisoToolNav } from "@/components/KaisoToolNav";
+import { PageEditionBadges } from "@/components/KaisoPageEditionBadges";
 
 export const metadata: Metadata = {
   title: "階層化フォームの分析機能",
@@ -18,7 +19,10 @@ export default function KaisoAnalyticsPage() {
       </nav>
       <header className="mb-8">
         <p className="mb-2 text-sm font-medium text-blue-600">Analytics</p>
-        <h1 className="mb-4 text-3xl font-bold text-gray-900 md:text-4xl">ブック・モジュール・プロシージャの分析</h1>
+        <div className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-2">
+          <h1 className="text-3xl font-bold text-gray-900 md:text-4xl">ブック・モジュール・プロシージャの分析</h1>
+          <PageEditionBadges />
+        </div>
         <p className="max-w-3xl text-base leading-8 text-gray-700">
           階層化フォームは、コードを探すだけでなく、VBAプロジェクト全体の規模や偏りを確認するための分析画面も備えています。
           大きくなったExcelマクロブックを保守する前に、どのモジュールが大きいか、どのプロシージャが複雑化しているかを把握できます。

@@ -3,6 +3,8 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { useEffect, useState } from "react";
+import { editions, editionsOf, findEditionFeature } from "@/lib/kaisoEditions";
+import { EditionBadges } from "./KaisoEditionBadges";
 
 type NavPage = { href: string; label: string };
 type ToolItem = NavPage & { icon: string };
@@ -14,6 +16,8 @@ function isCurrent(pathname: string, href: string) {
   if (href === "/tools/kaiso") return p === href;
   // 更新情報は、どの版のページを見ていても「更新情報」を今の場所にする
   if (href.startsWith("/tools/kaiso/releases/")) return p.startsWith("/tools/kaiso/releases/");
+  // インストールは、VSTO 版・DNA 版のどちらのページでも「インストール」を今の場所にする
+  if (href === "/tools/kaiso/install") return p === href || p.startsWith(href + "/");
   return p === href;
 }
 
@@ -102,8 +106,16 @@ function ToolButton({
         <img src={item.icon} alt="" width={32} height={32} className="max-h-8 max-w-8 object-contain" />
       </span>
       <span className={"whitespace-pre-line text-[11px] leading-[1.3] sm:text-xs " + (isHere ? "font-bold" : "font-medium")}>{item.label}</span>
+      {/* 版の札 (小さく。ボタンの幅は変えない) */}
+      <ToolEditionBadges href={item.href} />
     </Link>
   );
+}
+
+function ToolEditionBadges({ href }: { href: string }) {
+  const f = findEditionFeature(href);
+  if (!f) return null;
+  return <EditionBadges ids={editionsOf(f)} size="xs" className="mt-auto pt-0.5" />;
 }
 
 function DownloadButton({ url, className }: { url: string; className: string }) {
@@ -149,11 +161,25 @@ export function KaisoNavLinks({ pages, toolGroups, downloadUrl }: { pages: NavPa
         <DownloadButton url={downloadUrl} className="hidden shrink-0 sm:inline-flex" />
       </div>
       <div className="mt-2 border-t border-gray-200 pt-2">
-        <p className="mb-1.5 px-1 text-xs font-medium text-gray-500">リボンの道具（Excel の「階層化」タブと同じ並び。押すと使い方のページへ）</p>
+        <div className="mb-1.5 flex flex-wrap items-center justify-between gap-x-3 gap-y-1 px-1">
+          <p className="text-xs font-medium text-gray-500">リボンの道具（Excel の「階層化」「階層化 DNA」タブと同じ並び。押すと使い方のページへ）</p>
+          {/* 札の見方。札の色・字は src/lib/kaisoEditions.ts */}
+          <Link href="/tools/kaiso/editions" className="inline-flex items-center gap-1.5 text-[11px] text-gray-500 hover:text-blue-700">
+            <span className="inline-flex items-center gap-1">
+              <EditionBadges ids={["vsto"]} size="xs" />
+              {editions.vsto.name}
+            </span>
+            <span className="inline-flex items-center gap-1">
+              <EditionBadges ids={["dna"]} size="xs" />
+              {editions.dna.name}
+            </span>
+            <span className="underline">で使えます（違い）</span>
+          </Link>
+        </div>
         <div className="flex flex-wrap gap-y-2 rounded-md border border-gray-200 bg-white py-1.5">
           {toolGroups.map((g) => (
             <div key={g.label} className="flex flex-col border-r border-gray-200 px-1 last:border-r-0">
-              <div className="flex flex-1 items-start gap-0.5">
+              <div className="flex flex-1 items-stretch gap-0.5">
                 {g.items.map((item) => (
                   <ToolButton
                     key={item.href}
