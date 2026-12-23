@@ -5,7 +5,6 @@ import {
   KaisoImage,
   KaisoInstallSwitch,
   KaisoNote,
-  KaisoPhotoPending,
   KaisoSection,
   KaisoSteps,
 } from "@/components/KaisoToolNav";
@@ -95,7 +94,11 @@ export default function KaisoInstallDnaPage() {
             <>［OK］を押します。</>,
           ]}
         />
-        <KaisoPhotoPending what="xll のプロパティの窓（［許可する］のチェックに赤枠）" />
+        <KaisoImage
+          src="/tools/kaiso/images/dna-install-unblock.png"
+          alt="xll ファイルのプロパティの窓。［全般］の一番下の「セキュリティ」に［許可する］のチェックがあり、その下に［OK］がある"
+          caption="［許可する］にチェックを入れて［OK］を押します（ファイルの場所は隠しています）。"
+        />
         <p>ブロックを外さずに入れると、Excel を開いたときに次の知らせが出て、読み込まれません。</p>
         <KaisoImage
           src="/tools/kaiso/images/dna-install-blocked.png"
