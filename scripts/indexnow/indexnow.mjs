@@ -88,6 +88,13 @@ async function main() {
     paths = pathsFromFiles(changedFiles(args.from, args.to));
   }
   const urlList = paths.map((p) => (p.startsWith("http") ? p : SITE + p));
+  // Windows の Git Bash では "/services" が "C:/Program Files/Git/services" に書き換わる。
+  // 手で --urls を渡すときは MSYS_NO_PATHCONV=1 を付けて実行する。
+  const bad = urlList.filter((u) => !/^https:\/\/tech\.softex-celware\.com(\/[^\s:]*)?$/.test(u));
+  if (bad.length > 0) {
+    console.error("サイト外のURLが含まれています（Git Bash なら MSYS_NO_PATHCONV=1 を付けてください）:\n" + bad.join("\n"));
+    process.exit(2);
+  }
   if (urlList.length === 0) {
     console.log("知らせるページはありません");
     return;
