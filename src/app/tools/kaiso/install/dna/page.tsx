@@ -129,7 +129,11 @@ export default function KaisoInstallDnaPage() {
             <>リボンに「{dna.tabName}」タブが出れば、入れ終わりです。次からは Excel を起動すると自動で読み込まれます。</>,
           ]}
         />
-        <KaisoPhotoPending what="［Excel アドイン］の窓（［参照］と、足された階層化フォームのチェックに赤枠）" />
+        <KaisoImage
+          src="/tools/kaiso/images/dna-addins.png"
+          alt="アドインの窓。右に［OK］［キャンセル］［参照］［オートメーション］のボタン、左に有効なアドインの一覧"
+          caption="［参照］で xll ファイルを選ぶと、左の一覧に階層化フォームが足されます（写真の一覧はぼかしています）。"
+        />
         <KaisoImage
           src="/tools/kaiso/images/dna-ribbon.png"
           alt="リボンに「階層化」タブと「階層化 DNA」タブが並び、「階層化 DNA」タブを選んだところ"
