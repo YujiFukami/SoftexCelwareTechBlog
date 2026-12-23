@@ -1,0 +1,45 @@
+# Vercel の本番公開が終わったら、前回の本番からの変更ページを IndexNow で知らせる。
+name: IndexNow
+
+on:
+  deployment_status:
+
+permissions:
+  contents: read
+  deployments: read
+
+jobs:
+  notify:
+    if: github.event.deployment_status.state == 'success' && github.event.deployment.environment == 'Production'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.deployment.sha }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: 前回の本番公開のコミットを探す
+        id: prev
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CUR_SHA: ${{ github.event.deployment.sha }}
+          CUR_ID: ${{ github.event.deployment.id }}
+        run: |
+          prev=""
+          for id_sha in $(gh api "repos/${{ github.repository }}/deployments?environment=Production&per_page=30" --jq '.[] | "\(.id):\(.sha)"'); do
+            id="${id_sha%%:*}"; sha="${id_sha##*:}"
+            [ "$id" = "$CUR_ID" ] && continue
+            [ "$sha" = "$CUR_SHA" ] && continue
+            state=$(gh api "repos/${{ github.repository }}/deployments/$id/statuses?per_page=1" --jq '.[0].state')
+            if [ "$state" = "success" ]; then prev="$sha"; break; fi
+          done
+          [ -z "$prev" ] && prev="$(git rev-parse "$CUR_SHA^")"
+          echo "sha=$prev" >> "$GITHUB_OUTPUT"
+          echo "前回: $prev / 今回: $CUR_SHA"
+
+      - name: IndexNow へ送る
+        run: node scripts/indexnow/indexnow.mjs --from "${{ steps.prev.outputs.sha }}" --to "${{ github.event.deployment.sha }}"
