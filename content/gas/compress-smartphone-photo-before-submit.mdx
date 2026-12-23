@@ -5,6 +5,7 @@ slug: "compress-smartphone-photo-before-submit"
 tags: ["GAS", "スマホ写真", "Canvas", "Base64", "Webアプリ"]
 description: "GAS Webアプリでスマートフォン写真をBase64送信する前に、ブラウザ側のCanvasでJPEG化・縮小・圧縮して処理を安定させる方法を解説します。"
 date: "2026-05-20"
+updated: "2026-12-23"
 ---
 
 ## はじめに
@@ -14,6 +15,13 @@ date: "2026-05-20"
 GAS Webアプリで写真を<Term>base64</Term>文字列として`google.script.run`へ渡す場合、そのまま送ると通信量が大きくなり、処理時間やApps Script側の制限で失敗しやすくなります。
 
 写真付き報告書や点検記録の用途では、原寸の高解像度写真が不要なことも多いです。その場合は、ブラウザ側の<Term>Canvas</Term>で送信前にJPEG化・縮小・圧縮しておくと安定します。
+
+**この記事の前提**
+
+- 対象：<Term>Google Apps Script</Term>（GAS）のWebアプリで、スマートフォンから写真を受け取りたい人
+- 必要なもの：Googleアカウント。写真を選ぶ側は、スマートフォンかパソコンの普通のブラウザ（Chrome、Safari など）
+- 動かす場所：圧縮のコードは Webアプリの HTML ファイル（ブラウザ側）、受け取りのコードは `コード.gs`（サーバー側）
+- 確認した時期：2026年12月。圧縮の関数は、パソコンの Chrome で 4032×3024 ピクセルの画像を読み込ませて動きを確かめました。スマートフォンの機種ごとの違いは確かめていません
 
 ## 使う場面
 
@@ -26,7 +34,16 @@ GAS Webアプリで写真を<Term>base64</Term>文字列として`google.script.
 
 ## 圧縮処理の実装例
 
-以下は、最大辺とJPEG品質を少しずつ下げながら、指定サイズ以下を目指す例です。
+以下は、最大辺（縦と横の長いほうのピクセル数）とJPEG品質を少しずつ下げながら、指定サイズ以下を目指す例です。
+
+進め方は次の順です。
+
+1. 長い辺を1600ピクセルまで縮め、品質0.82でJPEGにする
+2. 1.8MBを超えていたら、品質を0.08ずつ下げる（0.82 → 0.74 → 0.66 → 0.58 → 0.50）
+3. それでも超えていたら、長い辺を200ピクセル縮め、品質を0.78に戻してやり直す（下限は長い辺900ピクセル前後）
+4. 最後まで超えていたらエラーにする
+
+スマートフォンの写真（4000×3000ピクセル前後）は、たいてい1回目で数百KBに収まります。2回目以降は、細かい模様が多い写真など、縮めても容量が減りにくい場合の保険です。
 
 ```javascript
 function resizeImageForReport(file) {
@@ -116,25 +133,76 @@ function estimateDataUrlBytes(dataUrl) {
 }
 ```
 
-Base64文字列は、元のバイナリより文字列サイズが増えます。送信上限に余裕を持たせるため、圧縮後サイズも少し低めに設定しておくのが現実的です。
+`estimateDataUrlBytes`は、Base64の文字数から元のファイルの大きさを計算しています。Base64は3バイトを4文字で表すため、文字列にすると元のファイルの約4/3倍になります。上限の1.8MBは、文字列にすると約2.4MBです。
 
-## GASへ送るデータの作成例
+この1.8MB（エラーメッセージでは「2MB未満」）は、写真付き報告書の用途に合わせて決めた目安で、Apps Script の公式な上限ではありません。`google.script.run`で一度に送れる量の上限は公式には書かれていないため、1回の送信で写真を何十枚も送る場合は、1枚ずつ分けて送るなど、1回の量を小さく保つほうが安全です。
 
-圧縮後は、Data URLのカンマ以降だけをGASへ送ります。
+Canvasで描き直したJPEGには、撮影場所（GPS）などの<Term>Exif</Term>情報が入りません。位置情報を外したいときには利点になり、撮影日時を残したいときには欠点になります。写真の向きは、2020年ごろ以降の主要ブラウザ（Chrome 81以降、Safari 13.1以降など）であれば、Exifの向きを反映して描かれます。
+
+## GASへ送って保存する（動かせる例）
+
+圧縮後は、Data URL（`data:image/jpeg;base64,` で始まる文字列）のカンマ以降だけをGASへ送ります。サーバー側では、`Utilities.base64Decode()`と<Term>Blob</Term>を使ってDriveへ保存します。
+
+次の2つのファイルを、1つの Apps Script プロジェクトに作ります（script.google.com で「新しいプロジェクト」を作り、`コード.gs` と、「＋ → HTML」で作る `Index.html`）。
 
 ```javascript
-resizeImageForReport(file).then(function(result) {
-  const payload = {
-    fileName: file.name,
-    mimeType: result.mimeType,
-    base64: result.dataUrl.split(',')[1],
-  };
+// コード.gs
+function doGet() {
+  return HtmlService.createHtmlOutputFromFile('Index')
+    .addMetaTag('viewport', 'width=device-width, initial-scale=1');
+}
 
-  google.script.run.uploadImage(payload);
-});
+function uploadImage(payload) {
+  const bytes = Utilities.base64Decode(payload.base64);
+  const blob = Utilities.newBlob(bytes, payload.mimeType, payload.fileName);
+  const file = DriveApp.getRootFolder().createFile(blob);
+  return file.getName() + '（' + Math.round(file.getSize() / 1024) + 'KB）';
+}
 ```
 
-サーバー側では、`Utilities.base64Decode()`と<Term>Blob</Term>を使ってDriveへ保存できます。Drive保存後に<Term>IMAGE関数</Term>で帳票へ表示する流れは、[GASでスマホ写真付きレポートをPDF出力する方法](/articles/gas/image-function-photo-pdf-report)で整理しています。
+```html
+<!-- Index.html -->
+<!DOCTYPE html>
+<html>
+<head><meta charset="UTF-8"></head>
+<body>
+  <input type="file" id="photo" accept="image/*">
+  <p id="status"></p>
+  <script>
+    // ここに、この記事の5つの関数
+    // （resizeImageForReport、readFileAsDataUrl、loadImage、drawImageToDataUrl、estimateDataUrlBytes）を貼る
+
+    document.getElementById('photo').addEventListener('change', function(event) {
+      const file = event.target.files[0];
+      const status = document.getElementById('status');
+      if (!file) return;
+
+      status.textContent = '圧縮しています...';
+      resizeImageForReport(file).then(function(result) {
+        status.textContent = '送信しています（' + Math.round(result.byteSize / 1024) + 'KB）...';
+        google.script.run
+          .withSuccessHandler(function(name) { status.textContent = '保存しました：' + name; })
+          .withFailureHandler(function(err) { status.textContent = '保存に失敗しました：' + err.message; })
+          .uploadImage({
+            fileName: file.name.replace(/\.[^.]+$/, '') + '.jpg', // 中身はJPEGなので拡張子もそろえる
+            mimeType: result.mimeType,
+            base64: result.dataUrl.split(',')[1],
+          });
+      }).catch(function() {
+        status.textContent = '画像を読み込めませんでした。JPEGかPNGの画像で選び直してください。';
+      });
+    });
+  </script>
+</body>
+</html>
+```
+
+右上の「デプロイ → デプロイをテスト」で出るURLを開き、写真を選びます。
+
+- 「保存しました：IMG_0001.jpg（420KB）」のように表示され、マイドライブの一番上に同じ名前のJPEGができれば成功です（容量は写真によって変わります）
+- スマートフォンで試すときは「デプロイ → 新しいデプロイ」でウェブアプリとしてデプロイし、そのURLを開きます
+
+Drive保存後に<Term>IMAGE関数</Term>で帳票へ表示する流れは、[GASでスマホ写真付きレポートをPDF出力する方法](/articles/gas/image-function-photo-pdf-report)で整理しています。
 
 ## 注意点
 
@@ -143,6 +211,12 @@ resizeImageForReport(file).then(function(result) {
 - 原本画質が必要な用途では、圧縮せずDriveへ直接アップロードする別方式を検討する
 - iOS Safariや古いAndroidではメモリ制限に注意する
 - 写真選択後の処理には、ローディング表示やエラーハンドリングを入れる
+- `input`に`capture="environment"`を付けると、端末やブラウザによってはカメラが直接開き、撮影済みの写真を選べないことがあります。撮影と写真選択の両方を使わせたい場合は、`capture`を付けずに実機で確かめます
+
+## 使う場面／使わない場面
+
+- **使う場面**：報告書・点検記録・日報など、写真が「何が写っているか分かればよい」用途で、スマートフォンから何枚も送ってもらうとき
+- **使わない場面**：図面の細かい文字を読む写真や、証拠として原本のまま残す必要がある写真のとき。この場合は圧縮せず、Googleドライブのアプリから直接アップロードしてもらうか、Googleフォームのファイルアップロードを使うなど、原本を残せる方法を選びます
 
 ## 関連記事
 

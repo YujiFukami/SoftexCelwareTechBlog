@@ -5,25 +5,33 @@ slug: "vbide-dynamic-com"
 tags: ["VSTO", "VBIDE", "COM", "dynamic", "Excel"]
 description: "VSTO アドインから Application.VBE を呼びたいときに、Microsoft.Vbe.Interop の参照競合を避けるため dynamic でランタイム解決する実装パターンを紹介します。"
 date: "2026-05-09"
+updated: "2026-12-23"
 ---
 
 ## はじめに
 
-<Term>VSTO</Term> アドインから Excel の VBE、つまり VBA エディタや VBProject にアクセスしたい場面があります。しかし `Microsoft.Vbe.Interop` を <Term>VSTO</Term> プロジェクトへ直接追加すると、Office PIA との型名衝突や参照解決エラーが起きることがあります。
+<Term>VSTO</Term> アドインから Excel の VBE、つまり VBA エディタや VBProject にアクセスしたい場面があります。しかし `Microsoft.Vbe.Interop`（VBE を C# から操作するための型が入ったアセンブリ）を <Term>VSTO</Term> プロジェクトへ直接追加すると、Office PIA（Excel などを C# から使うための型が入ったアセンブリ群）との型名衝突や参照解決エラーが起きることがあります。
 
-このようなときは、<Term>VSTO</Term> 側で <Term>VBIDE</Term> 型を直接参照せず、`dynamic` 経由で `Application.VBE` を呼び出すと回避できます。
+このようなときは、<Term>VSTO</Term> 側で <Term>VBIDE</Term> 型を直接参照せず、`dynamic` 経由で `Application.VBE` を呼び出すと回避できます。`dynamic` にした変数は、メンバーの呼び出しをコンパイル時ではなく実行時に解決するため、コンパイルの時点では VBIDE の型が要りません。
+
+**この記事の前提**
+
+- 対象：C# で Excel の <Term>VSTO</Term> アドインを作っていて、アドインから VBA のモジュールを開いたり、指定行へジャンプしたりしたい人
+- 必要なもの：Visual Studio と、.NET Framework の VSTO アドインのプロジェクト。Excel の「VBA プロジェクト オブジェクト モデルへのアクセスを信頼する」をオンにしておきます（ファイル → オプション → トラスト センター → トラスト センターの設定 → マクロの設定）
+- 動かす場所：記事のコードは、アドインのプロジェクトに追加するクラスに書き、リボンのボタンなどから呼び出します
+- 確認した時期：2026年5月の開発時の環境での結果です。どのエラーが出るかは、プロジェクトの参照の組み合わせで変わります
 
 ## こんな場面で使えます
 
 - <Term>VSTO</Term> アドインから VBE の指定モジュールや指定行へジャンプしたい
-- `Microsoft.Vbe.Interop` を追加すると CS0576 や CS0012 が出る
+- `Microsoft.Vbe.Interop` を追加すると CS0576（名前空間の別名と型名がぶつかる）や CS0012（型が参照していないアセンブリで定義されている）が出る
 - Office PIA と <Term>VBIDE</Term> の参照競合を避けたい
 - <Term>COM</Term> 操作を別アセンブリに分離したい
 - <Term>VSTO</Term> 側の参照をできるだけ薄くしたい
 
 ## 実装コード
 
-ポイントは、`Application.VBE` を直接静的に解決させないことです。最初に `Application` 自体を `dynamic` に受けます。
+ポイントは、`Application.VBE` を直接静的に解決させないことです。最初に `Application` 自体を `dynamic` に受けます。次のクラスをアドインのプロジェクトに追加します。
 
 ```csharp
 internal sealed class HostImpl
@@ -83,7 +91,15 @@ public void OpenVbe()
 dynamic vbe = _addin.Application.VBE;
 ```
 
-`_addin.Application` は静的には `Excel.Application` 型なので、`.VBE` プロパティの戻り型をコンパイル時に解決しようとします。避けたい型解決がそこで発生します。
+`_addin.Application` は静的には `Excel.Application` 型なので、`.VBE` プロパティの戻り型をコンパイル時に解決しようとします。避けたい型解決がそこで発生します。代入先を `dynamic` にしても、右辺の `.VBE` を読む部分はふつうのコンパイルのまま、というのが落とし穴です。
+
+呼び出す側は、たとえばリボンのボタンの処理に次のように書きます。`Book1.xlsm` の VBA プロジェクト名が既定の `VBAProject`、標準モジュールが `Module1` なら、VBE が開いて `Module1` の 10 行目にカーソルが置かれれば成功です。
+
+```csharp
+new HostImpl(Globals.ThisAddIn).OpenVbe("VBAProject", "Module1", 10);
+```
+
+上のコードでは、`var vbe = app.VBE;` が `try` の外にあります。信頼設定がオフの環境では、VBE を取得する時点でエラーになることがあるため、確実に捕まえたい場合はこの行も `try` の中に入れます。
 
 ## 設計のポイント
 
@@ -106,7 +122,8 @@ dynamic vbe = _addin.Application.VBE;
 - `dynamic` はコンパイル時の型チェックを遅延させるだけで、実行時エラーは起こり得る
 - 存在しないメンバーを呼ぶと `RuntimeBinderException` になる
 - VBE アクセスには Excel の「VBA プロジェクト オブジェクト モデルへのアクセスを信頼する」が必要
-- 信頼設定が OFF の環境では <Term>COM</Term> 例外を捕捉する
+- 信頼設定が OFF の環境では <Term>COM</Term> 例外を捕捉する。何もせずに戻るだけだと利用者には理由が分からないため、実際のツールでは「信頼設定をオンにしてください」と知らせる方が親切です
+- パスワードで保護された VBA プロジェクトは、中のモジュールを読めずに例外になります
 - `proj.Name` などは `(string)proj.Name` のように明示キャストすると扱いやすい
 - `dynamic` を使うプロジェクトには `Microsoft.CSharp` 参照が必要
 
@@ -119,6 +136,11 @@ dynamic vbe = _addin.Application.VBE;
 VBA 解析ツールや Office アドインでは、画面上の検索結果から VBE の該当モジュールへジャンプしたいことがあります。このとき <Term>VSTO</Term> 本体に <Term>VBIDE</Term> 参照を足してしまうと、配布やビルドで参照競合が表面化しやすくなります。
 
 <Term>VSTO</Term> 側では `dynamic app = _addin.Application` から最小限の操作だけを呼び、解析処理や <Term>COM</Term> 型を使う処理は別プロジェクトへ寄せると、UI と <Term>COM</Term> の境界が明確になります。
+
+## 使う場面と向かない場面
+
+- **使う場面**：アドインから VBE を呼ぶのが「指定モジュールを開く」「指定行へ移る」のような数か所だけのとき
+- **向かない場面**：VBProject の参照設定やモジュールの追加・削除など、VBIDE を広く操作するとき。`dynamic` だと入力補完も型チェックも効かず、間違いが実行時まで分かりません。上の「設計のポイント」のように、`Microsoft.Vbe.Interop` を参照する別プロジェクトに分けます
 
 ## まとめ
 

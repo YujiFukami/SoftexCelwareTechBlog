@@ -5,6 +5,7 @@ slug: "datacontract-on-deserialized-settings-migration"
 tags: ["WPF", ".NET", "JSON", "設定ファイル", "マイグレーション"]
 description: "DataContractJsonSerializerで保存した設定クラスに新しいプロパティを追加したとき、旧JSONのnull値でUIが壊れないようにOnDeserializedで既定値を補填する方法を整理します。"
 date: "2026-05-18"
+updated: "2026-12-23"
 ---
 
 ## 概要
@@ -14,6 +15,15 @@ date: "2026-05-18"
 
 旧バージョンで保存されたJSONには、新しく追加したキーが存在しません。
 その状態で読み込むと、新規プロパティが`null`や`0`のまま残り、色変換やフォント設定などで例外や不自然なUI表示を起こすことがあります。
+
+この記事では、読み込みの直後に既定値を補う`[OnDeserialized]`の書き方と、旧JSONを読み込んで確かめるコードを紹介します。ここでいう「マイグレーション」は、古い形式の設定を、今のバージョンで使える形に直すことです。
+
+**この記事の前提**
+
+- 対象：WPFなどのデスクトップアプリで、設定をDataContractJsonSerializerでJSONに保存している人
+- 必要なもの：.NET（`System.Runtime.Serialization.Json`名前空間のDataContractJsonSerializer）。.NET Framework でも .NET 8 以降でも同じ考え方です
+- 動かす場所：設定クラスはアプリのプロジェクトに置きます。確認用のコードは、新しいコンソールアプリ（`dotnet new console`）でも試せます
+- 確認した時期：2026年12月（Windows 11、.NET SDK 11 のコンソールアプリで確認）
 
 ## 起きやすい問題
 
@@ -25,12 +35,17 @@ public string HeaderBackground { get; set; } = "#F0F0F0";
 ```
 
 一見すると、初期値があるので安全に見えます。
-しかし、DataContractJsonSerializerの復元では、通常のコンストラクタやフィールド初期化子が期待通りに使われないケースがあります。
-そのため、旧JSONに存在しないプロパティは`null`のまま残ることがあります。
+しかし、DataContractJsonSerializerは読み込むとき、クラスのコンストラクタを呼ばずに空のオブジェクトを作ります。`= "#F0F0F0"`のような初期値の指定（初期化子）もコンストラクタの中で動く処理なので、実行されません。
+そのため、旧JSONに存在しないプロパティは、文字列なら`null`、数値なら`0`のまま残ります。
 
-その`null`を色変換へ渡すと、次のような症状につながります。
+<figure>
+  <img src="/articles/wpf/datacontract-on-deserialized-settings-migration/load-flow.png" alt="旧バージョンの設定JSONを読み込むとき、初期化子だけに頼るとHeaderBackgroundがnull・EditorFontSizeが0のまま画面に渡り、OnDeserializedで補うと既定値に戻って正常に表示される流れを2段で比べた図" />
+  <figcaption>JSONにあるキーだけが入り、無いキーは空のまま残ります。OnDeserialized は、そのあとで空の項目を既定値に戻します。</figcaption>
+</figure>
 
-- 見出し帯やコードペインの背景が真っ黒になる
+その`null`を色変換へ渡すと、たとえば次のような症状につながります。
+
+- 見出し帯やコードペインなどの背景が真っ黒になる
 - フォント名が空になって表示が崩れる
 - 数値設定が`0`になり、UIサイズや文字サイズが異常になる
 - ユーザーへ「設定ファイルを削除してください」と案内せざるを得なくなる
@@ -38,24 +53,64 @@ public string HeaderBackground { get; set; } = "#F0F0F0";
 ## 解決策
 
 解決策は、読み込み直後に<Term>OnDeserialized</Term>で既定値を補填することです。
-古いJSONから復元したあと、`null`、空文字、範囲外の数値を安全な値へ戻します。
+`[OnDeserialized]`属性を付けたメソッドは、JSONの値をすべて入れ終わった直後に自動で呼ばれます。そこで、`null`、空文字、範囲外の数値を安全な値へ戻します。
 
 <CopyCode language="csharp" filename="ColorProfile.cs" src="/articles/wpf/datacontract-on-deserialized-sample.cs" />
 
 このように、設定クラス自身に補填処理を持たせておくと、古い設定ファイルを読み込んでもアプリ側のUI処理へ危険な値が渡りにくくなります。
+
+## 旧JSONを読み込んで確かめる
+
+上の`ColorProfile.cs`と同じプロジェクトに、次のコードを置いて実行します。コンソールアプリなら`Program.cs`の中身をこれに置き換え、`dotnet run`で動かします。旧JSONは、後から足した4つのキーが無い架空の設定です。
+
+```csharp
+using System.Runtime.Serialization.Json;
+using System.Text;
+
+// 旧バージョンが保存したJSON（HeaderBackground などのキーが無い）
+const string oldJson = """
+{"Name":"マイ設定","AccentColor":"#E67E22"}
+""";
+
+var serializer = new DataContractJsonSerializer(typeof(ColorProfile));
+using var stream = new MemoryStream(Encoding.UTF8.GetBytes(oldJson));
+var profile = (ColorProfile)serializer.ReadObject(stream)!;
+
+Console.WriteLine($"Name={profile.Name}");
+Console.WriteLine($"AccentColor={profile.AccentColor}");
+Console.WriteLine($"HeaderBackground={profile.HeaderBackground}");
+Console.WriteLine($"HeaderForeground={profile.HeaderForeground}");
+Console.WriteLine($"EditorFontFamily={profile.EditorFontFamily}");
+Console.WriteLine($"EditorFontSize={profile.EditorFontSize}");
+```
+
+次のように、JSONにあった2項目はそのまま、無かった4項目は既定値で表示されれば成功です。
+
+```text
+Name=マイ設定
+AccentColor=#E67E22
+HeaderBackground=#F0F0F0
+HeaderForeground=#000000
+EditorFontFamily=Consolas
+EditorFontSize=12
+```
+
+試しに`ColorProfile.cs`の`[OnDeserialized]`の行をコメントにして実行すると、`HeaderBackground`、`HeaderForeground`、`EditorFontFamily`は空、`EditorFontSize`は`0`になります。初期化子が動いていないことを、この違いで確かめられます。
+
+（`"""`で囲む文字列は C# 11 以降の書き方です。古い環境では、`"{\"Name\":\"マイ設定\",\"AccentColor\":\"#E67E22\"}"`のように`\"`で書きます。）
 
 ## 実装時のポイント
 
 - `[OnDeserialized]`メソッドは`private`でも動きます。
 - 引数には`StreamingContext`が必要です。
 - 文字列は`string.IsNullOrWhiteSpace`で`null`と空文字をまとめて補填します。
-- 数値型は`null`にならないため、`0`や範囲外の値を未設定扱いにするか判断します。
+- 数値型は`null`にならないため、`0`や範囲外の値を未設定扱いにするか判断します。サンプルでは、文字サイズが6未満か72より大きければ12に戻しています。
 - 新しい設定プロパティを追加したら、同じタイミングで補填処理にも1行追加します。
 
 設定ファイルの互換性は、リリース後に効いてきます。
 新規インストールでは問題なくても、既存ユーザーの設定JSONだけで壊れるケースがあるため、更新時のチェック項目として持っておくべきです。
 
-## 向いている場面
+## 使う場面／使わない場面
 
 このパターンは、次のようなアプリに向いています。
 
@@ -66,6 +121,9 @@ public string HeaderBackground { get; set; } = "#F0F0F0";
 
 特に、配布済みの業務ツールでは「設定ファイルを消してください」という案内は避けたいところです。
 読み込み後に自動補正できる設計にしておくと、更新時のトラブルをかなり減らせます。
+
+一方、System.Text.Json や Newtonsoft.Json（Json.NET）で読み込んでいる場合は、通常は引数なしのコンストラクタが呼ばれるため、JSONに無いキーには初期化子の値が残ります。その場合でも、JSONに`"HeaderBackground": null`のように明示的な`null`や範囲外の値が書かれていれば上書きされるので、読み込み後に値を確かめる処理は役に立ちます。
+設定の形が大きく変わる（項目の名前を変える、1つの項目を2つに分ける）ときは、既定値を補うだけでは足りません。設定ファイルにバージョン番号を持たせ、古い番号のときだけ変換する処理を別に用意します。
 
 ## まとめ
 

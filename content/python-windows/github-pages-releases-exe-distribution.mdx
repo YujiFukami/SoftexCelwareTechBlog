@@ -5,13 +5,21 @@ slug: "github-pages-releases-exe-distribution"
 tags: ["Python", "Windows", "EXE配布", "GitHub Pages", "GitHub Releases"]
 description: "Windows向けEXEツールの紹介ページをGitHub Pagesに置き、配布ZIPをGitHub Releasesで管理する構成を解説します。"
 date: "2026-05-14"
+updated: "2026-12-23"
 ---
 
 ## はじめに
 
 Windows向けEXEツールを配布するとき、GitHubリポジトリのREADMEだけでは、利用者がどこからダウンロードすればよいか分かりにくいことがあります。
 
-また、配布ZIPをリポジトリに直接コミットすると、Git履歴が重くなります。そこで、紹介ページは <Term>GitHub Pages</Term> に置き、ZIP本体は <Term>GitHub Releases</Term> に置く構成にします。
+また、配布ZIPをリポジトリに直接コミットすると、Git履歴が重くなります。そこで、紹介ページは <Term>GitHub Pages</Term> に置き、ZIP本体は <Term>GitHub Releases</Term> に置く構成にします。この記事では、リポジトリのフォルダ構成、Pagesの設定、ダウンロードボタンのリンク先、タグをpushするとZIPが自動でReleaseに付く仕組みまでを順に説明します。
+
+**この記事の前提**
+
+- 対象：<Term>PyInstaller</Term>などで作ったWindows EXEを、GitHubで公開・配布したい人
+- 必要なもの：GitHubアカウントと公開リポジトリ（無料プランでPagesを使う場合）、手元のGit
+- 動かす場所：Pagesの設定はGitHubの画面、ワークフローはリポジトリの`.github/workflows/`、タグのpushは手元のターミナルで行います
+- 確認した時期：2026年12月。GitHubの画面の項目名や、ワークフローで使うアクションの版（`@v6`など）は変わることがあります
 
 ## こんな場面で使えます
 
@@ -19,6 +27,21 @@ Windows向けEXEツールを配布するとき、GitHubリポジトリのREADME�
 - READMEより分かりやすい紹介・ダウンロードページを用意したい
 - ブログ、GitHub、最新版ダウンロードへの導線を1ページにまとめたい
 - 配布ZIPをGit管理対象に入れたくない
+
+向かない場面もあります。
+
+- 社内だけで配りたいツール：無料プランのPagesは公開リポジトリが前提で、ページもZIPも誰でも見られます。社内の共有フォルダや社内向けの配布の仕組みを使います
+- 署名やインストーラーが必須の配布：この構成はZIPを置くだけです。コード署名やインストーラー作成は別に用意します
+
+## 全体の流れ
+
+登場する場所は3つです。
+
+- **リポジトリ**：ソースコードと、紹介ページの`docs/index.html`を置く
+- **<Term>GitHub Actions</Term>**：タグ（`v1.0.1`のような版の目印）がpushされたら、Windows上でEXEをビルドしてZIPにする
+- **<Term>GitHub Releases</Term>**：版ごとのZIPを置く場所。Actionsが作ったZIPがここに添付される
+
+利用者は <Term>GitHub Pages</Term> の紹介ページを開き、ダウンロードボタンからReleasesのZIPを受け取ります。ZIPはGitの履歴に入らないので、版を重ねてもリポジトリは軽いままです。
 
 ## 基本構成
 
@@ -37,7 +60,7 @@ repo/
 
 - `docs/index.html`: <Term>GitHub Pages</Term>で公開する紹介・ダウンロードページ
 - `docs/favicon.ico`: ページ用アイコン
-- `docs/.nojekyll`: 静的ファイルをそのまま配信するための空ファイル
+- `docs/.nojekyll`: 静的ファイルをそのまま配信するための空ファイル。これがないと、GitHub PagesがJekyll（ページを組み立てる仕組み）を通し、`_`で始まるファイルなどが公開されないことがあります
 - `.github/workflows/release.yml`: タグpush時にEXEをビルドし、ZIPを<Term>GitHub Releases</Term>へ添付する
 
 ## GitHub Pages側の設定
@@ -57,31 +80,27 @@ repo/
 https://<ユーザー名>.github.io/<リポジトリ名>/
 ```
 
-なんでもショートカットでは、次のURLを配布ページとして使います。
-
-```text
-https://yujifukami.github.io/NandemoShortCut/
-```
+数分たってからこのURLを開き、`docs/index.html`の内容が表示されれば設定は完了です。
 
 ## ダウンロードリンクの考え方
 
-<Term>GitHub Pages</Term> 上のボタンは、<Term>GitHub Releases</Term> のZIPに直接リンクします。
+<Term>GitHub Pages</Term> 上のボタンは、<Term>GitHub Releases</Term> のZIPに直接リンクします。ReleaseのファイルのURLは、`releases/download/<タグ名>/<ファイル名>`の形になります。以下の`<ユーザー名>`、`MyTool`は自分のものに読み替えてください。
 
 ```html
-<a href="https://github.com/YujiFukami/NandemoShortCut/releases/download/v1.0.1/NandemoShortcut-v1.0.1.zip">
+<a href="https://github.com/<ユーザー名>/MyTool/releases/download/v1.0.1/MyTool-v1.0.1.zip">
   v1.0.1をダウンロード
 </a>
 ```
 
-最新版を見せたい場合は、Release一覧にもリンクしておきます。
+最新版を見せたい場合は、Release一覧にもリンクしておきます。`releases/latest`は、いちばん新しいReleaseのページを開きます。
 
 ```html
-<a href="https://github.com/YujiFukami/NandemoShortCut/releases/latest">
+<a href="https://github.com/<ユーザー名>/MyTool/releases/latest">
   最新リリース
 </a>
 ```
 
-固定バージョンの直リンクと、最新版ページへのリンクを両方置くと、ブログ記事やマニュアルから参照しやすくなります。
+固定バージョンの直リンクと、最新版ページへのリンクを両方置くと、ブログ記事やマニュアルから参照しやすくなります。固定バージョンの直リンクは、新しい版を出したら`index.html`側も書き換える必要があります。
 
 ## ブログ記事側にもリンクを置く
 
@@ -89,13 +108,13 @@ https://yujifukami.github.io/NandemoShortCut/
 
 ```text
 配布ページ:
-https://yujifukami.github.io/NandemoShortCut/
+https://<ユーザー名>.github.io/MyTool/
 
 最新版ダウンロード:
-https://github.com/YujiFukami/NandemoShortCut/releases/latest
+https://github.com/<ユーザー名>/MyTool/releases/latest
 
 GitHub:
-https://github.com/YujiFukami/NandemoShortCut
+https://github.com/<ユーザー名>/MyTool
 ```
 
 ブログ側では、まず配布ページへ誘導します。必要に応じて、Releaseページや固定バージョンZIPを補助リンクとして置きます。
@@ -109,7 +128,7 @@ GitHub ReleasesにZIPファイルを置いているため、バージョンご�
 
 ## Release自動生成ワークフロー例
 
-タグをpushしたときにWindows上で<Term>PyInstaller</Term>ビルドを行い、ZIPを<Term>GitHub Releases</Term>へ添付します。
+タグをpushしたときにWindows上で<Term>PyInstaller</Term>ビルドを行い、ZIPを<Term>GitHub Releases</Term>へ添付します。次の例は、`MyTool.spec`（PyInstallerの設定ファイル）で`dist\MyTool.exe`ができるプロジェクトを想定しています。`.github/workflows/release.yml`として保存します。
 
 ```yaml
 name: Build Release ZIP
@@ -127,9 +146,9 @@ jobs:
   build:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
 
-      - uses: actions/setup-python@v5
+      - uses: actions/setup-python@v6
         with:
           python-version: "3.12"
 
@@ -139,32 +158,36 @@ jobs:
           pip install -r requirements.txt pyinstaller
 
       - name: Build executables
-        run: python -m PyInstaller NandemoShortcut.spec --noconfirm
+        run: python -m PyInstaller MyTool.spec --noconfirm
 
       - name: Prepare release folder
         shell: pwsh
         run: |
           $version = "${{ github.ref_name }}"
-          $releaseDir = "NandemoShortcut-$version"
+          $releaseDir = "MyTool-$version"
           New-Item -ItemType Directory -Path $releaseDir -Force | Out-Null
-          Copy-Item "dist\NandemoShortcut.exe" "$releaseDir\NandemoShortcut.exe"
-          Copy-Item "dist\NandemoShortcutLauncher.exe" "$releaseDir\NandemoShortcutLauncher.exe"
-          Copy-Item "NandemoShortcut.ico" "$releaseDir\NandemoShortcut.ico"
+          Copy-Item "dist\MyTool.exe" "$releaseDir\MyTool.exe"
           Copy-Item "config.json" "$releaseDir\config.json"
-          Copy-Item "config.json" "$releaseDir\config.sample.json"
           Copy-Item "LICENSE" "$releaseDir\LICENSE.txt"
-          Copy-Item "THIRD_PARTY_NOTICES.md" "$releaseDir\THIRD_PARTY_NOTICES.txt"
           Copy-Item "README.md" "$releaseDir\README.txt"
-          Compress-Archive -Path "$releaseDir\*" -DestinationPath "NandemoShortcut-$version.zip" -Force
+          Compress-Archive -Path "$releaseDir\*" -DestinationPath "MyTool-$version.zip" -Force
 
       - name: Upload GitHub Release asset
         uses: softprops/action-gh-release@v2
         with:
-          files: NandemoShortcut-${{ github.ref_name }}.zip
+          files: MyTool-${{ github.ref_name }}.zip
           generate_release_notes: true
 ```
 
-この構成では、<Term>GitHub Actions</Term> がタグpushをきっかけにZIPを作成し、<Term>GitHub Releases</Term>へ添付します。
+各部分の役割は次のとおりです。
+
+- `on: push: tags: "v*"`：`v`で始まるタグがpushされたときに動きます。`workflow_dispatch`は、Actionsの画面から手動で動かすための指定です
+- `permissions: contents: write`：Releaseを作ってファイルを付けるための書き込み権限です。これがないと、最後の手順が権限不足で失敗することがあります
+- `runs-on: windows-latest`：Windows向けEXEを作るため、Windowsの実行環境でビルドします
+- `Prepare release folder`：ZIPに入れるファイルをフォルダに集めて圧縮します。EXE以外に同梱したいファイル（設定ファイル、ライセンス、使い方など）はここに足します
+- `softprops/action-gh-release`：タグ名でReleaseを作り、ZIPを添付します。`generate_release_notes`で、前の版からの変更一覧を自動で付けます
+
+`workflow_dispatch`で手動実行した場合、`github.ref_name`はタグ名ではなくブランチ名（`main`など）になります。Releaseを作る目的では、タグのpushで動かします。
 
 ## タグ作成と公開手順
 
@@ -173,7 +196,7 @@ git tag v1.0.1
 git push origin v1.0.1
 ```
 
-タグpush後、<Term>GitHub Actions</Term> がReleaseを作成し、ZIPを添付します。
+タグpush後、リポジトリの `Actions` タブでワークフローが動きます。数分後に `Releases` に `v1.0.1` ができ、`MyTool-v1.0.1.zip` が付いていれば成功です。
 
 `docs/index.html` 側は、公開済みReleaseのURLへリンクしておきます。
 
@@ -185,10 +208,11 @@ git push origin v1.0.1
 - `.gitignore` に `*.zip` と配布フォルダを入れる
 - PagesのURLは反映まで数分かかる場合がある
 - `release.yml` で作るZIP構成と、手元で作る配布ZIP構成は同じ内容に保つ
+- 署名のないEXEは、ダウンロード時や初回起動時にWindowsの警告（SmartScreen）が出ることがあります。配布ページに、警告が出た場合の案内を書いておくと問い合わせが減ります
 
 ## 実際の活用事例
 
-なんでもショートカットでは、<Term>GitHub Pages</Term> を配布ページ、<Term>GitHub Releases</Term> をZIP配布先として使います。
+当ブログのツール「なんでもショートカット」では、<Term>GitHub Pages</Term> を配布ページ、<Term>GitHub Releases</Term> をZIP配布先として使っています。上のワークフローは、このツールで使っているものを一般的な形に直したものです（実際は、EXEを2つと、アイコンやサンプル設定も同梱しています）。
 
 関連する開発事例:
 

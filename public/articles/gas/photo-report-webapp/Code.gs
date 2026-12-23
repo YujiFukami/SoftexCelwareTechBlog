@@ -379,7 +379,8 @@ function getOrCreateFolder_(parentFolder, folderName) {
 }
 
 function createDriveImageViewUrl_(fileId) {
-  return 'https://drive.google.com/uc?export=view&id=' + encodeURIComponent(fileId);
+  // uc?export=view 形式は 2024年ごろから IMAGE 関数で表示されないことがあるため、thumbnail 形式を使う
+  return 'https://drive.google.com/thumbnail?id=' + encodeURIComponent(fileId) + '&sz=w1600';
 }
 
 function waitForImageFormulaRender_() {

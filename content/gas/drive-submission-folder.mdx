@@ -5,6 +5,7 @@ slug: "drive-submission-folder"
 tags: ["GAS", "Google Drive", "DriveApp", "帳票", "PDF出力"]
 description: "GAS Webアプリで画像やPDFを生成するとき、1回の送信ごとに専用フォルダを作り、関連ファイルをまとめて保存する実装パターンを解説します。"
 date: "2026-05-20"
+updated: "2026-12-23"
 ---
 
 ## はじめに
@@ -12,6 +13,13 @@ date: "2026-05-20"
 GAS Webアプリで画像やPDFなど複数ファイルを生成する場合、ファイルを同じフォルダへただ保存していくと、後から対応関係を追いにくくなります。
 
 写真付き報告書、申請添付ファイル、帳票PDFのように、1回の送信で複数ファイルができる処理では、送信ごとに<Term query="Google Drive">Google Drive</Term>の専用フォルダを作ると管理しやすくなります。
+
+**この記事の前提**
+
+- 対象：<Term>Google Apps Script</Term>（GAS）のWebアプリやスクリプトで、画像やPDFをDriveに保存している人
+- 必要なもの：Googleアカウントと、保存の起点にするスプレッドシート
+- 動かす場所：スプレッドシートの「拡張機能 → Apps Script」で開くエディタ（スプレッドシートに付いたスクリプト）。記事の関数は同じ `コード.gs` に貼ります
+- 確認した時期：2026年12月
 
 ## 使う場面
 
@@ -44,7 +52,7 @@ yyyyMMdd_HHmm_レポートタイトル
 20260520_0935 屋上点検.pdf
 ```
 
-この構成なら、PDFと元画像の対応関係が分かりやすくなります。
+この構成なら、PDFと元画像の対応関係が分かりやすくなります。日時を先頭に置くのは、Driveで名前順に並べたときに送信の古い順にそろうようにするためです。
 
 ## 送信用フォルダを作る
 
@@ -69,7 +77,9 @@ function getSpreadsheetParentFolder_(ss) {
 }
 ```
 
-<Term>DriveApp</Term>を使うことで、スプレッドシート本体の親フォルダを取得し、その配下に成果物をまとめられます。
+<Term>DriveApp</Term>を使うことで、スプレッドシート本体の親フォルダを取得し、その配下に成果物をまとめられます。親フォルダが取れない場合（共有されたファイルを自分のDriveに置いていないときなど）は、マイドライブの一番上に作ります。
+
+`SpreadsheetApp.getActiveSpreadsheet()`は、スプレッドシートに付いたスクリプトでだけ使えます。単独のスクリプトから使う場合は、`SpreadsheetApp.openById('スプレッドシートID')`に置き換えるか、保存先フォルダを`DriveApp.getFolderById('フォルダID')`で直接指定します。
 
 ## ファイル名に使えない文字を置換する
 
@@ -87,6 +97,8 @@ function sanitizeFileName_(name) {
 ```
 
 ファイル名に現場名や報告書名を使うと検索しやすくなりますが、そのまま使うと記号や空白で扱いにくくなることがあります。
+
+たとえば `屋上 点検/A棟` は `屋上_点検_A棟` になります。Drive自体は `/` などを含む名前も付けられますが、ダウンロードしてWindowsやMacに保存するときに使えない文字があるため、先に置き換えておくと安全です。
 
 ## 画像とPDFを保存する例
 
@@ -108,6 +120,38 @@ function saveFiles_(folder, reportTitle, imageBlobs, pdfBlob) {
 
 画像とPDFを同じフォルダへ保存しておくと、後で報告書の再確認や差し戻しがあったときに探しやすくなります。
 
+`saveFiles_`は、画像の名前を必ず `.jpg` にします。送信前にブラウザ側でJPEGに変換しておく前提です（[GAS Webアプリでスマホ写真を送信前に圧縮する方法](/articles/gas/compress-smartphone-photo-before-submit)）。PNGなどをそのまま受け取る場合は、拡張子も元の形式に合わせてください。
+
+また、フォルダ名とPDF名の日時は、それぞれの関数で別々に作っています。分の変わり目をまたぐと、フォルダ名とPDF名の時刻が1分ずれることがあります。そろえたい場合は、日時の文字列を1回だけ作り、両方の名前に使います（[写真付き報告書Webアプリ](/articles/gas/construction-photo-report-webapp)の完成版コードはこの形です）。
+
+## 動かしてみる
+
+上の4つの関数（`createSubmissionFolder_`、`getSpreadsheetParentFolder_`、`sanitizeFileName_`、`saveFiles_`）を同じ `コード.gs` に貼り、次のテスト用関数も貼ります。画像は 1×1 ピクセルの小さな画像、PDFは「テスト」と書いただけのもので、どちらも架空のデータです。
+
+```javascript
+function testSaveSubmission() {
+  // 1×1 ピクセルの PNG を JPEG に変換して、テスト用の写真にする
+  const png = Utilities.newBlob(
+    Utilities.base64Decode('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=='),
+    'image/png'
+  );
+  const images = [png.getAs('image/jpeg'), png.getAs('image/jpeg')];
+
+  // 「テスト」と書いただけの PDF
+  const pdf = HtmlService.createHtmlOutput('テスト').getAs('application/pdf');
+
+  const folder = createSubmissionFolder_('屋上 点検');
+  saveFiles_(folder, '屋上 点検', images, pdf);
+  Logger.log(folder.getName() + ' ' + folder.getUrl());
+}
+```
+
+エディタ上部の関数の選択欄で `testSaveSubmission` を選んで「実行」を押します（初回はDriveの権限の承認が出ます）。
+
+- スプレッドシートと同じフォルダに `20261223_1015_屋上_点検` のようなフォルダができれば成功です（日時は実行した時刻）
+- フォルダの中に `屋上_点検_01.jpg`、`屋上_点検_02.jpg`、`20261223_1015 屋上_点検.pdf` の3つが入ります
+- 実行ログにフォルダ名とURLが出ます。試し終わったら、フォルダはごみ箱に入れて構いません
+
 ## 注意点
 
 - Driveは同名フォルダを複数作成できる
@@ -115,6 +159,11 @@ function saveFiles_(folder, reportTitle, imageBlobs, pdfBlob) {
 - ユーザー入力をファイル名に使う場合は、禁止文字を置換する
 - 機密写真を扱う場合は、フォルダやファイルの共有設定も合わせて設計する
 - Webアプリ画面へ保存フォルダURLを返すと、送信後の確認導線を作りやすい
+
+## 使う場面／使わない場面
+
+- **使う場面**：1回の送信で画像・PDFなど複数のファイルができ、あとから「この報告書の元写真はどれか」を人がDriveで探す運用のとき
+- **使わない場面**：1つの物（設備番号や商品コードなど）に写真が1枚だけ結び付き、送り直したら上書きしたいとき。この場合は送信ごとにフォルダを増やすより、[写真ファイル名を主キーにして1フォルダで管理する方法](/articles/gas/drive-photo-primary-key-overwrite)のほうが探しやすくなります。また、送信が1日に何百件もある場合はフォルダが増えすぎるため、月ごとのフォルダの下に作るなど、階層を1段増やすことを検討します
 
 ## 関連記事
 

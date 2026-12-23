@@ -5,42 +5,45 @@ slug: "shiftjis-register-provider"
 tags: ["VSTO", ".NET", "Shift-JIS", "CP932", "Encoding"]
 description: ".NET Core や .NET 5+ で Shift-JIS / CP932 を扱うために CodePagesEncodingProvider を登録する方法と、VBA ファイル連携での改行コード注意点をまとめます。"
 date: "2026-05-09"
+updated: "2026-12-23"
 ---
 
 ## はじめに
 
-.NET Core、.NET 5+、.NET Standard 2.0+ では、既定状態で <Term>Shift-JIS</Term> や <Term>CP932</Term> が使えないことがあります。
+.NET Core、.NET 5 以降（.NET 8 など）では、何もしないと <Term>Shift-JIS</Term> や <Term>CP932</Term> が使えません。`Encoding.GetEncoding("shift_jis")` を呼ぶと、次の例外で止まります。
 
 ```text
 System.ArgumentException: 'shift_jis' is not a supported encoding name.
 ```
 
-VBA の `.bas`、`.cls`、`.frm`、古い Excel CSV、レガシー業務アプリの出力ファイルでは、今でも <Term>CP932</Term> がよく使われます。Office や <Term>VSTO</Term> 周辺の実務では避けて通れない場面があります。
+VBA の `.bas`、`.cls`、`.frm`、古い Excel の CSV、昔からある業務アプリの出力ファイルでは、今でも <Term>CP932</Term> がよく使われます。この記事では、アプリの起動時に1行足して <Term>CP932</Term> を使えるようにする方法と、VBA 用のファイルを書き出すときの注意点をまとめます。
+
+**この記事の前提**
+
+- 対象：C# で、VBA のエクスポートファイルや古い CSV など、<Term>CP932</Term> のファイルを読み書きしたい人
+- 必要なもの：.NET Core 3.0 以降、または .NET 5 以降の SDK。.NET Framework（4.x）だけで動くアプリは、もともと <Term>CP932</Term> が使えるので登録は要りません
+- 動かす場所：アプリの起動処理（Console なら `Main` の先頭、<Term>WPF</Term> なら `App.OnStartup`）
+- 確認した時期：2026年12月。.NET 11 の Console アプリで、下の使用例が動くことを確かめました
 
 ## こんな場面で使えます
 
 - VBA エクスポートファイルを C# で読み書きする
-- レガシー Excel CSV を <Term>Shift-JIS</Term> / <Term>CP932</Term> として扱う
+- 古い Excel CSV を <Term>Shift-JIS</Term> / <Term>CP932</Term> として扱う
 - .NET Core / .NET 5+ で `Encoding.GetEncoding(932)` が失敗する
-- UTF-8 と <Term>CP932</Term> が混在するファイルを読みたい
-- VBE インポート用に日本語コメントを文字化けさせず書き出したい
+- UTF-8 と <Term>CP932</Term> が混ざったファイル群を読みたい
+- VBE（VBA のエディタ）にインポートするファイルを、日本語コメントを文字化けさせずに書き出したい
+
+## なぜ使えないのか
+
+.NET Framework は Windows の文字コード表をそのまま使えたので、<Term>CP932</Term> も最初から使えました。一方、Windows 以外でも動く .NET Core 以降では、標準で使える文字コードを UTF-8 や UTF-16 などに絞っています。日本語の <Term>CP932</Term> のような古い文字コードは、`CodePagesEncodingProvider`（追加の文字コード表）を**自分で登録したときだけ**使えるようになります。
 
 ## 実装コード
 
-NuGet パッケージを追加します。
-
-```powershell
-Install-Package System.Text.Encoding.CodePages
-```
-
-アプリ起動時に 1 回だけ provider を登録します。
+アプリの起動時に1回だけ provider（文字コード表を提供する部品）を登録します。
 
 ```csharp
-private void ThisAddIn_Startup(object sender, System.EventArgs e)
-{
-    System.Text.Encoding.RegisterProvider(
-        System.Text.CodePagesEncodingProvider.Instance);
-}
+System.Text.Encoding.RegisterProvider(
+    System.Text.CodePagesEncodingProvider.Instance);
 ```
 
 登録後は、<Term>Shift-JIS</Term> や <Term>CP932</Term> を取得できます。
@@ -50,88 +53,128 @@ var sjis = System.Text.Encoding.GetEncoding("shift_jis");
 var cp932 = System.Text.Encoding.GetEncoding(932);
 ```
 
-読み書き用の小さな関数にしておくと再利用しやすくなります。
+.NET Core 3.0 以降・.NET 5 以降では `CodePagesEncodingProvider` は標準で入っているため、多くの場合パッケージの追加は要りません。.NET Standard 2.0 向けのライブラリなど、`CodePagesEncodingProvider` が見つからないとコンパイルエラーになる場合は、NuGet パッケージを追加します。
+
+```powershell
+dotnet add package System.Text.Encoding.CodePages
+```
+
+Visual Studio のパッケージ マネージャー コンソールなら `Install-Package System.Text.Encoding.CodePages` でも同じです。
+
+### 使用例（Console アプリでそのまま動く形）
+
+`dotnet new console` で作ったプロジェクトの `Program.cs` を、次の内容に置き換えて `dotnet run` で実行します。書き出すファイルの名前と中身は架空の例です。
 
 ```csharp
-public static string ReadCp932(string path)
+using System.Text;
+
+// 1) 登録前：Shift-JIS を取ろうとすると例外になる
+try
 {
-    var cp932 = Encoding.GetEncoding(932);
-    return File.ReadAllText(path, cp932);
+    Encoding.GetEncoding("shift_jis");
+    Console.WriteLine("登録前: 取得できた");
+}
+catch (Exception ex)
+{
+    Console.WriteLine("登録前: " + ex.GetType().Name);
 }
 
-public static void WriteCp932(string path, string text)
+// 2) アプリの最初で1回だけ登録する
+Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+
+var cp932 = Encoding.GetEncoding(932);
+Console.WriteLine("登録後: " + cp932.WebName + " / " + cp932.CodePage);
+
+// 3) VBA にインポートできる形（CP932・CRLF）で書いて、読み戻す
+string path = Path.Combine(Path.GetTempPath(), "Module1.bas");
+TextFileUtil.WriteForVbaImport(path,
+    "Attribute VB_Name = \"Module1\"\n' 売上を集計する\nSub Test()\nEnd Sub\n");
+
+byte[] bytes = File.ReadAllBytes(path);
+Console.WriteLine("2行目: " + TextFileUtil.DecodeBytes(bytes).Split("\r\n")[1]);
+
+static class TextFileUtil
 {
-    var cp932 = Encoding.GetEncoding(932);
-    File.WriteAllText(path, text, cp932);
+    // UTF-8 として読めなければ CP932 として読む
+    public static string DecodeBytes(byte[] bytes)
+    {
+        // BOM 付き UTF-8 なら、BOM を除いて UTF-8 として読む
+        if (bytes.Length >= 3 && bytes[0] == 0xEF && bytes[1] == 0xBB && bytes[2] == 0xBF)
+        {
+            return new UTF8Encoding(false).GetString(bytes, 3, bytes.Length - 3);
+        }
+
+        var strictUtf8 = new UTF8Encoding(
+            encoderShouldEmitUTF8Identifier: false,
+            throwOnInvalidBytes: true);
+        try
+        {
+            return strictUtf8.GetString(bytes);
+        }
+        catch (DecoderFallbackException)
+        {
+            return Encoding.GetEncoding(932).GetString(bytes);
+        }
+    }
+
+    // VBE インポート用：改行を CRLF にそろえ、CP932 で書く
+    public static void WriteForVbaImport(string path, string text)
+    {
+        var crlf = text.Replace("\r\n", "\n").Replace("\n", "\r\n");
+        File.WriteAllText(path, crlf, Encoding.GetEncoding(932));
+    }
 }
+```
+
+次のように表示されれば成功です。1行目で例外の種類が出て、登録後は `shift_jis / 932` が取れ、書き出した `.bas` の日本語コメントが読み戻せています。
+
+```text
+登録前: ArgumentException
+登録後: shift_jis / 932
+2行目: ' 売上を集計する
 ```
 
 ## 実装パターン
 
-UTF-8 と <Term>CP932</Term> が混在する環境では、UTF-8 を厳密に試し、失敗したら <Term>CP932</Term> にフォールバックする方式が実務向きです。
+### UTF-8 を厳密に試し、だめなら CP932 で読む
 
-```csharp
-public static string DecodeBytes(byte[] bytes)
-{
-    var utf8 = new UTF8Encoding(
-        encoderShouldEmitUTF8Identifier: false,
-        throwOnInvalidBytes: true);
+UTF-8 と <Term>CP932</Term> が混ざったファイル群を読むときは、上の `DecodeBytes` のように、UTF-8 として**厳密に**読んでみて、失敗したら <Term>CP932</Term> で読み直す方式が実務向きです。`throwOnInvalidBytes: true` にしておくと、UTF-8 としてありえないバイト列で例外になるので、それを合図に切り替えられます。
 
-    try
-    {
-        return utf8.GetString(bytes);
-    }
-    catch (DecoderFallbackException)
-    {
-        return Encoding.GetEncoding(932).GetString(bytes);
-    }
-}
-```
+BOM（ファイル先頭の `EF BB BF` の3バイト。UTF-8 であることを示す印）は先に調べて取り除きます。BOM を残したまま `GetString` すると、文字列の先頭に見えない文字（U+FEFF）が付いてしまいます。
 
-BOM 付き UTF-8 を先に判定したい場合は、先頭 3 バイトを確認します。
+### 書き出しは CP932 と CRLF をそろえる
 
-```csharp
-static bool HasUtf8Bom(byte[] bytes)
-{
-    return bytes.Length >= 3
-        && bytes[0] == 0xEF
-        && bytes[1] == 0xBB
-        && bytes[2] == 0xBF;
-}
-```
+日本語版 Windows の VBE は、インポートする `.bas` を <Term>CP932</Term> として読みます。UTF-8 で書き出すと、日本語のコメントや識別子が文字化けすることがあります。改行も CRLF にそろえておくと安全です。上の `WriteForVbaImport` は、LF だけ・CRLF が混ざった文字列のどちらでも CRLF に直してから書き出します。
 
 ## 設計のポイント
 
-`Encoding.RegisterProvider` は冪等です。複数回呼んでも通常は問題になりません。そのため、<Term>VSTO</Term> なら `ThisAddIn_Startup`、<Term>WPF</Term> なら `App.OnStartup`、Console なら `Main` の先頭で呼ぶ運用にしておくと安全です。
+`Encoding.RegisterProvider` は、同じ provider を2回以上登録しても問題になりません（この環境では2回呼んでもエラーにならないことを確かめました）。それでも、呼ぶ場所はアプリの入口1か所に決めておくと分かりやすくなります。Console なら `Main` の先頭、<Term>WPF</Term> なら `App.OnStartup` です。
 
-エンコーディング判定や読み書きは、画面や解析ロジックに直接散らさず、`TextEncodingUtil` のような小さなユーティリティにまとめると再利用しやすくなります。
+<Term>VSTO</Term> のアドインは通常 .NET Framework 4.x で動くため、`GetEncoding(932)` は登録しなくても使えます。VSTO と .NET 8 のツールで同じ共通コードを使い回すなら、`ThisAddIn_Startup` でも同じ1行を呼んでおくと、どちらでも同じように動きます（.NET Framework 4.6 以降で NuGet パッケージを入れた場合）。
+
+文字コードの判定や読み書きは、画面や解析の処理に直接散らさず、上の `TextFileUtil` のような小さなクラスにまとめると再利用しやすくなります。
 
 ## 注意点・ハマりポイント
 
-- `RegisterProvider` を呼ぶ前に `Encoding.GetEncoding(932)` を実行すると失敗する
-- VBA のエクスポートファイルは <Term>CP932</Term> のことが多い
+- `RegisterProvider` を呼ぶ前に `Encoding.GetEncoding(932)` を実行すると失敗する（名前で取ると `ArgumentException`、番号で取ると `NotSupportedException`）
+- VBA のエクスポートファイルは、日本語版 Windows では <Term>CP932</Term> のことが多い
 - VBE インポート用ファイルは CRLF 改行にしておく
-- UTF-8 と <Term>CP932</Term> の自動判定は完全ではないため、失敗時のフォールバック方針を決める
+- UTF-8 と <Term>CP932</Term> の自動判定は完全ではない。短い <Term>CP932</Term> の文字列が、たまたま正しい UTF-8 としても読めてしまうことがある。大事なファイルは、どちらの文字コードかを決めて読む
 - 書き出し時に UTF-8 にすると、VBE 側で日本語コメントや識別子が文字化けすることがある
 
-VBE インポート向けに書き出すなら、改行も合わせて整えます。
+## 使う場面／使わない場面
 
-```csharp
-public static void WriteForVbaImport(string path, string text)
-{
-    var crlf = text.Replace("\r\n", "\n").Replace("\n", "\r\n");
-    File.WriteAllText(path, crlf, Encoding.GetEncoding(932));
-}
-```
+- **使う場面**：.NET Core 3.0 以降・.NET 5 以降のアプリで、VBA のファイル、古い CSV、昔の業務システムの出力など、<Term>CP932</Term> のファイルを読み書きするとき
+- **使わない場面**：.NET Framework だけで動くアプリ（登録しなくても使えます）。また、新しく作るファイルの形式を自分で決められるなら、<Term>CP932</Term> ではなく UTF-8 にした方が、文字化けや判定の手間がありません
 
 ## 実際の活用事例
 
-VBA モジュールを C# 側で解析し、必要に応じて `.bas` として再出力するツールでは、読み込み時も書き込み時も <Term>CP932</Term> と CRLF を意識する必要があります。
+VBA モジュールを C# 側で解析し、必要に応じて `.bas` として書き出し直すツールでは、読み込みも書き込みも <Term>CP932</Term> と CRLF をそろえる必要があります。
 
-起動時に provider を登録し、ファイル I/O を共通関数に閉じ込めておくと、解析処理側は文字コードの細部を意識せずに済みます。
+起動時に provider を登録し、ファイルの読み書きを共通の関数に閉じ込めておくと、解析処理の側は文字コードの細かい違いを気にせずに済みます。
 
 ## まとめ
 
-.NET で <Term>Shift-JIS</Term> / <Term>CP932</Term> を扱うなら、まず `System.Text.Encoding.CodePages` を追加し、起動時に `Encoding.RegisterProvider(CodePagesEncodingProvider.Instance)` を呼びます。
+.NET Core 3.0 以降・.NET 5 以降で <Term>Shift-JIS</Term> / <Term>CP932</Term> を扱うなら、起動時に `Encoding.RegisterProvider(CodePagesEncodingProvider.Instance)` を1回呼びます。古い枠組みのライブラリでクラスが見つからないときだけ、`System.Text.Encoding.CodePages` パッケージを追加します。
 
-Office、VBA、古い業務ファイルを扱うアプリでは、この 1 行を初期化処理に入れておくだけで、文字化けや実行時例外の多くを避けられます。
+Office、VBA、古い業務ファイルを扱うアプリでは、この1行を初期化処理に入れ、書き出しは <Term>CP932</Term> と CRLF にそろえておくだけで、文字化けや実行時の例外の多くを避けられます。

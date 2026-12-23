@@ -5,15 +5,23 @@ slug: "wpf-custom-task-pane-focus"
 tags: ["VSTO", "WPF", "CustomTaskPane", "ElementHost", "Excel"]
 description: "VSTO アドインで WPF Window を表示すると Excel にフォーカスを奪われる問題を、CustomTaskPane と ElementHost で解決する実装パターンを紹介します。"
 date: "2026-05-09"
+updated: "2026-12-23"
 ---
 
 ## はじめに
 
 <Term>VSTO</Term> アドインから <Term>WPF</Term> Window を `Show()` で表示すると、見た目はウィンドウが出ていても、キーボード入力や矢印キーが Excel 側へ戻ってしまうことがあります。
 
-`Activate()`、`SetForegroundWindow`、`AttachThreadInput` などを組み合わせても、Office のフォーカス管理とぶつかると安定しません。`ShowDialog()` なら動くこともありますが、Excel 操作と並行できないため、実用上困る場面があります。
+`Activate()`、`SetForegroundWindow`、`AttachThreadInput`（どれもウィンドウを前面に出したり、キー入力の受け先を切り替えたりするための API）などを組み合わせても、Office のフォーカス管理とぶつかると安定しません。`ShowDialog()`（閉じるまでほかの操作ができない表示）なら動くこともありますが、Excel 操作と並行できないため、実用上困る場面があります。
 
-この問題は、<Term>WPF</Term> Window を独立ウィンドウとして出すのではなく、<Term>VSTO</Term> の <Term>CustomTaskPane</Term> に <Term>WPF</Term> UserControl を埋め込むことで解決しやすくなります。
+この問題は、<Term>WPF</Term> Window を独立ウィンドウとして出すのではなく、<Term>VSTO</Term> の <Term>CustomTaskPane</Term>（Office のタスクペイン。Excel の横に出る作業用のパネル）に <Term>WPF</Term> UserControl を埋め込むことで解決しやすくなります。
+
+**この記事の前提**
+
+- 対象：C# で Excel の <Term>VSTO</Term> アドインを作っていて、WPF の画面でキー入力が効かずに困っている人
+- 必要なもの：Visual Studio と、.NET Framework の VSTO アドインのプロジェクト。参照に `WindowsFormsIntegration`（`ElementHost` が入っている）、`System.Windows.Forms`、WPF の `PresentationCore`・`PresentationFramework`・`WindowsBase` を追加します
+- 動かす場所：ペイン用の WinForms の `UserControl` を新しく追加し、ペインの作成は `ThisAddIn` クラスに、ボタンの処理はリボンのクラスに書きます
+- 確認した時期：2026年5月の開発時に、Windows 版のデスクトップ Excel で確かめた結果です。フォーカスの不具合の出方は、Office の版や環境で変わります
 
 ## こんな場面で使えます
 
@@ -42,7 +50,7 @@ date: "2026-05-09"
 
 ## 実装コード
 
-WinForms 側のホストコントロールを用意します。
+WinForms 側のホストコントロールを用意します。プロジェクトに「ユーザー コントロール (Windows フォーム)」を `AddinTaskPaneHost` という名前で追加し、コードを次のようにします（`InitializeComponent` はデザイナーが作るメソッドです）。`MainView` は自分で作る WPF の `UserControl`、`IAddinHost` は後で出てくるコールバック用の interface です。
 
 ```csharp
 public partial class AddinTaskPaneHost : System.Windows.Forms.UserControl
@@ -66,7 +74,7 @@ public partial class AddinTaskPaneHost : System.Windows.Forms.UserControl
 }
 ```
 
-<Term>VSTO</Term> 側で `CustomTaskPane` を生成します。
+<Term>VSTO</Term> 側で `CustomTaskPane` を生成します。次のコードは `ThisAddIn` クラスの中に書きます。`HostImpl` は `IAddinHost` を実装したクラスで、WPF の画面から頼まれた処理（フォルダ選択や VBE を開く処理など）を Excel 側で行います。
 
 ```csharp
 private Microsoft.Office.Tools.CustomTaskPane _taskPane;
@@ -99,7 +107,7 @@ private static void SafeSet(System.Action action)
 }
 ```
 
-リボンのボタンから切り替えます。
+リボンのボタンから切り替えます。次はリボン XML の `onAction` から呼ぶ形です。リボンをビジュアルデザイナーで作った場合は、ボタンのクリックイベントに `Globals.ThisAddIn.ToggleTaskPane();` の1行を書きます。
 
 ```csharp
 public void OnToggleClick(Office.IRibbonControl control)
@@ -108,9 +116,11 @@ public void OnToggleClick(Office.IRibbonControl control)
 }
 ```
 
+ボタンを押してペインが浮いた状態で出て、中の TextBox に文字が入り、矢印キーで一覧の選択が動けば成功です。もう一度押すと隠れます。
+
 ## 設計のポイント
 
-`CustomTaskPane` は Office のメインウィンドウと同じフォーカス管理の中で扱われます。そのため、独立した <Term>WPF</Term> Window よりも、Excel とのキーボードフォーカス衝突が起きにくくなります。
+`CustomTaskPane` は、Office が自分の画面の一部として作って管理するパネルです。キー入力の受け渡しも Office の仕組みに乗るため、独立した <Term>WPF</Term> Window よりも、Excel とのキーボードフォーカス衝突が起きにくくなります（開発時の環境での観察です）。
 
 `MsoCTPDockPositionFloating` を使うと、見た目は独立ウィンドウに近くなります。ただし、内部的には Office のタスクペインとして管理されます。
 
@@ -130,7 +140,8 @@ public interface IAddinHost
 - <Term>VSTO</Term> プロジェクトに `WindowsFormsIntegration.dll` 参照が必要
 - `System.Windows.Forms` 参照も必要
 - `CustomTaskPane.Width` や `Height` はドック状態によって <Term>COM</Term> 例外を投げるため、設定は try-catch で守る
-- Floating のウィンドウ位置は `CustomTaskPane` API だけでは細かく制御できない
+- Floating のウィンドウ位置は `CustomTaskPane` API だけでは細かく制御できない（詳しくは [CustomTaskPane Floatingの位置制御には限界がある](/articles/vsto/custom-task-pane-floating-position-limit)）
+- `CustomTaskPanes.Add(control, title)` で作ったペインは、そのとき開いていた Excel のウィンドウに付きます。Excel 2013 以降はブックごとにウィンドウが分かれるため、別のブックに切り替えるとペインが見えないことがあります。ブックごとに出したい場合は、ウィンドウを指定する `Add` でウィンドウごとにペインを作ります
 - <Term>WPF</Term> 側を Window ではなく UserControl として作る
 - <Term>WPF</Term> UserControl が <Term>VSTO</Term> や <Term>COM</Term> に直接依存しないようにする
 
@@ -139,6 +150,12 @@ public interface IAddinHost
 VBA 解析や Excel 支援ツールのように、Excel を開いたまま横にツール画面を出したい場合に有効です。検索結果リスト、ツリー、コードビューアなどを <Term>WPF</Term> で作り、Excel 側の状態取得や VBE ジャンプだけを <Term>VSTO</Term> 側の host interface に任せます。
 
 これにより、UI は <Term>WPF</Term> として作り込める一方で、Office のフォーカス問題を避けられます。
+
+## 使う場面と向かない場面
+
+- **使う場面**：Excel の横に置いて使う補助パネル。浮かせた表示でも、位置やサイズに強いこだわりがない画面
+- **向かない場面**：通常のアプリのような大きな独立ウィンドウで、最大化や前回の位置での再表示が必要な画面。この場合は [VSTOでWPF UIを独立ウィンドウ表示するWinForms Form + ElementHostパターン](/articles/vsto/winforms-elementhost-wpf-window) の方が向きます
+- **向かない場面**：文字入力のない小さな確認画面。メッセージボックスや WinForms の Form で足ります
 
 ## まとめ
 

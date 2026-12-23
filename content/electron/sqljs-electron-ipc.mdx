@@ -5,27 +5,64 @@ slug: "sqljs-electron-ipc"
 tags: ["Electron", "sql.js", "IPC", "SQLite", "WebAssembly"]
 description: "ネイティブモジュール不要。sql.js（WebAssembly版SQLite）をレンダラーで動かし、ファイル永続化だけIPC経由でメインプロセスに任せる構成を解説します。"
 date: "2026-04-22"
+updated: "2026-12-23"
 ---
 
 ## はじめに
 
-<Term query="Electron アプリ">Electron アプリ</Term>でローカル DB を使いたい場合、<Term>SQLite</Term> が最有力候補になりますよね。しかし <Term>better-sqlite3</Term> などのネイティブ <Term query="Node.js モジュール">Node.js モジュール</Term>は、<Term>electron-rebuild</Term> の設定や <Term query="ABI 互換">ABI 互換</Term>の問題でビルド周りのトラブルが多いです。特に Windows 環境では、<Term>Visual C++ Build Tools</Term> の有無などが絡んで詰まることが少なくありません。
+<Term query="Electron アプリ">Electron アプリ</Term>でローカル DB を使いたい場合、<Term>SQLite</Term> が有力な候補になります。しかし <Term>better-sqlite3</Term> などのネイティブ <Term query="Node.js モジュール">Node.js モジュール</Term>（C++ で書かれ、使う環境に合わせてビルドが要る部品）は、<Term>electron-rebuild</Term> の設定や <Term query="ABI 互換">ABI 互換</Term>の問題で、ビルドまわりのトラブルが起きがちです。特に Windows では、<Term>Visual C++ Build Tools</Term> の有無などが絡んで詰まることが少なくありません。
 
-そこで採用したいのが **<Term>sql.js</Term>（<Term>WebAssembly</Term> 版 <Term>SQLite</Term>）** です。<Term>WebAssembly</Term> で動くためネイティブモジュールのビルドが不要で、ブラウザでも <Term query="Electron アプリ">Electron</Term> でも同一コードで動きます。`npm run dev` でブラウザ上でテストしながら開発し、本番は <Term query="Electron アプリ">Electron</Term> でファイルに永続化する——という構成が自然に作れます。
+そこで使いたいのが **<Term>sql.js</Term>（<Term>WebAssembly</Term> 版 <Term>SQLite</Term>）** です。<Term>WebAssembly</Term> で動くためネイティブモジュールのビルドが要らず、ブラウザでも <Term query="Electron アプリ">Electron</Term> でも同じコードで動きます。開発中はブラウザで動かして確かめ、本番は <Term query="Electron アプリ">Electron</Term> でファイルに保存する、という構成が自然に作れます。
 
-ファイルへの書き込みだけ <Term query="Electron アプリ">Electron</Term> の <Term>IPC</Term>（プロセス間通信）経由でメインプロセスに委譲することで、**セキュリティを保ちながらローカル DB の永続化を実現**します。
+この記事では、ファイルへの読み書きだけを <Term query="Electron アプリ">Electron</Term> の <Term>IPC</Term>（プロセス間通信）でメインプロセスに任せ、画面側（レンダラー）からは Node.js の機能を直接使わせない形で、ローカル DB を保存する方法をまとめます。
+
+**この記事の前提**
+
+- 対象：Electron で、サーバーを使わない1人用のデスクトップアプリを作っていて、データを SQLite で持ちたい人
+- 必要なもの：Electron と sql.js（`npm install electron sql.js`）。画面は Vite などでビルドして `dist/` に出力する想定です
+- 動かす場所：`main.cjs`（メインプロセス）、`preload.cjs`（橋渡し）、`dist/` の中の HTML と JavaScript（画面側）
+- 確認した時期：2026年12月。Electron 41 と sql.js 1.14 で、開発中の起動（パッケージ前）で DB がファイルに保存され、次の起動で読み戻せることを確かめました
 
 ## こんな場面で使えます
 
-- インストール不要・サーバ不要・単一ユーザーのデスクトップアプリが欲しい
+- インストール不要・サーバ不要・1人で使うデスクトップアプリが欲しい
 - <Term>better-sqlite3</Term> のビルドでハマりたくない
-- 開発中はブラウザで動かしてテストし、本番は <Term query="Electron アプリ">Electron</Term> でファイル保存したい
-- CSV や ZIP などの任意ファイル入出力も同じ <Term>IPC</Term> パターンで対応したい
-- アプリのアップデート時に DB データが消えないようにしたい
+- 開発中はブラウザで動かして確かめ、本番は <Term query="Electron アプリ">Electron</Term> でファイル保存したい
+- CSV の読み込みや DB のバックアップなど、ほかのファイル操作も同じ <Term>IPC</Term> の形でそろえたい
+- アプリを新しい版に入れ替えても、DB のデータが消えないようにしたい
+
+## 全体の構成
+
+sql.js の DB は、画面側のメモリの中で動きます。ファイルに書くときだけ、DB 全体をバイト列（`Uint8Array`）にして、preload を通してメインプロセスに渡します。
+
+<figure>
+  <img src="/articles/electron/sqljs-electron-ipc/architecture.png" alt="レンダラーの sql.js が DB をメモリ上で扱い、保存時は preload の electronAPI を通してメインプロセスの ipcMain に渡し、メインプロセスが data/database.db に書く構成図。ブラウザで動かすときは localStorage に保存する" />
+  <figcaption>画面側（レンダラー）は Node.js を使えません。ファイルの読み書きは、preload が用意した <code>window.electronAPI</code> を通して、メインプロセスに頼みます。ブラウザで動かすときは、ファイルの代わりに localStorage に保存します。</figcaption>
+</figure>
+
+| 場所 | 役割 |
+|---|---|
+| レンダラー（画面側） | sql.js で SQL を実行する。保存時は `db.export()` で DB 全体をバイト列にする |
+| preload | レンダラーに `window.electronAPI` を用意し、決まった命令だけをメインプロセスへ渡す |
+| メインプロセス | `ipcMain.handle` で命令を受け、`fs` でファイルを読み書きする |
 
 ## 実装コード
 
-### preload.cjs — IPC ブリッジの定義
+フォルダ構成は次の形です。`dist/` は Vite の出力先です。Vite なら `sql-wasm.js` と `sql-wasm.wasm`（`node_modules/sql.js/dist/` にあります）を `public/` に置くと、ビルド時に `dist/` へそのままコピーされます。
+
+```text
+my-app/
+  package.json        … "main": "main.cjs"
+  main.cjs
+  preload.cjs
+  dist/
+    index.html
+    sql-wasm.js
+    sql-wasm.wasm
+    （画面の JavaScript）
+```
+
+### preload.cjs — IPC の橋渡しを定義する
 
 ```javascript
 const { contextBridge, ipcRenderer } = require('electron');
@@ -38,36 +75,55 @@ contextBridge.exposeInMainWorld('electronAPI', {
 });
 ```
 
-`contextBridge.exposeInMainWorld` でレンダラーから `window.electronAPI` としてアクセスできるようにします。`contextIsolation: true` を前提とした安全な設計です。
+`contextBridge.exposeInMainWorld` で、レンダラーから `window.electronAPI` として呼べるようにします。`contextIsolation: true`（画面側とpreloadの実行環境を分ける設定）を前提とした書き方です。
 
-### main.cjs — ファイル IO ハンドラの実装
+### main.cjs — ウィンドウとファイル読み書きの処理
 
 ```javascript
 const { app, BrowserWindow, ipcMain, dialog } = require('electron');
 const path = require('path');
 const fs = require('fs');
 
+let mainWindow = null;
+
 const getDbPath = () => {
-  // 本番: exe 隣の data/、開発: プロジェクトルートの data/
-  const isPackaged = app.isPackaged;
-  const basePath = isPackaged ? path.dirname(process.execPath) : app.getAppPath();
+  // 本番（パッケージ後）: exe の隣の data/、開発中: プロジェクト直下の data/
+  const basePath = app.isPackaged ? path.dirname(process.execPath) : app.getAppPath();
   const dataDir = path.join(basePath, 'data');
   if (!fs.existsSync(dataDir)) fs.mkdirSync(dataDir, { recursive: true });
   return path.join(dataDir, 'database.db');
 };
 
+function createWindow() {
+  mainWindow = new BrowserWindow({
+    width: 1280,
+    height: 800,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.cjs'),
+      nodeIntegration: false,
+      contextIsolation: true
+    }
+  });
+  mainWindow.loadFile(path.join(__dirname, 'dist', 'index.html'));
+}
+
 app.whenReady().then(() => {
+  // DB ファイルを読む（無ければ null）
   ipcMain.handle('read-db', async () => {
     const dbPath = getDbPath();
     return fs.existsSync(dbPath) ? fs.readFileSync(dbPath) : null;
   });
 
+  // DB ファイルを書く。一時ファイルに書いてから置き換え、書き込み途中で落ちても元のファイルを壊さない
   ipcMain.handle('write-db', async (event, uint8Array) => {
-    fs.writeFileSync(getDbPath(), Buffer.from(uint8Array));
+    const dbPath = getDbPath();
+    const tmpPath = dbPath + '.tmp';
+    fs.writeFileSync(tmpPath, Buffer.from(uint8Array));
+    fs.renameSync(tmpPath, dbPath);
     return true;
   });
 
-  // 任意ファイル保存（CSV, ZIP 等）
+  // 任意のファイルを保存（CSV、DB のバックアップなど）
   ipcMain.handle('save-file', async (event, uint8Array, options) => {
     const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, options);
     if (!canceled && filePath) {
@@ -77,7 +133,7 @@ app.whenReady().then(() => {
     return false;
   });
 
-  // 任意ファイル読込
+  // 任意のテキストファイルを読む（UTF-8 の CSV など）
   ipcMain.handle('import-file', async (event, options) => {
     const { canceled, filePaths } = await dialog.showOpenDialog(mainWindow, options);
     if (!canceled && filePaths.length > 0) {
@@ -86,24 +142,30 @@ app.whenReady().then(() => {
     }
     return null;
   });
+
+  createWindow();
 });
+
+app.on('window-all-closed', () => app.quit());
 ```
+
+`import-file` は中身を UTF-8 の文字列として返すので、CSV などのテキスト専用です。ZIP や画像のようなバイナリを読みたい場合は、`'utf-8'` を外して `Buffer` のまま返す別のハンドラを用意します。
 
 ### レンダラー側 — DBManager クラス
 
 ```javascript
-// public/ に sql-wasm.wasm と sql-wasm.js を配置しておく
+// sql-wasm.js と sql-wasm.wasm を index.html と同じフォルダ（dist/）に置いておく
 class DBManager {
   async init() {
     this.SQL = await window.initSqlJs({ locateFile: f => `./${f}` });
 
     let uInt8Array = null;
     if (window.electronAPI) {
-      // Electron 経由: ファイルシステムから直接読込
+      // Electron: メインプロセス経由でファイルから読む
       const buffer = await window.electronAPI.readDB();
       if (buffer) uInt8Array = new Uint8Array(buffer);
     } else {
-      // ブラウザフォールバック: localStorage から
+      // ブラウザ（開発中の確認用）: localStorage から読む
       const saved = localStorage.getItem('app_db');
       if (saved) uInt8Array = Uint8Array.from(atob(saved), c => c.charCodeAt(0));
     }
@@ -113,12 +175,12 @@ class DBManager {
       : new this.SQL.Database();
   }
 
-  save() {
+  async save() {
     const binaryData = this.db.export();
     if (window.electronAPI) {
-      window.electronAPI.writeDB(binaryData);
+      await window.electronAPI.writeDB(binaryData);
     } else {
-      // ブラウザは base64 エンコード（チャンク分割で100KB超に対応）
+      // ブラウザは base64 にして localStorage へ（32KB ずつ変換して、大きな DB でも落ちないようにする）
       let binary = '';
       const chunkSize = 0x8000;
       for (let i = 0; i < binaryData.length; i += chunkSize) {
@@ -130,56 +192,98 @@ class DBManager {
 }
 ```
 
-### BrowserWindow の設定（preload を読ませる）
+`save()` は `async` にして、書き込みが終わるまで待てるようにしています。保存の直後にアプリを閉じる処理があるときは、`await dbm.save()` のように待ってから閉じます。
 
-```javascript
-mainWindow = new BrowserWindow({
-  width: 1280,
-  height: 800,
-  webPreferences: {
-    preload: path.join(__dirname, 'preload.cjs'),
-    nodeIntegration: false,
-    contextIsolation: true
-  }
-});
-mainWindow.loadFile(path.join(__dirname, 'dist', 'index.html'));
+### 使用例 — 起動するたびにメモが1件増える画面
+
+`dist/index.html` と `dist/app.js` を次の内容にすると、上の3つのファイルと合わせて動きます（`DBManager` は `dist/db-manager.js` に保存します）。Vite を使わずに試すときは、`sql-wasm.js` と `sql-wasm.wasm` を `node_modules/sql.js/dist/` から `dist/` に手でコピーします。
+
+```html
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'wasm-unsafe-eval'">
+  <title>sql.js + Electron</title>
+</head>
+<body>
+  <p id="result">読み込み中…</p>
+  <script src="./sql-wasm.js"></script>
+  <script src="./db-manager.js"></script>
+  <script src="./app.js"></script>
+</body>
+</html>
 ```
 
-### electron-builder 設定（package.json）
+```javascript
+// dist/app.js
+(async () => {
+  const dbm = new DBManager();
+  await dbm.init();
+  dbm.db.run('CREATE TABLE IF NOT EXISTS memo (id INTEGER PRIMARY KEY, body TEXT)');
+  dbm.db.run('INSERT INTO memo (body) VALUES (?)', ['テストのメモ']);
+  await dbm.save();
+
+  const count = dbm.db.exec('SELECT COUNT(*) FROM memo')[0].values[0][0];
+  document.getElementById('result').textContent = `memo の件数: ${count}`;
+})();
+```
+
+プロジェクトのフォルダで `npx electron .` を実行します。1回目は画面に「memo の件数: 1」と出て、プロジェクト直下に `data/database.db` ができます。いったん閉じてもう一度起動すると「memo の件数: 2」になります。件数が増えていれば、DB がファイルに保存され、次の起動で読み戻せています。
+
+`Content-Security-Policy` の `'wasm-unsafe-eval'` は、ページで <Term>WebAssembly</Term> を動かすことを許す指定です。CSP を書くときにこれを入れ忘れると、sql.js の読み込みで止まります。
+
+### electron-builder の設定（package.json）
 
 ```json
 {
   "build": {
-    "files": ["dist/**/*", "main.cjs", "preload.cjs", "lib/**/*"],
-    "extraResources": [{ "from": "public/sql-wasm.wasm", "to": "sql-wasm.wasm" }]
+    "files": ["dist/**/*", "main.cjs", "preload.cjs"]
   }
 }
 ```
+
+`sql-wasm.wasm` は `dist/` に入っているので、`dist/**/*` でパッケージに含まれます。メインプロセスから読むフォルダがほかにあれば、`files` に足します。
+
+`extraResources` で `sql-wasm.wasm` を `resources/` に別置きする方法もありますが、その場合は上の `locateFile`（index.html と同じフォルダを見る指定）のままでは見つからないため、読み込む場所も合わせて変える必要があります。どちらの方法でも、パッケージした exe で一度起動して確かめてください。
 
 ## 使い方・カスタマイズ
 
 **複数 DB ファイルの切り替え**
 
-`getDbPath()` の引数にファイル名を渡せるよう拡張すれば、顧客ごとに DB ファイルを分離する構成も容易です。
+`getDbPath()` の引数にファイル名を渡せるようにすれば、用途ごとに DB ファイルを分ける構成にもできます。
 
 **DB バックアップ**
 
-`save-file` ハンドラに `db.export()` の結果を渡すだけで、`.db` ファイルをユーザー指定の場所にそのままコピーできます。バイナリ完全コピーなので復元も簡単です。
+`saveFile` に `db.export()` の結果を渡すだけで、`.db` ファイルを利用者が選んだ場所にそのまま保存できます。中身は SQLite のファイルそのものなので、元に戻すときは `data/database.db` と置き換えるだけです。
+
+```javascript
+await window.electronAPI.saveFile(dbm.db.export(), {
+  defaultPath: 'backup.db',
+  filters: [{ name: 'SQLite', extensions: ['db'] }]
+});
+```
 
 ## 注意点・ハマりポイント
 
-- **DB ファイルは exe の外に置く**: `data/database.db` を exe 内の `resources/` に置くと、アプリ更新時に DB ごと上書きされます。`path.dirname(process.execPath)` で exe の隣に配置するのが正解です。
-- **開発・本番の自動切替**: `app.isPackaged` が `false`（開発時）は `app.getAppPath()`、`true`（本番）は `path.dirname(process.execPath)` で切り替えます。パスをハードコードしないようにしてください。
-- **`nodeIntegration: false` は必須**: セキュリティ上、レンダラーから直接 Node.js API を呼ぶのは避けてください。<Term>IPC</Term> 経由に限定することで、<Term>XSS</Term> 攻撃からファイルシステムを守れます。
-- **ブラウザフォールバックの <Term>base64</Term> エンコード**: <Term>localStorage</Term> 経由の場合、DB が 100KB を超えると `String.fromCharCode.apply` でスタックオーバーフローが起きます。32KB チャンク分割エンコードを使ってください（コード内に実装済み）。
-- **sql-wasm.wasm の配置**: `extraResources` で wasm ファイルをパッケージに含めないと、本番 exe で SQL が動きません。ビルド設定の確認を忘れずに。
+- **DB ファイルはアプリ本体のフォルダの外に置く**: `database.db` をアプリ本体（`resources/` の中）に置くと、新しい版に入れ替えたときに DB ごと上書きされます。この記事では、ZIP で配ってフォルダごと置く「インストール不要」の配り方を想定し、exe の隣の `data/` に置いています。
+- **配り方によっては exe の隣に書けない**: インストーラーで `Program Files` に入れると、普通のユーザーには書き込み権限がありません。electron-builder の portable 形式では、`process.execPath` が一時的に展開されたフォルダを指します（exe の場所は環境変数 `PORTABLE_EXECUTABLE_DIR` で分かります）。こうした配り方では、`app.getPath('userData')`（ユーザーごとのアプリ用フォルダ）に置くのが一般的です。
+- **開発中と本番の自動切り替え**: `app.isPackaged` が `false`（開発中）のときは `app.getAppPath()`、`true`（パッケージ後）のときは `path.dirname(process.execPath)` を使います。パスを直接書き込まないようにします。
+- **`nodeIntegration: false` と `contextIsolation: true` にする**: 画面側から Node.js の機能を直接呼べないようにし、ファイル操作は preload に用意した決まった命令だけに絞ります。こうしておくと、万一画面に悪意のあるスクリプトが入り込んでも（<Term>XSS</Term>）、任意のファイルを読み書きされる危険を小さくできます。ただし、用意した命令（`writeDB` など）は呼ばれてしまうので、命令の数は必要なものだけにします。
+- **ブラウザで動かすときの <Term>base64</Term> 変換**: <Term>localStorage</Term> に保存するとき、DB が 100KB 余り（Chrome では約 12 万バイト）を超えると、一気に `String.fromCharCode.apply` で変換する書き方はスタックオーバーフローで落ちます。上のコードのように 32KB ずつ分けて変換します。また <Term>localStorage</Term> の容量は 5MB 前後なので、ブラウザでの保存は開発中の確認用と考えます。
+- **`sql-wasm.wasm` の置き場所**: `locateFile` で指定した場所に wasm ファイルが無いと、`initSqlJs` が失敗して SQL が動きません。Vite で `dist/` に出力するときは、`vite.config` の `base` を `'./'` にしておくと、`file://` で開いたときもファイルを相対パスで読めます。
+
+## 使う場面／使わない場面
+
+- **使う場面**：1人で使うデスクトップアプリで、データが数十 MB 程度までのとき。ネイティブモジュールのビルドを避けたいとき
+- **使わない場面**：DB がとても大きいときや、こまめに保存するとき。sql.js は DB 全体をメモリに載せ、保存のたびに全体を書き出すので、大きくなるほど重くなります。複数の人やプロセスが同じ DB を同時に書く場合も向きません。その場合は <Term>better-sqlite3</Term> などのネイティブ版や、サーバー側の DB を検討します
 
 ## 実際の活用事例
 
-このテクニックは、お客様からご依頼いただいた業務系デスクトップアプリ開発案件で実際に活用したノウハウです。守秘義務の都合から詳細は伏せますが、<Term>better-sqlite3</Term> のビルドトラブルを完全に回避しながら、業務データをローカル `.db` ファイルに永続化しました。開発時はブラウザ上でテストし、本番は <Term query="Electron アプリ">Electron</Term> でファイルに書き込む二重対応の構成が、開発体験を大きく向上させています。
+業務用のデスクトップアプリで、この構成を使いました。<Term>better-sqlite3</Term> のビルドトラブルを避けながら、業務データをローカルの `.db` ファイルに保存しています。開発中はブラウザで画面を確かめ、本番は <Term query="Electron アプリ">Electron</Term> でファイルに書く、という2通りの動かし方ができるため、画面の手直しを素早く確かめられます。
 
 ## まとめ
 
-- <Term>sql.js</Term>（<Term>WebAssembly</Term>）で **ネイティブモジュール不要のローカル <Term>SQLite</Term>** を実現
-- ファイル IO のみ <Term>IPC</Term> でメインプロセスに委譲し、**`contextIsolation: true` の安全設計**を維持
-- `app.isPackaged` で開発・本番の DB パスを自動切替し、**アップデート時に DB が消えない**構成にする
+- <Term>sql.js</Term>（<Term>WebAssembly</Term>）なら、**ネイティブモジュールなしでローカルの <Term>SQLite</Term>** が使える
+- ファイルの読み書きだけを <Term>IPC</Term> でメインプロセスに任せ、**`contextIsolation: true` の安全な設定**を保つ
+- `app.isPackaged` で開発中と本番の DB の場所を切り替え、DB をアプリ本体の外に置いて、**入れ替え時に DB が消えない**ようにする

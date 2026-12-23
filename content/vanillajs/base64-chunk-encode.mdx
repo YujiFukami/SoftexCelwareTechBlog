@@ -3,31 +3,53 @@ title: "Uint8Arrayを安全にbase64エンコードしてlocalStorageに保存�
 category: "vanillajs"
 slug: "base64-chunk-encode"
 tags: ["JavaScript", "base64", "localStorage", "sql.js", "バイナリ"]
-description: "100KB超のUint8Arrayをbtoapに渡すとスタックオーバーフローが起きます。32KBチャンク分割でエンコードする安全なパターンを解説します。"
+description: "大きなUint8ArrayをString.fromCharCode.applyで一気に文字列にすると、約12万バイトを超えたあたりでスタックオーバーフローが起きます。32KBずつ分けて変換する安全なパターンと、localStorageの容量の注意点を解説します。"
 date: "2026-04-22"
+updated: "2026-12-23"
 ---
 
 ## はじめに
 
-`Uint8Array` を <Term>base64</Term> に変換して `localStorage` に保存したい場面は意外と多いですよね。<Term>sql.js</Term> の <Term>SQLite</Term> バイナリ、PDF.js の読み込みデータ、<Term>WebAssembly</Term> のスナップショットなど、用途はさまざまです。
+`Uint8Array`（バイト列）を <Term>base64</Term>（バイト列を英数字と記号だけの文字列にする方式）に変換して、`localStorage` に保存したい場面は意外と多くあります。<Term>sql.js</Term> の <Term>SQLite</Term> データベース、画像のバイナリ、<Term>WebAssembly</Term> の状態のスナップショットなどです。
 
-しかし、一般的に紹介されているコードには落とし穴があります。
+しかし、よく紹介されているコードには落とし穴があります。
 
 ```javascript
 const base64 = btoa(String.fromCharCode.apply(null, binaryData));
 ```
 
-このコードは配列が **100KB を超えた時点で "Maximum call stack size exceeded"** というエラーで突然落ちます。`String.fromCharCode.apply(null, hugeArray)` は配列の要素全てを関数引数として展開するため、V8 エンジンの引数上限（約 65,000〜120,000 個）を超えるとスタックが溢れます。
+このコードは、データが大きくなると **"Maximum call stack size exceeded"** というエラーで突然落ちます。`String.fromCharCode.apply(null, 配列)` は、配列の要素を全部「関数の引数」として渡すためです。引数を置く場所（スタック）には上限があり、要素が多すぎるとあふれます。
 
-開発中は小さなデータで動いていたのに、本番のデータ量になった途端に壊れる——という典型的なバグです。解決策は単純で、**32KB ずつ分割してエンコードを繰り返す** だけです。
+開発中の小さなデータでは動いていたのに、実際のデータ量になった途端に壊れる、という典型的なバグです。解決策は単純で、**32KB ずつ分けて変換を繰り返す**だけです。
+
+**この記事の前提**
+
+- 対象：ブラウザの JavaScript で、バイナリデータを文字列にして `localStorage` に保存したい人
+- 必要な知識：`Uint8Array` と `localStorage` の基本
+- 動かす場所：ブラウザの JavaScript（ページのスクリプトや開発者ツールのコンソール）
+- 確認した時期：2026年12月。デスクトップ版 Chrome 159（ヘッドレス）と Node.js 24 で確かめました。あふれる境目はブラウザや版で変わります
+
+## どこで落ちるのか
+
+この環境（Chrome 159 と Node.js 24）で、0 だけが入った `Uint8Array` を `String.fromCharCode.apply` に渡すと、次のようになりました。
+
+| 要素数（バイト数） | 結果 |
+|---|---|
+| 65,536 | 成功 |
+| 100,000 | 成功 |
+| 120,000 | 成功 |
+| 125,000 | `RangeError: Maximum call stack size exceeded` |
+| 200,000 | `RangeError: Maximum call stack size exceeded` |
+
+つまり、この環境では約12万バイト（約120KB）が境目でした。<Term>SQLite</Term> のデータベースは、データが少し増えただけでこの大きさを超えます。
 
 ## こんな場面で使えます
 
-- <Term>sql.js</Term> や <Term>IndexedDB</Term> が使えない環境でバイナリデータを <Term>localStorage</Term> にキャッシュしたい
-- PDF.js・<Term>Canvas</Term> などで生成した画像バイナリをブラウザストレージに保存したい
-- <Term>WebAssembly</Term> モジュールの実行状態をスナップショットとして保存したい
-- <Term query="Electron アプリ">Electron</Term> アプリのブラウザフォールバック経由で DB を保存したい
-- バイナリ→<Term>base64</Term> の変換を既存コードに安全に追加したい
+- <Term>IndexedDB</Term> を使わずに、<Term>sql.js</Term> のデータベースを <Term>localStorage</Term> にとっておきたい
+- <Term>Canvas</Term> などで作った画像のバイナリを、ブラウザに保存したい
+- <Term>WebAssembly</Term> モジュールの状態をスナップショットとして保存したい
+- <Term query="Electron アプリ">Electron</Term> アプリを開発中にブラウザで動かすとき、ファイルの代わりに DB を保存したい
+- バイナリ→<Term>base64</Term> の変換を、既存のコードに安全に追加したい
 
 ## 実装コード
 
@@ -44,7 +66,7 @@ function uint8ToBase64(binaryData) {
 }
 ```
 
-各チャンクは 32,768 バイト以内なので、`apply` の引数展開によるスタック溢れが起きません。`subarray()` はビューを返すだけでコピーを作らないため、メモリ効率も良好です。
+一度に渡す要素は 32,768 個以内なので、`apply` の引数でスタックがあふれません。`subarray()` は元のデータを指す「窓」（ビュー）を返すだけで、データをコピーしないため、メモリの無駄もありません。
 
 ### デコード（base64 → Uint8Array）
 
@@ -52,38 +74,92 @@ function uint8ToBase64(binaryData) {
 const uInt8Array = Uint8Array.from(atob(base64), c => c.charCodeAt(0));
 ```
 
-読み込み側は従来のコードのままで動きます。エンコード方式を変えても既存の保存データはそのまま読み込めるため、**移行時に再エクスポートは不要** です。
+読み込み側は、よくある書き方のままで動きます。分けて変換しても出てくる <Term>base64</Term> の文字列は一気に変換したときと同じなので、**すでに保存されているデータもそのまま読めます**。
 
-### localStorage への保存・読み込みの全体像
+### 使用例（HTML ファイルでそのまま動く形）
 
-```javascript
-// 保存
-function saveToLocalStorage(key, binaryData) {
-  const base64 = uint8ToBase64(binaryData);
-  localStorage.setItem(key, base64);
+次の内容を `base64-test.html` などの名前で保存し、Chrome で開きます。200KB の架空のデータを作り、保存して読み戻します。
+
+```html
+<!DOCTYPE html>
+<html lang="ja">
+<body>
+<pre id="out"></pre>
+<script>
+const log = s => document.getElementById('out').textContent += s + '\n';
+
+function uint8ToBase64(binaryData) {
+  let binary = '';
+  const chunkSize = 0x8000; // 32768バイト
+  for (let i = 0; i < binaryData.length; i += chunkSize) {
+    binary += String.fromCharCode.apply(null, binaryData.subarray(i, i + chunkSize));
+  }
+  return btoa(binary);
 }
 
-// 読み込み
+// 保存：入りきらないときは false を返す
+function saveToLocalStorage(key, binaryData) {
+  try {
+    localStorage.setItem(key, uint8ToBase64(binaryData));
+    return true;
+  } catch (e) {
+    if (e.name === 'QuotaExceededError') return false;
+    throw e;
+  }
+}
+
+// 読み込み：保存が無ければ null を返す
 function loadFromLocalStorage(key) {
   const saved = localStorage.getItem(key);
-  if (!saved) return null;
+  if (saved === null) return null;
   return Uint8Array.from(atob(saved), c => c.charCodeAt(0));
 }
+
+// 200KB の架空のデータを作って、保存→読み戻し
+const data = new Uint8Array(200 * 1024);
+for (let i = 0; i < data.length; i++) data[i] = (i * 31) & 255;
+
+log('保存: ' + saveToLocalStorage('demo_bin', data));
+const back = loadFromLocalStorage('demo_bin');
+log('読み込み: ' + back.length + ' バイト / 元と同じ: ' + back.every((v, i) => v === data[i]));
+</script>
+</body>
+</html>
+```
+
+画面に次のように出れば成功です。分けずに `String.fromCharCode.apply` を一気に呼ぶ書き方だと、同じ 200KB で「保存」の前に `RangeError` で止まります。
+
+```text
+保存: true
+読み込み: 204800 バイト / 元と同じ: true
 ```
 
 ## 使い方・カスタマイズ
 
 **チャンクサイズの調整**
 
-`0x8000`（32,768）は経験則上の安全圏です。1〜32,768 の範囲であれば問題なく動作します。より小さくすれば安全側に振れますが、ループ回数が増えるため速度が若干落ちます。特別な理由がなければ `0x8000` で問題ありません。
+`0x8000`（32,768）は、多くの環境で十分に余裕のある大きさとして使われている値です。小さくすればより安全側になりますが、ループの回数が増えて少し遅くなります。特別な理由がなければ `0x8000` のままで問題ありません。
 
-**大容量データの代替手段**
+**localStorage の容量に注意**
 
-数 MB を超えるデータを扱う場合は、<Term>localStorage</Term> ではなく <Term>IndexedDB</Term> を検討してください。<Term>IndexedDB</Term> はバイナリをそのまま保存できるため、<Term>base64</Term> 変換のオーバーヘッドがありません。どうしても <Term>localStorage</Term> に保存したい場合のみ、このパターンを採用します。
+<Term>localStorage</Term> に入るのは、1つのサイト（オリジン）あたりおよそ 5MB 前後です（ブラウザによって違います）。<Term>base64</Term> にすると大きさが約 1.33 倍になるため、元のデータは数 MB が限度です。この環境の Chrome では、3MB のデータは保存でき、4MB のデータは `QuotaExceededError` で保存できませんでした。上の使用例のように、入りきらないときの扱いを決めておきます。
 
-**高速な読み込みが必要な場合**
+**大きなデータは IndexedDB へ**
 
-`atob()` + `Uint8Array.from()` が遅い場合は、`fetch` 経由の方法が高速なケースがあります。
+MB 単位のデータを扱う場合は、<Term>localStorage</Term> ではなく <Term>IndexedDB</Term> を検討してください。<Term>IndexedDB</Term> は `Uint8Array` をそのまま保存できるので、<Term>base64</Term> への変換が要らず、容量もずっと大きく取れます。
+
+**新しいブラウザなら toBase64() も使える**
+
+2025年以降の主なブラウザ（Chrome 140 以降、Firefox 133 以降、Safari 18.2 以降）では、`Uint8Array` に `toBase64()` と `Uint8Array.fromBase64()` が追加されています。この環境の Chrome 159 では、`data.toBase64()` が上の `uint8ToBase64(data)` と同じ文字列を返しました。古いブラウザや Node.js でも動かす必要がなければ、こちらの方が簡単です。
+
+```javascript
+const base64 = data.toBase64();
+const back = Uint8Array.fromBase64(base64);
+```
+
+**読み込みを速くしたい場合**
+
+`atob()` と `Uint8Array.from()` の組み合わせが遅いと感じる場合は、`fetch` で data URL を読む方法が速いことがあります。ただし、ページの CSP（読み込んでよい先を決める設定）で data URL の読み込みが禁止されていると使えません。
 
 ```javascript
 const response = await fetch('data:application/octet-stream;base64,' + base64);
@@ -93,17 +169,22 @@ const uInt8Array = new Uint8Array(buffer);
 
 ## 注意点・ハマりポイント
 
-- **`apply` の引数上限は実装依存**: V8 では約 65,000〜120,000 個で溢れますが、環境によって異なります。100KB を境に「動いたり落ちたり」する不安定な挙動が典型的なシグネチャです。
-- **`btoa()` 自体に上限はない**: `btoa` は文字列長の制限がほぼなく（実装依存で数 MB 級まで通る）、ボトルネックは `apply` の展開にあります。
-- **同じ問題は他の `apply` パターンでも起きる**: `String.fromCodePoint.apply()`、`Math.max.apply()`、`Array.push.apply()` など、大きな配列を `apply` に渡す箇所は全て同様のリスクがあります。
-- **`subarray()` はビュー**: `slice()` と異なりコピーを作らないため高速ですが、元の `Uint8Array` が GC される前に処理を完了する必要があります。
+- **`apply` で渡せる引数の数は環境しだい**: この環境では約12万個が境目でしたが、ブラウザや版、そのときのスタックの使い方で変わります。境目の近くでは「動いたり落ちたり」して原因に気づきにくいので、最初から分けて変換しておきます。
+- **原因は `btoa()` ではなく `apply`**: `btoa()` 自体は数 MB の文字列でも変換できます。あふれるのは、`apply` で大量の引数を渡す部分です。
+- **同じ問題はほかの書き方でも起きる**: `String.fromCodePoint.apply()`、`Math.max.apply()`、`Array.prototype.push.apply()`、スプレッド構文の `Math.max(...大きな配列)` など、大きな配列を引数に展開する書き方は、どれも同じ理由で落ちることがあります。
+- **`subarray()` は元のデータとつながっている**: `slice()` と違ってコピーを作らないので速い反面、変換の途中で元の `Uint8Array` を書き換えると、その変更が結果に混ざります。変換中は元のデータを書き換えないようにします。
+
+## 使う場面／使わない場面
+
+- **使う場面**：1MB 程度までのバイナリを、手軽に <Term>localStorage</Term> にとっておきたいとき。古いブラウザでも動かしたいとき
+- **使わない場面**：数 MB を超えるデータや、こまめに保存するデータ。<Term>localStorage</Term> の容量に入りきらず、保存のたびに全体を変換するので重くなります。<Term>IndexedDB</Term> に `Uint8Array` のまま保存する方が向いています
 
 ## 実際の活用事例
 
-このテクニックは、お客様からご依頼いただいた業務系アプリ開発案件で実際に活用したノウハウです。守秘義務の都合から詳細は伏せますが、<Term>sql.js</Term> の <Term>SQLite</Term> DB をブラウザ版で <Term>localStorage</Term> にキャッシュする際、DB が 100KB を超えた時点でこの問題が発生しました。<Term query="Electron アプリ">Electron</Term> 版は <Term>IPC</Term> 経路でバイナリを直接ファイルに書き込むため影響はありませんが、ブラウザフォールバック経路ではチャンク分割に切り替えることで、数 MB 規模の DB でも安定して動作するようになっています。
+<Term>sql.js</Term> の <Term>SQLite</Term> データベースを使う業務アプリで、開発中にブラウザで動かすときだけ DB を <Term>localStorage</Term> に保存していました。DB が 100KB を超えたあたりで保存が落ちるようになり、原因がこの `apply` でした。変換を分けて行うように直したところ、<Term>localStorage</Term> の容量に収まる範囲では安定して保存できるようになりました。<Term query="Electron アプリ">Electron</Term> 版は <Term>IPC</Term>（プロセス間通信）でバイナリをそのままファイルに書くため、この問題は起きません。
 
 ## まとめ
 
-- `String.fromCharCode.apply(null, largeArray)` は 100KB 超でスタックオーバーフローになる
-- 32KB チャンク分割でループするだけで解決でき、**既存データとの互換性も維持される**
-- 大容量データの本命は <Term>IndexedDB</Term>。**<Term>localStorage</Term> への保存はこのパターン限定で採用**する
+- `String.fromCharCode.apply(null, 大きな配列)` は、この環境では約12万バイトを超えるとスタックオーバーフローになる
+- 32KB ずつ分けて変換するだけで解決でき、**すでに保存したデータとの互換性も保たれる**
+- <Term>localStorage</Term> は 5MB 前後が上限で、<Term>base64</Term> にすると約 1.33 倍になる。大きなデータは <Term>IndexedDB</Term> に保存する

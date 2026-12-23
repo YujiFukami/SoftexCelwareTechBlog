@@ -5,6 +5,7 @@ slug: "winforms-elementhost-wpf-window"
 tags: ["VSTO", "WPF", "WinForms", "ElementHost", "Excel"]
 description: "VSTOアドインでExcelと並行操作できるWPF UIを出すために、WinForms FormへElementHostでWPF UserControlを載せる実装パターンを解説します。"
 date: "2026-05-13"
+updated: "2026-12-23"
 ---
 
 ## はじめに
@@ -13,9 +14,16 @@ date: "2026-05-13"
 
 ただし、<Term>WPF</Term> Windowをそのまま `Show()` すると、Excel側のフォーカス管理とぶつかり、TextBoxに文字が入らない、Tabキーが効かない、といった問題が起きることがあります。
 
-一方、<Term>CustomTaskPane</Term> のFloating表示はキーボード入力は安定しやすいものの、位置やサイズをExcelが後から上書きすることがあります。
+一方、<Term>CustomTaskPane</Term>（Officeのタスクペイン）をFloating表示（Excelから切り離して浮かせた表示）にすると、キーボード入力は安定しやすいものの、位置やサイズをExcelが後から上書きすることがあります。
 
-このような場合に実用的なのが、**<Term>WinForms Form</Term>を独立ウィンドウとして表示し、その中に<Term>ElementHost</Term>で<Term>WPF UserControl</Term>を載せる構成**です。
+このような場合に実用的なのが、**<Term>WinForms Form</Term>を独立ウィンドウとして表示し、その中に<Term>ElementHost</Term>で<Term>WPF UserControl</Term>を載せる構成**です。`ElementHost`は、WinFormsの画面の中にWPFの画面を埋め込むための部品です。この記事では、フォームのクラス、Excelを持ち主にした表示、位置とサイズの保存と復元までのコードを紹介します。
+
+**この記事の前提**
+
+- 対象：C#でExcelの<Term>VSTO</Term>アドインを作っていて、WPFで作った大きめの画面をExcelと並べて使いたい人
+- 必要なもの：Visual Studioと、.NET FrameworkのVSTOアドインのプロジェクト。参照に`WindowsFormsIntegration`（`ElementHost`が入っている）、`System.Windows.Forms`、WPFの`PresentationCore`・`PresentationFramework`・`WindowsBase`を追加します
+- 動かす場所：フォームは新しいクラスとして追加し、表示と位置の保存は`ThisAddIn`クラスに書きます。リボンのボタンから呼び出します
+- 確認した時期：2026年5月の開発時に、Windows版のデスクトップExcelで確かめた結果です。フォーカスの不具合の出方は、Officeの版や環境で変わります
 
 ## こんな場面で使えます
 
@@ -44,13 +52,13 @@ date: "2026-05-13"
   実際の画面
 ```
 
-ポイントは、<Term>WPF</Term> Windowを直接出さず、<Term>WPF</Term>画面を<Term>UserControl</Term>として作ることです。<Term>WinForms Form</Term>の中に <Term>ElementHost</Term> で載せると、<Term>WinForms</Term>側の入力ブリッジが効き、Office環境でもキーボード入力が安定しやすくなります。
+ポイントは、<Term>WPF</Term> Windowを直接出さず、<Term>WPF</Term>画面を<Term>UserControl</Term>として作ることです。<Term>WinForms Form</Term>の中に <Term>ElementHost</Term> で載せると、<Term>WinForms</Term>側の入力ブリッジ（WinFormsが受け取ったキー入力を、中のWPFの部品へ渡す仕組み）が効き、Office環境でもキーボード入力が安定しやすくなります。
 
 ## 実装コード
 
 ### WinForms Formを作る
 
-まず、<Term>WPF UserControl</Term>を受け取り、<Term>ElementHost</Term> に載せるFormを作ります。
+まず、<Term>WPF UserControl</Term>を受け取り、<Term>ElementHost</Term> に載せるFormを作ります。`MyWpfView`は、自分で作るWPFの`UserControl`です（プロジェクトに「ユーザー コントロール (WPF)」を追加して作ります）。
 
 ```csharp
 using System;
@@ -178,6 +186,18 @@ private IntPtr GetExcelMainWindowHandle()
 
 `Form.Show(new Win32WindowWrapper(excelHwnd))` とすることで、Excelの上に表示され、Excel終了時にも一緒に閉じられる自然な挙動になります。ここでは <Term>IWin32Window</Term> を使ってExcel側の<Term>ウィンドウハンドル</Term>をFormのownerとして渡しています。
 
+`ApplyFormGeometry`は、保存しておいた位置とサイズをフォームに戻すメソッドです（自分で用意します。中身は後の「位置とサイズを保存する」を参照）。最初は空のメソッドにしておいても動きます。
+
+`ToggleToolWindow`は、リボンのボタンから呼びます。リボン（ビジュアルデザイナー）のボタンのクリックイベントに、次の1行を書きます。
+
+```csharp
+Globals.ThisAddIn.ToggleToolWindow();
+```
+
+ボタンを押して1200×800のウィンドウがExcelの手前に出て、中のTextBoxに文字が入り、Tabキーで次の部品へ移れれば成功です。もう一度押すと隠れ、さらに押すと前の状態のまま再び表示されます。
+
+Excelを終了するときは、隠したままのフォームも`Close()`と`Dispose()`で片付けます。終了時の扱いは、[Excel終了後もプロセスが残る場合のVBE COM参照解放](/articles/vsto/vsto-excel-process-remains-vbe-com-release)で詳しく説明しています。
+
 ## 位置とサイズを保存する
 
 独立ウィンドウとして使うなら、前回の位置とサイズを復元できると便利です。保存時は、最大化中のサイズではなく `RestoreBounds` を使うのがポイントです。
@@ -209,7 +229,11 @@ private void SaveFormGeometry()
 }
 ```
 
-復元時は、モニタ構成が変わっている可能性も考えます。保存された位置が現在の画面外なら、Excelのあるモニタの中央へ出すようにします。
+`RestoreBounds`は、最大化や最小化をする前の、通常表示のときの位置とサイズです。最大化中の`Size`を保存すると、次に開いたときに画面いっぱいの大きさで通常表示になってしまうため、こちらを使います。
+
+保存先は、`Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData)`で取れるフォルダの下にアドイン用のフォルダを作り、x・y・w・hを小さなテキストやJSONで書く形が手軽です。
+
+復元時は、モニタ構成が変わっている可能性も考えます。たとえば、ノートPCを外部モニタにつないで使っていたときの位置を保存し、モニタを外して開くと、フォームが見えない場所に出てしまいます。保存された位置が現在の画面外なら、Excelのあるモニタの中央へ出すようにします。画面外かどうかは、保存した四角形が`Screen.AllScreens`のどれかの`WorkingArea`と重なるかで判定できます。
 
 ```csharp
 private void CenterForm()
@@ -253,13 +277,21 @@ private void CenterForm()
 - 最大化中に位置保存する場合は `RestoreBounds` を使う
 - 保存位置の復元では、画面外に出ないようにモニタ判定を入れる
 
+## 使う場面と向かない場面
+
+- **使う場面**：ツリー・一覧・エディタなどを並べる大きな画面を、Excelと並べて操作したいとき。最大化や、前回の位置での再表示が欲しいとき
+- **向かない場面**：Excelの右端や下端にくっつけて常に出しておく補助パネル。この場合は、Office公式の<Term>CustomTaskPane</Term>をドック表示で使う方が手軽です（[VSTO + WPF のキーボードフォーカス問題を CustomTaskPane で解決する](/articles/vsto/wpf-custom-task-pane-focus)）
+- **向かない場面**：文字入力のない小さな確認画面。WinFormsのFormやメッセージボックスだけで足ります
+
+3つの方式の比べ方は、[VSTOアドインで独立UIを出す3つのホスティングパターン](/articles/vsto/vsto-independent-form-hosting-patterns)にまとめています。
+
 ## 実際の活用事例
 
 Excel VBAプロジェクトの解析・参照可視化アドインでは、コードツリー、モジュール一覧、コードビューア、検索結果などを大きな画面で扱う必要があります。
 
-当初は <Term>CustomTaskPane</Term> をFloating表示していましたが、位置やサイズがExcel側に上書きされる問題がありました。<Term>WPF</Term> Window直接表示も試しましたが、キーボード入力が安定しませんでした。
+開発時の環境では、<Term>CustomTaskPane</Term> をFloating表示にすると位置やサイズがExcel側に上書きされ、<Term>WPF</Term> Windowの直接表示ではキーボード入力が安定しませんでした（2026年5月）。
 
-最終的に、<Term>WinForms Form</Term> + <Term>ElementHost</Term> + <Term>WPF UserControl</Term>構成へ切り替えることで、Excelと並行操作しながら、最大化やリサイズも自然に使える画面にできました。
+<Term>WinForms Form</Term> + <Term>ElementHost</Term> + <Term>WPF UserControl</Term>構成にすると、Excelと並行操作しながら、最大化やリサイズも自然に使える画面になりました。
 
 関連する開発事例:
 
