@@ -63,7 +63,11 @@ export default function KaisoInstallDnaPage() {
             <>出てきた窓の一番上の行の終わりに「64 ビット」か「32 ビット」と書いてあります。</>,
           ]}
         />
-        <KaisoPhotoPending what="［Excel のバージョン情報］の窓（一番上の行の「64 ビット」に赤枠）" />
+        <KaisoImage
+          src="/tools/kaiso/images/dna-bitness.png"
+          alt="Excel のバージョン情報の窓。一番上の行の終わりに「64 ビット」と書いてある"
+          caption="［ファイル］→［アカウント］→［Excel のバージョン情報］で出る窓。この例は 64 ビットの Excel です。"
+        />
       </KaisoSection>
 
       <KaisoSection id="download" title="STEP 2：ダウンロードする">
@@ -126,7 +130,11 @@ export default function KaisoInstallDnaPage() {
           ]}
         />
         <KaisoPhotoPending what="［Excel アドイン］の窓（［参照］と、足された階層化フォームのチェックに赤枠）" />
-        <KaisoPhotoPending what={`リボンの「${dna.tabName}」タブ`} />
+        <KaisoImage
+          src="/tools/kaiso/images/dna-ribbon.png"
+          alt="リボンに「階層化」タブと「階層化 DNA」タブが並び、「階層化 DNA」タブを選んだところ"
+          caption={`「${dna.tabName}」タブが出れば入れ終わりです。この例は VSTO 版も入れている PC なので、「${vsto.tabName}」タブも並んでいます。`}
+        />
       </KaisoSection>
 
       <KaisoSection id="update" title="更新">
