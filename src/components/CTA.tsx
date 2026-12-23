@@ -9,7 +9,8 @@ export default function CTA() {
         「こんなことできる？」というご相談だけでもお気軽にどうぞ。
       </p>
       <a
-        href="https://www.softex-celware.com/"
+        href="https://www.softex-celware.com/?utm_source=tech_blog&utm_medium=article_cta&utm_campaign=consult"
+        data-cta="article_consult"
         target="_blank"
         rel="noopener noreferrer"
         className="inline-block text-sm text-white bg-blue-600 hover:bg-blue-700 px-5 py-2 rounded transition-colors"

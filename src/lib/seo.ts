@@ -15,3 +15,7 @@ export const DEFAULT_OG_IMAGE = {
 };
 
 export const TWITTER_CARD = "summary_large_image";
+
+// Google アナリティクス（GA4）の測定 ID。空のときは計測タグを出さない。
+export const GA_MEASUREMENT_ID =
+  process.env.NEXT_PUBLIC_GA_MEASUREMENT_ID ?? "";
