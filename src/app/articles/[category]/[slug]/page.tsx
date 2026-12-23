@@ -213,7 +213,7 @@ export default async function ArticlePage({ params }: Props) {
         )}
 
       {/* CTA */}
-      <CTA />
+      <CTA category={meta.category} tags={meta.tags} />
     </div>
   );
 }

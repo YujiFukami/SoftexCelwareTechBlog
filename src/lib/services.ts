@@ -4,8 +4,8 @@
 export const CONTACT_URL = "https://www.softex-celware.com/contact-3";
 export const FLOW_URL = "https://www.softex-celware.com/取引の流れ";
 
-export function contactHref(campaign: string): string {
-  return `${CONTACT_URL}?utm_source=tech_blog&utm_medium=service_page&utm_campaign=${campaign}`;
+export function contactHref(campaign: string, medium = "service_page"): string {
+  return `${CONTACT_URL}?utm_source=tech_blog&utm_medium=${medium}&utm_campaign=${campaign}`;
 }
 
 export type ServiceFaq = { q: string; a: string };
