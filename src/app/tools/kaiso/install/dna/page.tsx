@@ -125,14 +125,14 @@ export default function KaisoInstallDnaPage() {
           steps={[
             <>Excel の［開発］タブ →［Excel アドイン］を押します（［ファイル］→［オプション］→［アドイン］→ 下の「管理」で［Excel アドイン］を選んで［設定］でも同じ窓が出ます）。</>,
             <>［参照］を押し、STEP 2 で置いた xll ファイルを選んで［OK］を押します。</>,
-            <>一覧に階層化フォームが足され、チェックが付いていることを確かめて［OK］を押します。</>,
+            <>一覧に「{dna.tabName}」が足され、チェックが付いていることを確かめて［OK］を押します。</>,
             <>リボンに「{dna.tabName}」タブが出れば、入れ終わりです。次からは Excel を起動すると自動で読み込まれます。</>,
           ]}
         />
         <KaisoImage
           src="/tools/kaiso/images/dna-addins.png"
           alt="アドインの窓。右に［OK］［キャンセル］［参照］［オートメーション］のボタン、左に有効なアドインの一覧"
-          caption="［参照］で xll ファイルを選ぶと、左の一覧に階層化フォームが足されます（写真の一覧はぼかしています）。"
+          caption="［参照］で xll ファイルを選ぶと、左の一覧に「階層化 DNA」が足されます（写真の一覧はぼかしています）。"
         />
         <KaisoImage
           src="/tools/kaiso/images/dna-ribbon.png"
@@ -162,7 +162,7 @@ export default function KaisoInstallDnaPage() {
       <KaisoSection id="uninstall" title="外し方">
         <KaisoSteps
           steps={[
-            <>Excel の［開発］タブ →［Excel アドイン］で、階層化フォームのチェックを外して［OK］を押します。</>,
+            <>Excel の［開発］タブ →［Excel アドイン］で、「{dna.tabName}」のチェックを外して［OK］を押します。</>,
             <>Excel を閉じてから、xll ファイルを消します。</>,
           ]}
         />
