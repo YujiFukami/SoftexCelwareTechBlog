@@ -9,6 +9,7 @@ import {
   KaisoSteps,
 } from "@/components/KaisoToolNav";
 import { editions } from "@/lib/kaisoEditions";
+import { KaisoDnaStatus } from "@/components/KaisoDnaStatus";
 
 const dna = editions.dna;
 const vsto = editions.vsto;
@@ -70,6 +71,7 @@ export default function KaisoInstallDnaPage() {
       </KaisoSection>
 
       <KaisoSection id="download" title="STEP 2：ダウンロードする">
+        <KaisoDnaStatus />
         <p>
           <a href={dna.downloadUrl} target="_blank" rel="noopener noreferrer" className="text-blue-700 underline">
             配布ページ（{dna.longName}）

@@ -172,3 +172,22 @@ export function editionsForPage(pathname: string): EditionId[] | undefined {
   const f = editionFeatures.find((x) => x.href === path);
   return f ? editionsOf(f) : undefined;
 }
+
+/**
+ * DNA 版の動作確認の状況（1 か所だけで持つ）。
+ * 確かめが済んだ環境は notYet から tested へ移し、asOf の日付を直す。
+ * notYet が空になると、案内の枠は「確認済み」の短い書き方に変わる（components/KaisoDnaStatus.tsx）。
+ * 配布ページ（IKI-Kaiso-VSTO の dna/）にも同じ文がある。直すときは ●E3-8 とそろえる。
+ */
+export const dnaTestStatus: {
+  asOf: string;
+  tested: string[];
+  notYet: string[];
+} = {
+  asOf: "2026年12月23日",
+  tested: ["Windows 11", "64 ビットの Excel（Microsoft 365）", "VSTO 版と一緒に入れた状態"],
+  notYet: ["VSTO 版を入れていない PC", "32 ビットの Excel"],
+};
+
+/** 動作の報告を受けるページ（ブログの中。GAS の URL は書かない） */
+export const kaisoReportHref = "/tools/kaiso/features/feedback";

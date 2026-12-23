@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { KaisoGuidePage, KaisoNote, KaisoSection } from "@/components/KaisoToolNav";
+import { KaisoDnaStatus } from "@/components/KaisoDnaStatus";
 import { EditionBadges } from "@/components/KaisoEditionBadges";
 import {
   editionFeatures,
@@ -78,6 +79,7 @@ export default function KaisoEditionsPage() {
             );
           })}
         </div>
+        <KaisoDnaStatus />
         <p className="text-sm">
           入れ方は{" "}
           <Link href="/tools/kaiso/install" className="text-blue-700 underline">
