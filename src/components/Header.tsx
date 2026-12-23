@@ -61,14 +61,12 @@ export default function Header() {
               />
             </svg>
           </Link>
-          <a
-            href="https://www.softex-celware.com/"
-            target="_blank"
-            rel="noopener noreferrer"
+          <Link
+            href="/services"
             className="text-sm text-white bg-blue-600 hover:bg-blue-700 px-4 py-1.5 rounded transition-colors"
           >
             開発のご依頼
-          </a>
+          </Link>
         </nav>
 
         <button
@@ -120,14 +118,13 @@ export default function Header() {
           >
             検索
           </Link>
-          <a
-            href="https://www.softex-celware.com/"
-            target="_blank"
-            rel="noopener noreferrer"
+          <Link
+            href="/services"
             className="block text-sm text-blue-600 font-medium"
+            onClick={() => setMenuOpen(false)}
           >
             開発のご依頼 &rarr;
-          </a>
+          </Link>
         </nav>
       )}
     </header>

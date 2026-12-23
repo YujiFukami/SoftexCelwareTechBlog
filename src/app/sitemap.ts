@@ -1,6 +1,7 @@
 import type { MetadataRoute } from "next";
 import { getAllArticles, getCategories } from "@/lib/articles";
 import { getAllCases } from "@/lib/cases";
+import { getAllServices } from "@/lib/services";
 import { getAllTerms } from "@/lib/terms";
 
 const BASE_URL = "https://tech.softex-celware.com";
@@ -67,6 +68,16 @@ export default function sitemap(): MetadataRoute.Sitemap {
       changeFrequency: "monthly",
       priority: 0.7,
     },
+    {
+      url: `${BASE_URL}/services`,
+      changeFrequency: "monthly",
+      priority: 0.9,
+    },
+    ...getAllServices().map((service) => ({
+      url: `${BASE_URL}/services/${service.slug}`,
+      changeFrequency: "monthly" as const,
+      priority: 0.8,
+    })),
     {
       url: `${BASE_URL}/tools`,
       changeFrequency: "monthly",
