@@ -5,13 +5,21 @@ slug: "onboarding-localstorage"
 tags: ["React", "UI", "オンボーディング", "localStorage", "UX"]
 description: "初回利用時だけガイドモーダルを表示し、次回以降は抑制するパターン。localStorage制御。"
 date: "2026-04-16"
+updated: "2026-12-23"
 ---
 
 ## はじめに
 
 アプリを初めて使うユーザーに「ここをタップすると設定が変更できますよ」のようなガイドを表示したいことがありますよね。
 
-でも毎回表示されると邪魔になります。「初回だけ表示して、次回以降は表示しない」をどう実現するか？答えは `localStorage` です。ユーザーの操作状態をブラウザに保存して、表示の有無を制御します。
+でも毎回表示されると邪魔になります。「初回だけ表示して、次回以降は表示しない」をどう実現するか？答えは <Term>localStorage</Term> です。「もう見た」という印をブラウザに保存しておき、その印があるかどうかで表示を切り替えます。このように、初めての人に使い方を案内する画面を「オンボーディング」と呼びます。
+
+**この記事の前提**
+
+- 対象：React（Next.js の App Router を含む）で、初回だけ出す案内モーダルを作りたい人
+- 必要なもの：React 18 以降。例の見た目は Tailwind CSS のクラスで書いています（使っていない場合は、クラス名を自分の CSS に置き換えます）
+- 動かす場所：ブラウザで動くコンポーネント（Next.js では先頭に `'use client'` を書いたファイル）
+- 確認した時期：2026年12月
 
 ## こんな場面で使えます
 
@@ -24,13 +32,17 @@ date: "2026-04-16"
 
 ### 表示制御ロジック
 
+「出勤」ボタンを初めて押したときに、案内を出す例です。
+
 ```tsx
+const STORAGE_KEY = 'app-onboarded-clock-in'
+
 const [showOnboarding, setShowOnboarding] = useState(false)
 const [dontShowAgain, setDontShowAgain] = useState(false)
 
 // 表示判定（初回操作時に呼ぶ）
 const triggerOnboarding = () => {
-  if (!localStorage.getItem('rakulog-onboarded')) {
+  if (!localStorage.getItem(STORAGE_KEY)) {
     setShowOnboarding(true)
   }
 }
@@ -38,11 +50,13 @@ const triggerOnboarding = () => {
 // 閉じる処理
 const closeOnboarding = () => {
   if (dontShowAgain) {
-    localStorage.setItem('rakulog-onboarded', '1')
+    localStorage.setItem(STORAGE_KEY, '1')
   }
   setShowOnboarding(false)
 }
 ```
+
+印は「キーがあるかどうか」だけで判定しているので、保存する値は `'1'` でなくても構いません。
 
 ### モーダルUI
 
@@ -92,6 +106,106 @@ const closeOnboarding = () => {
 )}
 ```
 
+### 完全な例（コンポーネント1つ）
+
+上の2つを1つのコンポーネントにまとめたものです。Next.js の App Router なら `components/ClockInButton.tsx` として保存し、ページから `<ClockInButton />` で使います。
+
+```tsx
+'use client'
+
+import { useState } from 'react'
+import Link from 'next/link'
+
+const STORAGE_KEY = 'app-onboarded-clock-in'
+
+// 保存が禁止されたブラウザ設定などで localStorage が使えなくても、止まらないようにする
+function hasOnboarded(): boolean {
+  try {
+    return localStorage.getItem(STORAGE_KEY) !== null
+  } catch {
+    return false
+  }
+}
+function markOnboarded() {
+  try {
+    localStorage.setItem(STORAGE_KEY, '1')
+  } catch {
+    // 保存できなくても、そのまま続ける（次回また表示されるだけ）
+  }
+}
+
+export default function ClockInButton() {
+  const [showOnboarding, setShowOnboarding] = useState(false)
+  const [dontShowAgain, setDontShowAgain] = useState(false)
+
+  const handleClockIn = () => {
+    // ここで本来の出勤処理を行う
+    if (!hasOnboarded()) setShowOnboarding(true)
+  }
+
+  const closeOnboarding = () => {
+    if (dontShowAgain) markOnboarded()
+    setShowOnboarding(false)
+  }
+
+  return (
+    <>
+      <button
+        onClick={handleClockIn}
+        className="px-4 py-2 bg-blue-600 text-white rounded-lg"
+      >
+        出勤
+      </button>
+
+      {showOnboarding && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/40 px-4">
+          <div className="bg-white rounded-xl shadow-xl p-6 max-w-sm w-full space-y-4">
+            <div>
+              <h3 className="text-base font-semibold text-gray-800">はじめての操作です！</h3>
+              <p className="text-sm text-gray-600 mt-1">
+                出勤時の開始作業名は、設定画面から変更できます。
+              </p>
+            </div>
+
+            <Link
+              href="/settings"
+              onClick={closeOnboarding}
+              className="flex items-center justify-center w-full py-2 bg-blue-600 text-white rounded-lg text-sm font-medium"
+            >
+              設定を開く
+            </Link>
+
+            <label className="flex items-center gap-2 cursor-pointer">
+              <input
+                type="checkbox"
+                checked={dontShowAgain}
+                onChange={(e) => setDontShowAgain(e.target.checked)}
+                className="accent-blue-600"
+              />
+              <span className="text-xs text-gray-500">次回以降は表示しない</span>
+            </label>
+
+            <button
+              onClick={closeOnboarding}
+              className="w-full py-2 border border-gray-200 text-gray-600 rounded-lg text-sm"
+            >
+              閉じる
+            </button>
+          </div>
+        </div>
+      )}
+    </>
+  )
+}
+```
+
+動きの確かめ方は次の通りです。
+
+1. 「出勤」を押すと、案内のモーダルが出る
+2. チェックを入れずに「閉じる」→ もう一度「出勤」を押すと、また出る
+3. 「次回以降は表示しない」にチェックを入れて「閉じる」→ 再読み込みしてから「出勤」を押しても、もう出ない
+4. 最初からやり直すときは、ブラウザの開発者ツールで「Application → Local Storage」を開き、`app-onboarded-clock-in` を消す
+
 ## 使い方・カスタマイズ
 
 ### 機能ごとにキーを分ける
@@ -106,6 +220,8 @@ localStorage.getItem('app-onboarded-clock-in')
 localStorage.getItem('app-onboarded-report')
 ```
 
+同じドメインで別のアプリも動かしている場合は、キーの先頭にアプリ名を付けると、ほかのアプリとぶつかりません。
+
 ### 表示タイミングの選択肢
 
 | 方式 | 適するケース |
@@ -114,18 +230,33 @@ localStorage.getItem('app-onboarded-report')
 | 初回操作時に表示 | 特定機能の使い方ガイド |
 | 何度でも手動表示 | ヘルプボタンからアクセス |
 
+「初回のみ自動表示」にするときは、画面を開いたときに判定します。`localStorage` はブラウザにしかないので、`useEffect` の中で読みます。
+
+```tsx
+useEffect(() => {
+  if (!hasOnboarded()) setShowOnboarding(true)
+}, [])
+```
+
 ## 注意点・ハマりポイント
 
-- **「次回以降表示しない」は閉じる時に保存**: チェックしただけでは保存されません。閉じるボタンを押した時に保存するのがポイントです（誤操作防止）
-- **<Term>localStorage</Term>はブラウザ固有**: 別のブラウザやシークレットモードでは再表示されます
-- **SSR環境での注意**: <Term>Next.js</Term>ではサーバーサイドで `localStorage` にアクセスできません。`useEffect` 内でのみ使用してください
+- **「次回以降表示しない」は閉じる時に保存**: チェックしただけでは保存されません。閉じるボタンを押した時に保存するのがポイントです（誤ってチェックしても、外せば保存されない）
+- **<Term>localStorage</Term>はブラウザ固有**: 別のブラウザやシークレットモードでは再表示されます。端末をまたいで「見た」ことを覚えたい場合は、ユーザー情報としてサーバー側に保存します
+- **SSR環境での注意**: <Term>Next.js</Term>では、コンポーネントがサーバーでも一度描画されます。サーバーには `localStorage` がないので、描画の途中（コンポーネントの本体）で読むとエラーになります。クリックなどのイベント処理の中か、`useEffect` の中で読みます
+- **使えない環境への備え**: ブラウザの設定で保存が禁止されていると、`localStorage` の読み書きでエラーが出ることがあります。完全な例のように `try` / `catch` で囲むと、止まらずに済みます
+
+## 使う場面／使わない場面
+
+- 使う：見なくても困らない案内や、新機能のお知らせのように、もう一度出てもユーザーが困らないもの
+- 使わない：利用規約への同意など、「確かに見た」ことを記録しておく必要があるもの。消されたり端末が変わったりすると記録が消えるので、サーバー側に保存します
 
 ## 実際の活用事例
 
-このテクニックは、作業時間管理Webアプリ「[らくログタスク](https://rakulog-app.vercel.app)」で実際に使用しています。初回出勤時に「出勤時の開始作業名は設定画面から変更できます」というガイドを表示し、設定画面への導線ボタンを用意しています。「次回以降は表示しない」チェックで2回目以降は自動的に非表示になります。
+このテクニックは、作業時間管理Webアプリ「[らくログタスク](https://rakulog-app.vercel.app)」で使用しています。初回出勤時に「出勤時の開始作業名は設定画面から変更できます」というガイドを表示し、設定画面への導線ボタンを用意しています。「次回以降は表示しない」チェックで2回目以降は自動的に非表示になります。
 
 ## まとめ
 
 - `localStorage` のキー有無で **初回だけの表示制御** が簡単に実現できる
 - 「次回以降表示しない」チェックボックスで **ユーザーに選択権** を渡す
 - キーを機能ごとに分ければ、複数のオンボーディングも管理可能
+- Next.js では、`localStorage` はイベント処理か `useEffect` の中で読む

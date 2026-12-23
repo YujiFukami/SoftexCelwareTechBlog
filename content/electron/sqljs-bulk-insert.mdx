@@ -5,23 +5,31 @@ slug: "sqljs-bulk-insert"
 tags: ["Electron", "sql.js", "SQLite", "パフォーマンス", "バルクINSERT"]
 description: "ループ内でsave()を呼び続けるO(n²)設計が数百行で破綻する問題を、生APIで書き込んで末尾で1回だけsaveする方式に変えて劇的に高速化します。"
 date: "2026-04-22"
+updated: "2026-12-23"
 ---
 
 ## はじめに
 
-<Term>sql.js</Term> を使った <Term query="Electron アプリ">Electron アプリ</Term>で CSV の一括取込み機能を実装すると、少量のデータでは問題なく動いても、数百行・数千行になった途端に「Maximum call stack size exceeded」が出たり、処理が終わらなかったりする経験はありますよね。
+<Term>sql.js</Term> を使った <Term query="Electron アプリ">Electron アプリ</Term>で CSV の一括取込み機能を作ると、数十行なら問題なく動くのに、数千行になった途端に処理が終わらなくなることがあります。
 
-原因のほとんどは、DBManager のような薄いラッパーを作った際に「`run()` の中で毎回 `save()` を呼ぶ」設計になっていることです。N 行のデータを取り込む場合、DB のエクスポートとファイル書き込みが N 回走る **O(n²) の設計**になってしまいます。
+原因の多くは、DB を扱う薄いラッパー（この記事では DBManager と呼びます）の `run()` が、**1 件書くたびに `save()` で DB 全体をファイルへ書き出す**作りになっていることです。N 行を取り込むと、だんだん大きくなる DB の書き出しが N 回走るため、かかる時間は行数の 2 乗に近い勢い（O(n²)）で増えます。
 
-解決策は単純です。ループ内では**生の <Term>sql.js</Term> API を直接呼んで save をスキップ**し、全件処理が終わってから**1 回だけ save** する。それだけで「数分かかっていた処理が 1 秒未満」に変わります。
+解決策は単純です。ループの中では**ラッパーを通さず sql.js の API を直接呼んで save を飛ばし**、全件が終わってから**1 回だけ save** します。これで書き出しは 1 回になり、時間は行数にほぼ比例する（O(n)）程度に収まります。
+
+**この記事の前提**
+
+- 対象：sql.js（ブラウザや Electron で動く <Term>SQLite</Term>）で DB をメモリに持ち、変更のたびにファイルや <Term>localStorage</Term> へ保存しているアプリを作っている人
+- 想定する構成：DBManager が sql.js の `Database` を `this.db` として持ち、`run()` の中で `save()`（`db.export()` で DB 全体をバイト列にして保存）を呼ぶ形
+- 動かす場所：DB を持っているプロセス（Electron のレンダラーなど）の JavaScript。下の検証用コードは Node.js で動きます
+- 確認した時期：2026年12月（sql.js 1.17.0、Node.js 24）
 
 ## こんな場面で使えます
 
 - <Term>sql.js</Term> + <Term query="Electron アプリ">Electron</Term> 構成で CSV・TSV の一括取込み機能を実装している
 - DBManager のような薄いラッパーを介して DB 操作をしている
-- データが増えてくると取込みが遅くなる、または途中でクラッシュする
-- ブラウザ版（<Term>localStorage</Term> 経路）と exe 版の両方で大量データを扱いたい
-- バルク処理とシングル操作で save の挙動を使い分けたい
+- データが増えてくると取込みが遅くなる、または途中で固まったように見える
+- ブラウザ版（<Term>localStorage</Term> に保存）と exe 版（ファイルに保存）の両方で大量データを扱いたい
+- バルク処理（まとめて書く処理）とシングル操作（画面から 1 件編集）で save の挙動を使い分けたい
 
 ## 実装コード
 
@@ -43,7 +51,7 @@ data.forEach(row => {
 });
 ```
 
-N 行で N 回の DB エクスポート + ファイル書き込みが走ります。ブラウザ版では <Term>base64</Term> エンコードも毎回走るため、数百行でスタックオーバーフローになります。exe 版でも IO ボトルネックで実用速度が出ません。
+N 行で N 回、DB 全体の書き出し（`export()`）と保存が走ります。DB は行を足すほど大きくなるので、後半の 1 回ほど重くなります。ブラウザ版ではさらに毎回 <Term>base64</Term> への変換と <Term>localStorage</Term> への書き込みが加わり、exe 版でもファイル書き込みの回数が増えて実用的な速さが出ません。
 
 ### After — O(n) に修正したバルク INSERT
 
@@ -79,11 +87,94 @@ async importCsv(csvText, table) {
 }
 ```
 
+`${table}` のように表の名前を文字列に埋め込むのは、プログラム側で決めた名前だけにします。CSV や画面の入力をそのまま入れると、意図しない SQL が動く原因になります（値は `?` で渡します）。
+
+### そのまま動かせる比較用コード
+
+上の Before と After を、Node.js でそのまま比べられる形にしたものです。空のフォルダで `npm init -y` と `npm install sql.js` を実行し、次の内容を `bulk.js` という名前で保存して `node bulk.js 2000` のように行数を付けて実行します。商品マスタ（架空のデータ）を指定の行数だけ取り込み、かかった時間を表示します。
+
+```javascript
+// bulk.js — node bulk.js 2000 のように実行
+const fs = require('fs');
+const initSqlJs = require('sql.js');
+
+class DBManager {
+  constructor(SQL, filePath) {
+    this.filePath = filePath;
+    this.db = new SQL.Database(); // sql.js の Database（生 API）
+    this.db.run('CREATE TABLE IF NOT EXISTS products (code TEXT PRIMARY KEY, name TEXT, price INTEGER)');
+  }
+  // 画面からの 1 件編集用：書いたらすぐ保存する
+  run(sql, params = []) {
+    this.db.run(sql, params);
+    this.save();
+  }
+  // DB 全体を書き出してファイルに保存する
+  save() {
+    fs.writeFileSync(this.filePath, Buffer.from(this.db.export()));
+  }
+}
+
+function makeRows(n) {
+  const rows = [];
+  for (let i = 1; i <= n; i++) rows.push({ code: 'P' + String(i).padStart(5, '0'), name: '商品' + i, price: 100 + i });
+  return rows;
+}
+
+const SQL_INSERT = 'REPLACE INTO products (code, name, price) VALUES (?, ?, ?)';
+
+// Before：ラッパーの run() を 1 行ずつ呼ぶ（行ごとに save が走る）
+function importSlow(dbm, rows) {
+  rows.forEach(r => dbm.run(SQL_INSERT, [r.code, r.name, r.price]));
+}
+
+// After：生 API で書き、最後に 1 回だけ save
+function importFast(dbm, rows) {
+  const stmt = dbm.db.prepare(SQL_INSERT);
+  try {
+    dbm.db.run('BEGIN');
+    rows.forEach(r => stmt.run([r.code, r.name, r.price]));
+    dbm.db.run('COMMIT');
+  } catch (e) {
+    if (!dbm.db.getAutocommit()) dbm.db.run('ROLLBACK'); // 途中で失敗したら全部取り消す
+    throw e;
+  } finally {
+    stmt.free();
+  }
+  dbm.save();
+}
+
+(async () => {
+  const SQL = await initSqlJs();
+  const n = Number(process.argv[2] || 2000);
+  const rows = makeRows(n);
+  for (const [label, fn] of [['Before（行ごとに save）', importSlow], ['After（最後に 1 回 save）', importFast]]) {
+    const dbm = new DBManager(SQL, `./${fn.name}.sqlite`);
+    const t0 = Date.now();
+    fn(dbm, rows);
+    const count = dbm.db.exec('SELECT COUNT(*) FROM products')[0].values[0][0];
+    console.log(`${label}: ${count} 件 / ${Date.now() - t0} ms`);
+  }
+})();
+```
+
+After には、後で説明する Prepared Statement とトランザクションも入れています。差の大部分は save の回数によるものです（この 2 つを外して save を 1 回にしただけでも、20,000 行で約 0.6 秒でした）。
+
+2 行とも同じ件数が表示され、After の方が大幅に短ければ成功です。この環境（2026年12月、Windows 11・Node.js 24・sql.js 1.17.0、保存先はローカルのファイル）では次の結果でした。数値はパソコンや保存先で変わるので、目安として見てください。
+
+| 行数 | Before（行ごとに save） | After（最後に 1 回 save） |
+| --- | --- | --- |
+| 500 行 | 約 0.2 秒 | 約 0.002 秒 |
+| 5,000 行 | 約 2.4 秒 | 約 0.008 秒 |
+| 20,000 行 | 約 13.4 秒 | 約 0.02 秒 |
+
+行数が 4 倍（5,000 → 20,000）になると、Before は約 5.6 倍に伸びています。DB が大きくなるほど 1 回の書き出しが重くなるためで、行数がさらに増えるとこの差は広がります。
+
 ## 使い方・カスタマイズ
 
 **さらに高速化したい場合（Prepared Statement）**
 
-`db.prepare()` を使うと SQL のパースとコンパイルが 1 回で済み、bind だけで繰り返せます。
+`db.prepare()` で SQL を一度だけ準備（Prepared Statement）しておくと、SQL の解析が 1 回で済み、あとは値を差し替えて繰り返せます。
 
 ```javascript
 const stmt = this.db.db.prepare(
@@ -96,9 +187,15 @@ stmt.free(); // 解放を忘れずに
 this.db.save();
 ```
 
+**途中で失敗したときに全部取り消したい場合（トランザクション）**
+
+比較用コードの `importFast` のように、ループの前に `BEGIN`、後に `COMMIT` を実行し、エラーのときは `ROLLBACK` します。こうすると「途中の 300 行だけ入った」状態が残りません。
+
+`BEGIN` から `COMMIT` までの間に `save()` を呼ばないでください。sql.js 1.17.0 で試すと、書き込み中のトランザクションがあるときの `export()` は「Unable to export: SQLite is busy or locked.」というエラーになりました。ラッパーの `run()` をうっかり混ぜると、この形で失敗します。
+
 **進捗表示が必要な場合**
 
-大量データの取込み中にプログレスバーを表示したい場合は、`setTimeout(0)` でチャンクに分割して非同期に処理します。これにより UI がブロックされなくなります。
+大量データの取込み中にプログレスバーを表示したい場合は、`setTimeout(0)` でチャンク（一定行数のかたまり）に分けて処理します。合間に画面を描き直す時間ができるので、UI が固まって見えなくなります。
 
 ```javascript
 async importCsvWithProgress(rows, table, onProgress) {
@@ -119,16 +216,29 @@ async importCsvWithProgress(rows, table, onProgress) {
 
 - **ラッパーの `run()` と生 API の使い分けを明確に**: ラッパーの `run()` は「1 件編集して即保存」の UI 操作向け、生 API は「バルク処理」向けと役割を決めておくと設計が崩れにくくなります。コメントで意図を残すことを推奨します。
 - **`this.db.db` の二重 `.db` に注意**: インスタンス変数名がラッパーと同名になりやすいため、`this.db.db.run()` のような二重アクセスが必要になります。可読性が下がるため、ラッパー側に `rawRun()` のような専用メソッドを用意する方法もあります。
-- **ブラウザ版でも O(n²) は発生する**: exe 版は <Term>IPC</Term> でバイナリを直接渡すためエンコード起因のスタックオーバーフローは出ませんが、IO ボトルネックによる O(n²) の遅さは同様に発生します。本パターンは exe・ブラウザ両方で有効です。
-- **save 失敗時のロールバック**: save の前にエラーが起きた場合、ループ内の変更はメモリ上のみで DB ファイルに反映されません。エラーハンドリングで `try/finally` を使い、必要に応じて `save()` か DB の再 init を行ってください。
-- **`stmt.free()` の忘れに注意**: Prepared Statement を使う場合、`free()` を呼ばないとメモリリークします。`finally` ブロックで確実に解放してください。
+- **exe 版でも O(n²) は発生する**: exe 版は <Term>IPC</Term>（プロセス間通信）でバイト列をそのままメインプロセスへ渡すので base64 変換はありませんが、毎回 DB 全体を書き出してファイルに書く重さは同じです。本パターンは exe・ブラウザ両方で有効です。
+- **「Maximum call stack size exceeded」は別の原因**: ブラウザ版でこのエラーが出る場合は、DB 全体を `String.fromCharCode.apply()` などで一度に文字列へ変換していることが原因です。save を 1 回にしても、最後の 1 回で DB が大きければ同じエラーになります。変換を小分けにする方法は「[Uint8Arrayを安全にbase64エンコードしてlocalStorageに保存する方法](/articles/vanillajs/base64-chunk-encode)」を参照してください。
+- **save 前に失敗したときの扱い**: save の前にエラーが起きると、それまでの変更はメモリ上の DB にだけ残り、ファイルには反映されません。ただし、次に別の操作で save が走ると、その中途半端な変更もまとめて保存されます。上で紹介したトランザクションで、失敗時は `ROLLBACK` して元に戻すのが安全です。
+- **`stmt.free()` の忘れに注意**: Prepared Statement を使う場合、`free()` を呼ばないとメモリが解放されません。`finally` ブロックで確実に解放してください。
 
 ## 実際の活用事例
 
-このテクニックは、お客様からご依頼いただいた業務系デスクトップアプリ開発案件で実際に活用したノウハウです。守秘義務の都合から詳細は伏せますが、数千行規模の CSV 一括取込み処理に適用し、数分かかっていた処理が 1 秒未満で完了するようになりました。
+このテクニックは、お客様からご依頼いただいた業務系デスクトップアプリ開発案件で実際に活用したノウハウです。守秘義務の都合から詳細は伏せますが、数千行規模の CSV 一括取込み処理に適用し、その案件の環境では数分かかっていた処理が 1 秒未満で完了するようになりました。
+
+## 使う場面／使わない場面
+
+- **使う場面**：CSV の取込み、初期データの投入、一括の値上げなど、1 回の操作で数百行以上をまとめて書くとき
+- **使わない場面**：画面から 1 件ずつ編集するとき。この場合はラッパーの `run()` で書いてすぐ保存した方が、アプリが突然終了してもデータを失いにくくなります
+- **ほかの手を考える場面**：数十万行を超えるなど、DB 全体をメモリに持って丸ごと書き出す方式そのものが重いとき。Electron なら、ファイルへ直接書く SQLite のライブラリ（better-sqlite3 など）をメインプロセスで使う構成も検討します
 
 ## まとめ
 
 - ラッパー経由の `run()` がループ内で `save()` を毎回呼ぶと **O(n²) のボトルネック**になる
 - 生 API を直接呼び、ループ完了後に **1 回だけ `save()`** することで O(n) に改善できる
-- Prepared Statement との組み合わせでさらに高速化でき、**数千行の取込みも 1 秒未満**で処理可能になる
+- Prepared Statement とトランザクションを組み合わせると、速さに加えて**失敗時に全部取り消せる**安全さも得られる
+
+## 関連記事
+
+- [sql.jsとElectron IPCでインストール不要のローカルDBを永続化する方法](/articles/electron/sqljs-electron-ipc)
+- [Uint8Arrayを安全にbase64エンコードしてlocalStorageに保存する方法](/articles/vanillajs/base64-chunk-encode)
+- [論理削除テーブルで削除済みIDを再利用する最小空き番号採番ロジック](/articles/electron/reuse-deleted-id)

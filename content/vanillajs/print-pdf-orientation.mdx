@@ -5,13 +5,21 @@ slug: "print-pdf-orientation"
 tags: ["バニラJS", "印刷", "PDF", "CSS", "@page"]
 description: "CSS @page + 縦横比計算で、A4縦/横を自動切替する印刷PDF生成パターン。ユーザー操作不要。"
 date: "2026-04-17"
+updated: "2026-12-23"
 ---
 
 ## はじめに
 
 Webアプリから印刷機能を提供するとき、コンテンツが横長なら横向き印刷、縦長なら縦向き印刷にしたいですよね。ユーザーに毎回「縦/横どちらで印刷しますか？」と聞くのは地味にストレスです。
 
-CSS `@page` と `window.open` を組み合わせれば、**コンテンツの縦横比から自動判定してA4縦/横を切り替える** ことが可能です。ユーザー操作ゼロでスマートな印刷が実現できます。
+CSS `@page`（印刷するときの用紙サイズや余白を決める書き方）と `window.open` を組み合わせれば、**コンテンツの縦横比から自動判定してA4縦/横を切り替える** ことができます。ユーザーは印刷ボタンを押すだけで、向きの合った印刷画面が開きます。
+
+**この記事の前提**
+
+- 対象：Webアプリに「印刷」や「PDFで保存」のボタンを付けたい人
+- 必要な知識：JavaScript の基本と、HTMLを文字列で組み立てる書き方（テンプレートリテラル）
+- 動かす場所：ブラウザ。印刷ボタンのクリックから呼び出します
+- 確認した時期：2026年12月（Chrome で、A4縦・横がそれぞれ1ページに収まることを確認）。`@page` の `size` の効き方はブラウザで差があり、Chrome や Edge 以外では向きが自動で切り替わらないことがあります
 
 ## こんな場面で使えます
 
@@ -30,13 +38,19 @@ function printPuzzle(cols, rows, renderContent) {
   const landscape = (cols / rows) > 1.15;
   const orientation = landscape ? 'landscape' : 'portrait';
 
-  // 印刷エリアのサイズ（A4に収まる範囲）
-  const areaW = landscape ? 1000 : 750;
-  const areaH = landscape ? 750  : 1000;
+  // 印刷エリアのサイズ（px）。A4から余白10mmずつを引いた範囲は、
+  // 縦向きで約718×1047px、横向きで約1047×718px（96px = 1インチ換算）。
+  // 見出しの分（約80px）も引いて、1ページに収まる大きさにしている
+  const areaW = landscape ? 1040 : 710;
+  const areaH = landscape ? 630  : 960;
 
   const printWindow = window.open('', '_blank',
     `width=${landscape ? 1100 : 850},height=${landscape ? 850 : 1100}`
   );
+  if (!printWindow) {
+    alert('ポップアップがブロックされました。許可してからもう一度押してください。');
+    return;
+  }
 
   printWindow.document.write(`
     <html><head>
@@ -54,6 +68,13 @@ function printPuzzle(cols, rows, renderContent) {
   printWindow.print();
 }
 ```
+
+流れは次の通りです。
+
+1. 列数÷行数で、横長かどうかを決める
+2. 向きに合わせて、中身を描く大きさ（`areaW`・`areaH`）を決める
+3. 新しいウィンドウを開き、`@page { size: A4 landscape }` などを入れたHTMLを書き込む
+4. そのウィンドウで印刷画面を開く。Chrome では、用紙の向きが最初から合った状態で開きます
 
 ### 判定の閾値
 
@@ -81,6 +102,55 @@ printPuzzle(20, 10, (w, h) => `
 printPuzzle(10, 15, (w, h) => `...`);
 ```
 
+`renderPuzzleHTML()` は、盤面などの中身のHTMLを返す関数としてアプリ側で用意します。
+
+### そのまま試せる例
+
+次の内容を `print.html` として保存し、ブラウザで開いてボタンを押します。上の `printPuzzle` 関数は `<script>` の先頭にそのまま貼ります。
+
+```html
+<!DOCTYPE html>
+<html lang="ja">
+<head><meta charset="UTF-8"><title>print demo</title></head>
+<body>
+  <button id="wide">20列×10行を印刷（横向き）</button>
+  <button id="tall">10列×15行を印刷（縦向き）</button>
+
+<script>
+// ここに printPuzzle 関数を貼る
+
+// 列×行のマス目を、指定の大きさに収まるように描く
+function gridHTML(cols, rows, w, h) {
+  const cell = Math.floor(Math.min(w / cols, h / rows));
+  let html = `<table style="border-collapse:collapse;margin:0 auto">`;
+  for (let r = 0; r < rows; r++) {
+    html += '<tr>';
+    for (let c = 0; c < cols; c++) {
+      html += `<td style="width:${cell}px;height:${cell}px;border:1px solid #333"></td>`;
+    }
+    html += '</tr>';
+  }
+  return html + '</table>';
+}
+
+function printGrid(cols, rows) {
+  printPuzzle(cols, rows, (w, h) => `
+    <h1 style="text-align:center">パズル ${cols}×${rows}</h1>
+    <div style="width:${w}px;height:${h}px;margin:0 auto">
+      ${gridHTML(cols, rows, w, h)}
+    </div>
+  `);
+}
+
+document.getElementById('wide').addEventListener('click', () => printGrid(20, 10));
+document.getElementById('tall').addEventListener('click', () => printGrid(10, 15));
+</script>
+</body>
+</html>
+```
+
+Chrome で左のボタンを押すと、印刷画面のプレビューがA4横向き・1ページで出ます。右のボタンではA4縦向き・1ページになれば成功です。
+
 ### 閾値の調整
 
 - コンテンツによって最適な閾値は異なります
@@ -89,17 +159,25 @@ printPuzzle(10, 15, (w, h) => `...`);
 
 ## 注意点・ハマりポイント
 
-- **`@page` はCSSのみ**: `size: A4 landscape` のように記述。印刷ダイアログで自動的に用紙向きが設定されます
+- **`@page` の `size` で用紙の向きを指定**: `size: A4 landscape` のように書くと、Chrome や Edge では印刷画面の向きがその向きで開きます（向きの選択欄が出なくなります）。Firefox や Safari では、プレビューや保存したPDFに反映されないことがあると報告されているので、主に使われるブラウザで確かめてください
+- **中身の大きさは用紙の印刷範囲より小さくする**: A4横向きの印刷範囲（余白10mmずつ）は、高さが約718pxしかありません。高さ750pxの中身に見出しまで付けると、Chrome では2ページ目にはみ出しました。用紙サイズから余白を引いてpxに直し（1mm ≒ 3.78px）、見出しの分も引いた大きさにします
 - **`window.open` のサイズも連動**: プレビュー用のウィンドウサイズも合わせると、印刷前プレビューが見やすくなります
 - **`@media print` でマージン調整**: `body { margin: 0 }` を指定しないと、ブラウザデフォルトの余白が残ります
-- **ポップアップブロック対策**: `window.open` はユーザー操作（クリック等）から呼び出す必要があります
+- **ポップアップブロック対策**: `window.open` はユーザー操作（クリック等）から呼び出す必要があります。ブロックされると `null` が返るので、上のコードでは知らせて終わるようにしています
+- **書き込むのはアプリが作ったHTMLだけにする**: `document.write` は文字列をHTMLとしてそのまま解釈します。ユーザーが入力した文字を埋め込む場合は、`<` や `&` を置き換えてから入れます
 
 ## 実際の活用事例
 
-このテクニックは、「[イラストロジック自動解答Web版](https://nonogram-solver-creator.vercel.app/)」（[GitHub](https://github.com/YujiFukami/nonogram-solver-creator)）の印刷機能で実際に使用しています。問題のグリッドサイズ（列数 / 行数）から自動的に縦向き/横向きを判定し、A4用紙に最適な向きで印刷されるようにしています。
+このテクニックは、「[イラストロジック自動解答Web版](https://nonogram-solver-creator.vercel.app/)」（[GitHub](https://github.com/YujiFukami/nonogram-solver-creator)）の印刷機能で実際に使用しています。問題のグリッドサイズ（列数 / 行数）から自動的に縦向き/横向きを判定し、A4用紙に合った向きで印刷されるようにしています。
+
+## 使いどころ
+
+- **向く場面**：盤面・図・表など、1枚に収めたい中身の縦横比が印刷のたびに変わるとき
+- **向かない場面**：何ページにも続く長い表や文書（向きよりも改ページの位置を決める方が大事です）。どのブラウザでも同じ向き・同じ大きさのPDFが要るとき（サーバー側でPDFを作る方が確実です）
 
 ## まとめ
 
-- CSS `@page { size: A4 landscape }` で **印刷ダイアログの用紙向きを自動設定** できる
-- コンテンツの縦横比から自動判定すれば、ユーザー操作不要で最適な印刷に
+- CSS `@page { size: A4 landscape }` で、Chrome や Edge では **印刷画面の用紙向きを自動設定** できる
+- コンテンツの縦横比から自動判定すれば、ユーザーが向きを選ばなくても合った向きで印刷できる
+- 中身の大きさは、用紙から余白と見出しの分を引いた範囲に収める
 - 閾値1.15は正方形に近い場合に縦を優先するバランスの取れた設定

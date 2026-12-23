@@ -5,15 +5,23 @@ slug: "hex-rgba-dynamic-color"
 tags: ["Tailwind CSS", "TypeScript", "カラー", "動的スタイル"]
 description: "Tailwind CSSでDBに保存したHEXカラーコードを動的に適用する方法。RGBA変換関数付き。"
 date: "2026-04-16"
+updated: "2026-12-23"
 ---
 
 ## はじめに
 
 Tailwind CSSを使っていて、「データベースに保存した色をそのまま背景色に使いたい」と思ったことはありませんか？
 
-Tailwindは静的ビルド時にクラス名を解析するため、`bg-[${color}]` のような動的クラスは認識できません。DBから取得したHEXカラーコードをランタイムで適用するには、`style` 属性を使う必要があります。
+Tailwindは、ビルドのときにソースコードの中の文字列を読んで、使われているクラス名の分だけCSSを作ります。そのため `bg-[${color}]` のように実行時に組み立てるクラス名は見つけられず、CSSが作られません。DBから取得したHEXカラーコード（`#3B82F6` のような色の書き方）を実行時に当てるには、`style` 属性を使います。
 
-ここでは、HEXカラーコードをRGBA文字列に変換するユーティリティ関数を紹介します。透過度（alpha）を指定できるので、同じ色で背景・枠線・テキストを使い分けられます。
+ここでは、HEXカラーコードをRGBA文字列（`rgba(赤, 緑, 青, 不透明度)` の形）に変換するユーティリティ関数を紹介します。透過度（alpha）を指定できるので、同じ色で背景・枠線・テキストを使い分けられます。
+
+**この記事の前提**
+
+- 対象：<Term>Next.js</Term>や<Term>React</Term>とTailwind CSSで画面を作っていて、ユーザーが選んだ色やDBに保存した色を画面に出したい人
+- 必要なもの：<Term>TypeScript</Term>を使ったReactのプロジェクト（Tailwind CSSは無くても関数そのものは動きます）
+- 動かす場所：関数は `lib/utils.ts` などの共通ファイルに置き、画面のコンポーネントから呼びます
+- 確認した時期：2026年12月（ブラウザはChrome）
 
 ## こんな場面で使えます
 
@@ -37,34 +45,62 @@ export function colorToStyle(hex: string, alpha = 1): string {
 }
 ```
 
-`hex.slice(1, 3)` でR成分、`slice(3, 5)` でG成分、`slice(5, 7)` でB成分を取り出し、`parseInt(..., 16)` で16進数から10進数に変換しています。
+`hex.slice(1, 3)` でR成分、`slice(3, 5)` でG成分、`slice(5, 7)` でB成分を取り出し、`parseInt(..., 16)` で16進数から10進数に変換しています。たとえば次のようになります。
 
-### 使用例
+```text
+colorToStyle('#3B82F6', 0.25)  →  rgba(59, 130, 246, 0.25)
+colorToStyle('#3B82F6')        →  rgba(59, 130, 246, 1)
+```
+
+### 使用例（そのまま動く形）
+
+次の例は、架空のタスク一覧を、タスクごとの色で塗り分けるページです。上の関数を `lib/utils.ts` に保存し、下のコードを `app/color-demo/page.tsx` として保存します。`npm run dev` で開発サーバーを起動し、ブラウザで `/color-demo` を開くと、薄い背景・濃いめの枠線・色付きの丸と文字で、タスクが2行並びます。
 
 ```tsx
-// 背景色（薄め）
-<div style={{ backgroundColor: colorToStyle(task.color, 0.25) }}>
-  ...
-</div>
+import { colorToStyle } from '@/lib/utils'
 
-// ボーダー色（濃いめ）
-<div style={{ borderColor: colorToStyle(task.color, 0.8) }}>
-  ...
-</div>
+// 実際にはDBから取得する。ここでは架空の値
+const tasks = [
+  { id: 1, name: '開発', color: '#3B82F6' },
+  { id: 2, name: '会議', color: '#F59E0B' },
+]
 
-// カラードット（そのまま）
-<span
-  className="inline-block w-2.5 h-2.5 rounded-full"
-  style={{ backgroundColor: task.color }}
-/>
-
-// テキスト色
-<span style={{ color: task.color }}>テキスト</span>
+export default function ColorDemoPage() {
+  return (
+    <ul className="space-y-2 p-4">
+      {tasks.map((task) => (
+        <li
+          key={task.id}
+          className="flex items-center gap-2 rounded-lg border-2 px-3 py-2"
+          style={{
+            backgroundColor: colorToStyle(task.color, 0.25), // 背景色（薄め）
+            borderColor: colorToStyle(task.color, 0.8),      // ボーダー色（濃いめ）
+          }}
+        >
+          {/* カラードット（そのまま） */}
+          <span
+            className="inline-block w-2.5 h-2.5 rounded-full"
+            style={{ backgroundColor: task.color }}
+          />
+          {/* テキスト色 */}
+          <span style={{ color: task.color }}>{task.name}</span>
+        </li>
+      ))}
+    </ul>
+  )
+}
 ```
+
+`@/lib/utils` の `@/` は、`create-next-app` で作ったプロジェクトで初めから使える書き方で、プロジェクトの直下（`src` フォルダを使う設定なら `src` の下）を指します。関数を別の場所に置いた場合は、そのパスに合わせます。
 
 ## 使い方・カスタマイズ
 
 alpha値を変えるだけで、同じ色をさまざまな用途に使い回せます。
+
+<figure>
+  <img src="/articles/nextjs/hex-rgba-dynamic-color/alpha-compare.png" alt="3つのHEX色それぞれについて、alphaを0.1、0.25、0.6、0.8、1に変えて白い背景に塗った見本。0.1と0.25はセルの背景に向く薄い色、0.6と0.8は枠線に向く色、1は元の色そのまま" />
+  <figcaption>同じ色を alpha 0.1〜1 で塗った見本です。0.1〜0.25 は文字を載せても読める薄さで背景向き、0.6〜0.8 は枠線向き、1 は元の色そのままです（Chromeで描画）。</figcaption>
+</figure>
 
 | 用途 | alpha | 例 |
 |------|-------|-----|
@@ -73,18 +109,27 @@ alpha値を変えるだけで、同じ色をさまざまな用途に使い回せ
 | ドット・バッジ | 1.0 | 作業名横のカラー丸 |
 | ホバー | 0.15 | ボタンのhover背景 |
 
+alpha を下げた色は下にある色と混ざって見えます。白い背景の上なら上の見本のとおり薄くなりますが、濃い背景の上では暗く沈んで見えます。ダークモードでは、同じ alpha でも見え方が変わる点に気をつけます。
+
 ## 注意点・ハマりポイント
 
-- **Tailwindの制約を理解する**: `bg-[#3B82F6]` は静的ビルド時に既知のクラスのみ生成します。DB由来の値は使えません
-- **style属性で回避**: `style={{ backgroundColor: ... }}` ならランタイムで任意の色を適用できます
-- **HEX形式の前提**: この関数は `#RRGGBB` 形式（6桁）を想定しています。3桁の短縮形（`#RGB`）には対応していません
+- **Tailwindの制約を理解する**: Tailwindはビルドのときにソースコードに書かれたクラス名だけを見つけてCSSを作ります。`bg-[#3B82F6]` のようにコードにそのまま書いた色は使えますが、DBから来る値はビルドの時点では分からないので使えません
+- **style属性で回避**: `style={{ backgroundColor: ... }}` なら実行時に任意の色を適用できます
+- **HEX形式の前提**: この関数は `#RRGGBB` 形式（6桁）を想定しています。3桁の短縮形（`#38F`）や透明度付きの8桁（`#3B82F680`）、`#` の無い値には対応していません。たとえば `#38F` を渡すと `rgba(56, 15, NaN, 1)` のような文字列になり、ブラウザはこの指定を無視するため色が付きません
+- **値のチェック**: ユーザーが色を入力できる場合は、保存する前に `/^#[0-9A-Fa-f]{6}$/` のような形で6桁のHEXか確かめておくと、上のような「色が出ない」問題を防げます。HTMLの `<input type="color">` は常に6桁の小文字（`#3b82f6`）を返すので、そのまま使えます
 
 ## 実際の活用事例
 
-このテクニックは、作業時間管理Webアプリ「[らくログタスク](https://rakulog-app.vercel.app)」で実際に使用しています。task_masterテーブルにHEX形式のcolorカラムを持ち、カレンダーセルの背景色、ガントチャートのバー、作業リストのカラードット、円グラフの配色など、アプリ全体で活用しています。
+このテクニックは、作業時間管理Webアプリ「[らくログタスク](https://rakulog-app.vercel.app)」で実際に使用しています。作業の一覧を入れる表に、作業ごとの色をHEX形式で入れる列を持たせ、カレンダーセルの背景色、ガントチャートのバー、作業リストのカラードット、円グラフの配色など、アプリ全体で使っています。
+
+## 使う場面／使わない場面
+
+- **使う場面**：色の値がビルドの後で決まるとき（ユーザーが選ぶ色、DBに保存したカテゴリの色、管理画面で変えられるテーマ色など）
+- **使わない場面**：使う色が数種類に決まっているときは、`bg-blue-100` のようなクラス名をコードにそのまま書く方が簡単です。クラス名を文字列でつなげて組み立てず、色ごとに完全なクラス名を書いておけば、Tailwindが見つけてくれます
+- **ほかの方法**：CSS変数に色を入れて（TypeScriptでは `style={{ '--task-color': task.color } as React.CSSProperties}` のように書きます）、CSS側で `color-mix()` を使って薄めるやり方もあります。ホバーなど `style` 属性では書けない状態の色を変えたいときは、こちらが向いています
 
 ## まとめ
 
 - Tailwindで動的な色を使うには **`style` 属性 + HEX→RGBA変換** が有効
 - alpha値を変えるだけで背景・枠線・テキストに **同じ色を使い回せる**
-- `colorToStyle` 関数1つで、アプリ全体のカラー管理がシンプルになる
+- `colorToStyle` 関数1つで、アプリ全体のカラー管理がシンプルになる（入力は6桁のHEXにそろえておく）

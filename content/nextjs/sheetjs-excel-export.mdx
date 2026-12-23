@@ -5,13 +5,21 @@ slug: "sheetjs-excel-export"
 tags: ["SheetJS", "Excel", "エクスポート", "TypeScript"]
 description: "SheetJS(xlsx)を使い、ブラウザだけでExcelファイルを生成・ダウンロード。複数シートや時間型の扱いも解説。"
 date: "2026-04-15"
+updated: "2026-12-23"
 ---
 
 ## はじめに
 
 Webアプリに「Excelダウンロード」ボタンを付けたいけれど、サーバー側でファイル生成するのは面倒...と思ったことはありませんか？
 
-**<Term>SheetJS</Term>（xlsx）**を使えば、サーバー不要、ブラウザだけでExcelファイル（.xlsx）を生成してダウンロードできます。この記事では、複数シートの作成方法から、Excelの時間型の扱いまで、実務で必要になるパターンをまとめて紹介します。
+**<Term>SheetJS</Term>（xlsx）**を使えば、サーバー不要、ブラウザだけで<Term>Excel</Term>ファイル（.xlsx）を生成してダウンロードできます。この記事では、複数シートの作成方法から、Excelの時間型の扱いまで、実務で必要になるパターンをまとめて紹介します。
+
+**この記事の前提**
+
+- 対象：<Term>React</Term>や<Term>Next.js</Term>の画面に「Excelでダウンロード」ボタンを付けたい人
+- 必要なもの：SheetJS Community Edition 0.20.3（無料版）。<Term>TypeScript</Term>で書いています
+- 動かす場所：ブラウザで動くコンポーネント（Next.jsでは `'use client'` を付けたファイル）
+- 確認した時期：2026年12月（SheetJS 0.20.3 で、出来たファイルを読み直して表示を確認）
 
 ## こんな場面で使えます
 
@@ -24,9 +32,13 @@ Webアプリに「Excelダウンロード」ボタンを付けたいけれど、
 
 ### インストール
 
+SheetJSは、npmの公開レジストリ（`npm install xlsx` で入る場所）への新しい版の公開をやめていて、そこにあるのは古い 0.18.5 のままです。公式の案内に従い、SheetJSの<Term>CDN</Term>から入れます（2026年12月時点の最新は 0.20.3）。
+
 ```bash
-npm install xlsx
+npm i --save https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz
 ```
+
+すでに `npm install xlsx` で入れている場合は、先に `npm rm xlsx` で外してから入れ直します。0.18.5 には、ファイルを読み込むときの脆弱性が報告されています。書き出しだけなら影響は小さいとされますが、新しく使うなら最新版にしておく方が安心です。コードの `import` は、どちらの入れ方でも `'xlsx'` のままで動きます。
 
 ### 基本パターン（複数シート対応）
 
@@ -52,11 +64,13 @@ function exportExcel() {
 }
 ```
 
-`aoa_to_sheet` は2次元配列から、`json_to_sheet` はオブジェクト配列からシートを作成します。用途に応じて使い分けてください。
+`aoa_to_sheet` は2次元配列（array of arrays、行の配列の配列）から、`json_to_sheet` はオブジェクト配列からシートを作成します。`json_to_sheet` では、オブジェクトのキー名がそのまま1行目の見出しになり、`header` で列の順番を決められます。最後の `writeFile` を呼ぶと、ブラウザのダウンロードが始まります。
+
+この形は流れを見るための抜粋です。`secToExcelTime` と `data` は省いています。すべてそろった形は、後の「そのまま動く例」に載せています。
 
 ### Excel時間型への変換
 
-Excelでは時間を「1日 = 1.0」の数値として扱います。秒数から変換するには86400（= 24時間 x 60分 x 60秒）で割るだけです。
+Excelでは時間を「1日 = 1.0」の数値として扱います。秒数から変換するには86400（= 24時間 x 60分 x 60秒）で割るだけです。たとえば1時間30分（5400秒）は `5400 / 86400 = 0.0625` になります。
 
 ```typescript
 const secToExcelTime = (sec: number): number => sec / 86400
@@ -64,7 +78,7 @@ const secToExcelTime = (sec: number): number => sec / 86400
 
 ### セルに書式を適用する
 
-時間の数値をそのまま表示すると `0.041666...` のような小数になってしまいます。「25:30」のように表示するには、セルに書式（`numFmt`）を設定します。
+時間の数値をそのまま表示すると `0.041666...` のような小数になってしまいます。「25:30」のように表示するには、セルに書式（`numFmt`、Excelの「セルの書式設定 → 表示形式」に当たるもの）を設定します。SheetJSでは、セルの `z` に書式の文字列を入れます。
 
 ```typescript
 function applyNumFmt(
@@ -88,6 +102,82 @@ applyNumFmt(ws, 1, 1, 10, '[h]:mm')           // B2:B11 → 「25:30」形式
 applyNumFmt(ws, 2, 1, 10, '[h]"時間"mm"分"')  // C2:C11 → 「25時間30分」形式
 ```
 
+行と列の番号は0始まりです。`col` が1ならB列、`startRow` が1なら2行目（見出しの次の行）を指します。数値でないセル（空欄や文字）は飛ばすので、範囲を少し広めに指定しても問題ありません。
+
+### そのまま動く例（ダウンロードボタン）
+
+ここまでの部品をまとめた、ボタン1つの部品です。`components/ExportButton.tsx` として保存し、どこかのページに `<ExportButton />` を置きます。データは架空の値です。
+
+```tsx
+'use client'
+
+import * as XLSX from 'xlsx'
+
+const secToExcelTime = (sec: number): number => sec / 86400
+
+function applyNumFmt(ws: XLSX.WorkSheet, col: number, startRow: number, endRow: number, fmt: string) {
+  for (let r = startRow; r <= endRow; r++) {
+    const addr = XLSX.utils.encode_cell({ r, c: col })
+    if (ws[addr] && typeof ws[addr].v === 'number') {
+      ws[addr].t = 'n'
+      ws[addr].z = fmt
+    }
+  }
+}
+
+// 架空のデータ（実際にはAPIやDBから取得する）
+const totals = [
+  { task: '開発', sec: 91800 },   // 25時間30分
+  { task: '会議', sec: 5400 },    // 1時間30分
+  { task: '資料作成', sec: 0 },
+]
+const details = [
+  { date: '2026-12-01', task: '開発', hours: 7.5 },
+  { date: '2026-12-01', task: '会議', hours: 1.5 },
+]
+
+function exportExcel() {
+  const wb = XLSX.utils.book_new()
+
+  // シート1: 作業ごとの合計時間（2つの書式で表示）
+  const ws1 = XLSX.utils.aoa_to_sheet([
+    ['作業名', '合計時間', '合計（日本語）'],
+    ...totals.map((t) => {
+      const val = t.sec > 0 ? secToExcelTime(t.sec) : ''
+      return [t.task, val, val]
+    }),
+  ])
+  applyNumFmt(ws1, 1, 1, totals.length, '[h]:mm')
+  applyNumFmt(ws1, 2, 1, totals.length, '[h]"時間"mm"分"')
+  XLSX.utils.book_append_sheet(wb, ws1, '作業別合計')
+
+  // シート2: 日別の明細
+  const ws2 = XLSX.utils.json_to_sheet(details, { header: ['date', 'task', 'hours'] })
+  XLSX.utils.book_append_sheet(wb, ws2, '日別詳細')
+
+  XLSX.writeFile(wb, 'export.xlsx')
+}
+
+export default function ExportButton() {
+  return (
+    <button onClick={exportExcel} className="rounded bg-green-600 px-4 py-2 text-white">
+      Excelでダウンロード
+    </button>
+  )
+}
+```
+
+ボタンを押すと `export.xlsx` がダウンロードされます。Excelで開いて、「作業別合計」シートが次のように表示されれば成功です。
+
+```text
+作業名     合計時間   合計（日本語）
+開発       25:30      25時間30分
+会議       1:30       1時間30分
+資料作成
+```
+
+セルの中身は `1.0625` のような数値のままなので、Excelで `SUM` などの計算にもそのまま使えます。
+
 ## 使い方・カスタマイズ
 
 ### よく使う書式文字列
@@ -99,7 +189,9 @@ applyNumFmt(ws, 2, 1, 10, '[h]"時間"mm"分"')  // C2:C11 → 「25時間30分�
 | `h:mm` | `1:30` | 24時間以内の時間 |
 | `yyyy/mm/dd` | `2026/04/15` | 日付 |
 
-`[h]` と `h` の違いがポイントです。`[h]` は24時間を超えてもそのまま表示しますが、`h` は24時間で折り返します。合計時間には `[h]` を使いましょう。
+`[h]` と `h` の違いがポイントです。`[h]` は24時間を超えてもそのまま表示しますが、`h` は24時間で折り返します。たとえば25時間30分は、`[h]:mm` なら `25:30`、`h:mm` なら `1:30` と表示されます。合計時間には `[h]` を使いましょう。
+
+日付は、JavaScriptの `Date` をそのまま `aoa_to_sheet` に渡すと日付の数値に変換されます。このとき既定の書式は `m/d/yy`（米国式）なので、`XLSX.utils.aoa_to_sheet(rows, { dateNF: 'yyyy/mm/dd' })` のように書式を指定します。
 
 ### ゼロ値を空白にする
 
@@ -109,14 +201,21 @@ applyNumFmt(ws, 2, 1, 10, '[h]"時間"mm"分"')  // C2:C11 → 「25時間30分�
 const val = sec > 0 ? secToExcelTime(sec) : ''
 ```
 
+空文字のセルは「中身が空の文字列」として書かれます。Excelの `ISBLANK` で空と判定させたいなど、セル自体を作りたくない場合は、`''` の代わりに `null` を入れると、そのセルは書き出されません。
+
 ## 注意点・ハマりポイント
 
-- **スタイル非対応**: <Term>SheetJS</Term>の無料版では、背景色・罫線・テキスト折り返しなどのセルスタイルはサポートされていません。スタイルが必要な場合は <Term>SheetJS</Term> Pro または `exceljs` パッケージを検討してください
+- **スタイル非対応**: <Term>SheetJS</Term>の無料版（Community Edition）では、背景色・罫線・テキスト折り返しなどのセルスタイルは書き出せません。表示形式（上の `z`）や列幅（`ws['!cols']`）は無料版でも指定できます。色や罫線が必要な場合は <Term>SheetJS</Term> Pro または <Term>ExcelJS</Term> を検討してください
 - **時間型の落とし穴**: `secToExcelTime` で変換しただけでは小数表示になります。必ず `applyNumFmt` でセル書式を設定しましょう
-- **シート名の制限**: Excelのシート名は31文字以内、`/ \ ? * [ ]` は使えません
+- **シート名の制限**: Excelのシート名は31文字以内で、空にできず、`: \ / ? * [ ]` は使えません。SheetJSでも、32文字以上の名前や、これらの記号を含む名前を `book_append_sheet` に渡すとエラーになります（2026年12月、0.20.3 で確認）。日付や時刻をシート名に入れるときは、`12:00` の `:` などに気をつけます
+
+## 使う場面／使わない場面
+
+- **使う場面**：画面に出している一覧や集計を、そのままExcelで持ち帰ってもらいたいとき。データがすでにブラウザにあるなら、サーバー側に何も足さずに済みます
+- **使わない場面**：何万行もの大きなデータは、ブラウザの中で全部を組み立てるため重くなります。サーバーやバッチで作る方が向いています。また、決まった様式（色・罫線・結合セル）の帳票を作るなら、無料版のSheetJSではなく ExcelJS などを使います
 
 ## まとめ
 
-- <Term>SheetJS</Term>を使えば**サーバー不要**でブラウザからExcelファイルを生成・ダウンロードできる
+- <Term>SheetJS</Term>を使えば**サーバー不要**でブラウザからExcelファイルを生成・ダウンロードできる（入れるときは公式CDNの最新版を使う）
 - Excelの時間型は「秒数 / 86400」で変換し、セル書式 `[h]:mm` で表示する
 - `aoa_to_sheet`（2次元配列）と `json_to_sheet`（オブジェクト配列）を使い分けよう

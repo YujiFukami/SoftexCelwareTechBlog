@@ -5,13 +5,26 @@ slug: "flex-wrap-two-row-nav"
 tags: ["CSS", "flexbox", "ナビゲーション", "レスポンシブ", "モバイル対応"]
 description: "overflow:hiddenやscrollに頼らず、flex-wrap + orderで自動2段ナビ。モバイルは下部タブバーに完全切替。"
 date: "2026-04-17"
+updated: "2026-12-23"
 ---
 
 ## はじめに
 
 デスクトップのナビバーに「ロゴ」「複数のリンク」「認証ボタン」「言語切替」「テーマ切替」などを並べると、横幅が足りずにリンクが消える、という問題がありますよね。
 
-`overflow: hidden` で切れる、`overflow-x: auto` でスクロールバーが出る、どちらも見栄えがよくありません。`flex-wrap: wrap` + `order` を組み合わせると、**自動で2段折り返し** してくれる綺麗なナビバーが作れます。
+`overflow: hidden` で切れる、`overflow-x: auto` でスクロールバーが出る、どちらも見栄えがよくありません。`flex-wrap: wrap`（入りきらない要素を次の行へ折り返す指定）と `order`（並ぶ順番を HTML の順と別に決める指定）を組み合わせると、1段目にロゴと操作ボタン、2段目にリンクを並べる **2段のナビバー** が作れます。さらに画面の狭いスマホでは、2段目を消して画面下のタブバーに切り替えます。
+
+**この記事の前提**
+
+- 対象：リンクやボタンが多く、ヘッダーが1段に収まらないWebサイト・Webアプリを作っている人
+- 必要な知識：CSS の flexbox（`display: flex`）とメディアクエリの基本
+- 動かす場所：HTML と CSS だけで動きます（JavaScript は使いません）
+- 確認した時期：2026年12月（デスクトップ版の Chrome で、幅1100pxと幅375pxの表示を確認）
+
+<figure>
+  <img src="/articles/vanillajs/flex-wrap-two-row-nav/desktop-mobile-compare.png" alt="同じページを幅1100pxと幅375pxで表示した比較画像。左のパソコン幅では1段目にロゴと言語・テーマ・ログインのボタン、2段目にリンクが並ぶ。右のスマホ幅では2段目のリンクが消え、画面下にタブバーが出ている" />
+  <figcaption>下の「完全な使用例」を、幅1100px（左）と幅375px（右）で表示したものです。パソコン幅ではリンクが2段目に並び、スマホ幅では画面下のタブバーに変わります（Chrome で表示）。</figcaption>
+</figure>
 
 ## こんな場面で使えます
 
@@ -69,11 +82,14 @@ date: "2026-04-17"
 /* リンク群: order:3 + width:100% → 2段目に折り返し */
 .nav-links {
   display: flex;
+  flex-wrap: wrap;          /* リンクがさらに多いときは3段目へ */
   gap: 4px;
   order: 3;
   width: 100%;              /* ★ 2段目として1行まるごと使う */
 }
 ```
+
+`.nav-links` に `width: 100%` を付けると、ロゴやボタンと同じ行には入りきらないので、必ず次の行に送られます。`order: 3` は、HTML でリンクをロゴとボタンの間に書いた場合でも、リンクを最後（2段目）に回すための指定です。上の HTML のように最初からボタンの後ろに書いていれば、`order` が無くても同じ並びになります。
 
 ### モバイル（≤1024px）では下部タブバーに切替
 
@@ -109,27 +125,99 @@ date: "2026-04-17"
 .mobile-tab.active { color: var(--primary); }
 ```
 
+タブバーの HTML は、ナビとは別に `body` の最後に置きます。
+
+```html
+<nav class="mobile-tab-bar">
+  <a class="mobile-tab active" href="/trainer">Trainer</a>
+  <a class="mobile-tab" href="/timeattack">Time Attack</a>
+  <!-- ... -->
+</nav>
+```
+
+## 完全な使用例
+
+次の内容を `nav.html` として保存し、ブラウザで開きます。ウィンドウの幅を広くすると上の図の左側（2段のナビ）、1024px以下に狭めるか、開発者ツールのスマホ表示にすると右側（画面下のタブバー）になれば成功です。
+
+```html
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>two-row nav demo</title>
+<style>
+  :root { --nav-bg: rgba(255,255,255,.85); --card-border: #d0d7e2; --primary: #2563eb; }
+  body { margin: 0; font-family: sans-serif; }
+  #main-nav { border-bottom: 1px solid var(--card-border); background: var(--nav-bg); }
+  .nav-logo { font-weight: 700; text-decoration: none; color: #111; }
+  .nav-link, .mobile-tab { text-decoration: none; color: #333; font-size: 14px; }
+  .nav-link { padding: 4px 8px; border-radius: 6px; }
+  .page-wrapper { padding: 16px; }
+
+  /* ここに上の「核心の3要素」と「下部タブバー」の CSS をそのまま貼る */
+</style>
+</head>
+<body>
+  <nav id="main-nav">
+    <div class="nav-inner">
+      <a class="nav-logo" href="#">サンプルアプリ</a>
+      <div class="nav-controls">
+        <button>日本語</button><button>テーマ</button><button>ログイン</button>
+      </div>
+      <div class="nav-links">
+        <a class="nav-link" href="#">ホーム</a>
+        <a class="nav-link" href="#">練習</a>
+        <a class="nav-link" href="#">タイムアタック</a>
+        <a class="nav-link" href="#">ランキング</a>
+        <a class="nav-link" href="#">一覧</a>
+        <a class="nav-link" href="#">設定</a>
+      </div>
+    </div>
+  </nav>
+
+  <main class="page-wrapper">
+    <p>ページの本文</p>
+  </main>
+
+  <nav class="mobile-tab-bar">
+    <a class="mobile-tab active" href="#">ホーム</a>
+    <a class="mobile-tab" href="#">練習</a>
+    <a class="mobile-tab" href="#">計測</a>
+    <a class="mobile-tab" href="#">ランキング</a>
+    <a class="mobile-tab" href="#">一覧</a>
+  </nav>
+</body>
+</html>
+```
+
 ## 各方法の比較
 
 | 方法 | 問題点 |
 |------|--------|
 | `overflow: hidden` | リンクが完全に見切れる（最悪パターン） |
 | `overflow-x: auto` | スクロールバーが出る・見栄え悪い |
-| **`flex-wrap + order`** | **自動で2段、どの幅でも全リンク表示** |
+| **`flex-wrap + order`** | **自動で2段。リンク側にも `flex-wrap: wrap` を付ければ、どの幅でも全リンク表示** |
 
 ## 注意点・ハマりポイント
 
 - **`order: 3` + `width: 100%`** が2段折り返しの核心。親が `flex-wrap: wrap` なら自動的に次の行に移ります
 - **ブレークポイントは1種類に統一**: 640/768/1024 が混在すると混乱の元。1つに決めましょう
-- **`env(safe-area-inset-bottom)`**: iPhone のホームインジケータとの被りを回避
-- **`flex-wrap: nowrap` + `overflow: hidden` は禁止**: リンクが全消えします
+- **`env(safe-area-inset-bottom)`**: iPhone のホームインジケータ（画面下の横棒）との被りを回避。この値は、`<meta name="viewport">` に `viewport-fit=cover` を書いたときに0より大きくなります。書かないと、余白の指定が効きません
+- **`flex-wrap: nowrap` + `overflow: hidden` は避ける**: 入りきらないリンクが見えなくなり、押せなくなります
+- **タブバーに入るリンクは4〜5個まで**: スマホの幅では、5個を超えると文字が折り返したり詰まったりします。それより多いときは「その他」のタブやメニューにまとめます
 
 ## 実際の活用事例
 
 このテクニックは、モールス信号学習アプリ「[KochSprint モールス道場](https://morse-master-psi.vercel.app)」（[GitHub](https://github.com/YujiFukami/morse-master)）のナビゲーションで実際に使用しています。5ページのナビ（トレーナー/タイムアタック/ワード/ランキング/一覧）をデスクトップでは2段、モバイルでは下部タブバーに切替えています。
 
+## 使いどころ
+
+- **向く場面**：ページ数が5〜10くらいで、ロゴ・リンク・言語やテーマの切替ボタンをすべてヘッダーに出したいサイト
+- **向かない場面**：リンクが十数個以上あるサイト（2段・3段と増えてヘッダーが高くなるので、カテゴリでまとめたドロップダウンやハンバーガーメニューの方が向きます）。スマホでもタブにしたいページが6個以上あるとき
+
 ## まとめ
 
 - `flex-wrap: wrap` + `order` + `width: 100%` で **自動2段ナビ** が実現可能
-- モバイルはメディアクエリで **下部タブバーに完全切替** するとUXが向上
-- `overflow: hidden` はリンクが消えるので絶対NG
+- モバイルはメディアクエリで **下部タブバーに完全切替** すると、親指で届く位置にリンクが並ぶ
+- `overflow: hidden` はリンクが見えなくなるので避ける

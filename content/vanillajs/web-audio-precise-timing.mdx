@@ -5,13 +5,21 @@ slug: "web-audio-precise-timing"
 tags: ["バニラJS", "Web Audio API", "AudioContext", "タイミング制御", "モールス信号"]
 description: "setTimeoutのドリフトを根絶。AudioContext.currentTimeで全音符を一括事前スケジュールする精密タイミングパターン。"
 date: "2026-04-17"
+updated: "2026-12-23"
 ---
 
 ## はじめに
 
-モールス信号・メトロノーム・音ゲーなど、**正確なタイミング** が命の音声再生では、`setTimeout` で1音ずつ鳴らすとイベントループのオーバーヘッドが蓄積してタイミングがズレます。長い信号ほどドリフトが顕著になり、最終的にモールス信号として成立しなくなる、というのはよくある落とし穴です。
+モールス信号・メトロノーム・音ゲーなど、**正確なタイミング**が大事な音の再生で、`setTimeout` を使って 1 音ずつ鳴らすと、少しずつ遅れがたまってリズムが崩れます（この遅れの積み重なりをドリフトといいます）。信号が長いほどずれが大きくなり、最後にはモールス信号として聞き取りにくくなります。
 
-Web Audio API の `AudioContext.currentTime` を使うと、**全ての音を一括で事前スケジュール** できます。JSイベントループに依存せず、サンプル精度でタイミングが保証されます。
+<Term query="WebAudio API">Web Audio API</Term> の `AudioContext.currentTime`（音を鳴らす側が持っている時計）を使うと、**全部の音を、鳴らす時刻を指定して最初に一括で予約**できます。音はこの時計どおりに鳴るので、JavaScript の処理の混み具合に左右されず、ずれがたまりません。
+
+**この記事の前提**
+
+- 対象：ブラウザで、決まった間隔の音（モールス信号・メトロノームなど）を鳴らすページやアプリを作っている人
+- 必要な知識：JavaScript の基本。<Term>AudioContext</Term> を初めて使う人でも読めるように説明します
+- 動かす場所：ブラウザの JavaScript。下の完全な例は、HTML ファイルに保存してブラウザで開けば動きます
+- 確認した時期：2026年12月、Windows 11 の Chrome（ヘッドレスの Chrome で時刻を測定）
 
 ## こんな場面で使えます
 
@@ -20,26 +28,42 @@ Web Audio API の `AudioContext.currentTime` を使うと、**全ての音を一
 - BGM や効果音を指定時刻に確実に再生したい場面
 - 音と画面演出（点滅等）を正確に同期させたい場面
 
+## なぜ setTimeout ではずれるのか
+
+`setTimeout(fn, 60)` は「60ms 後に鳴らす」ではなく「早くても 60ms 後に呼ぶ」という約束です。ほかの処理が動いていたり、タイマーの細かさの都合があったりして、実際には毎回少し遅れて呼ばれます。前の音の処理の中で次の `setTimeout` を予約すると、その遅れがそのまま次に持ち越され、積み重なっていきます。
+
+この環境（2026年12月、Windows 11・ヘッドレスの Chrome）で、60ms の `setTimeout` を 200 回つないで測ると、本来 12 秒のところで合計約 0.96 秒遅れました。20 WPM のモールス信号では短点 1 つが 60ms なので、16 個分もずれた計算になります。
+
+<figure>
+  <img src="/articles/vanillajs/web-audio-precise-timing/audio-timing.png" alt="setTimeoutで1音ずつ鳴らすと本来の時刻からの遅れが積み重なり、AudioContextで最初に全部予約すると本来の時刻どおりに鳴り、画面のランプはsetTimeoutで近い時刻に光ることを示した図" />
+  <figcaption>setTimeout で 1 音ずつ鳴らすと、遅れが次の音に持ち越されてたまっていきます。AudioContext で最初に全部の時刻を予約すれば、音は本来の時刻どおりに鳴ります。画面のランプは予約した時刻から逆算するので、少しずれても積み重なりません（図はイメージで、ずれは誇張しています）。</figcaption>
+</figure>
+
 ## 実装コード
 
 ### 核心：`AudioContext.currentTime` で全音符を一括事前スケジュール
 
+`text` を 1 文字ずつモールス符号（`.` が短点、`-` が長点）に直し、すべての音の開始時刻と終了時刻を先に計算して予約します。長さの決まりは、短点を 1 とすると、長点が 3、符号の間が 1、文字の間が 3、語の間が 7 です。`wpm`・`frequency`・`volume` などの変数は、下の完全な例で定義しています。
+
 ```javascript
 function play(text, { onDone } = {}) {
+  stop();                                  // 再生中なら止めてから始める
   ensureCtx();
-  const dot  = 1.2 / wpm;
+  const dot  = 1.2 / wpm;                  // 短点 1 つの長さ（秒）
   const RAMP = Math.min(0.008, dot * 0.1);
-  const now  = _ctx.currentTime + 0.03;  // 30ms バッファ
+  const now  = _ctx.currentTime + 0.03;    // 30ms バッファ
   let t = now;
+  let end = now;                           // 最後の音が終わる時刻
 
   for (const char of text.toUpperCase()) {
+    if (char === ' ') { t += dot * 4; continue; }  // 語の間：文字の間（3）と合わせて 7
     const pattern = MORSE_CODE[char];
-    if (!pattern) { t += dot * 7; continue; }
+    if (!pattern) continue;                // 表にない文字は飛ばす
 
     for (const sym of pattern) {
       const dur = sym === '-' ? dot * 3 : dot;
 
-      // ★ AudioContext時刻で直接スケジュール
+      // ★ AudioContext の時刻で直接予約する
       const osc  = _ctx.createOscillator();
       const gain = _ctx.createGain();
       osc.type = 'sine';
@@ -50,22 +74,31 @@ function play(text, { onDone } = {}) {
       gain.gain.linearRampToValueAtTime(0, t + dur);
       osc.connect(gain);
       gain.connect(_ctx.destination);
-      osc.start(t);    // JSループに依存せず確実な時刻に開始
+      osc.start(t);    // JS の処理の混み具合に関係なく、この時刻に鳴る
       osc.stop(t + dur);
-      scheduledOscs.push(osc);  // stop() でキャンセルするために保持
+      scheduledOscs.push(osc);
 
-      // UIコールバックはsetTimeoutで近似値でよい
+      // 画面のランプは setTimeout の近い値でよい
       const delayOn  = Math.max(0, (t - _ctx.currentTime) * 1000);
       const delayOff = Math.max(0, (t + dur - _ctx.currentTime) * 1000);
       signalTimeouts.push(setTimeout(() => onSignalOn?.(),  delayOn));
       signalTimeouts.push(setTimeout(() => onSignalOff?.(), delayOff));
 
-      t += dur + dot;
+      end = t + dur;
+      t += dur + dot;                      // 符号の間：1
     }
-    t += dot * 2;
+    t += dot * 2;                          // 文字の間：符号の間（1）と合わせて 3
   }
+
+  const delayDone = Math.max(0, (end - _ctx.currentTime) * 1000);
+  signalTimeouts.push(setTimeout(() => onDone?.(), delayDone));
+  return end - now;                        // 再生にかかる秒数
 }
 ```
+
+`createOscillator()` は一定の高さの音を作る部品（オシレーター）、`createGain()` は音量を変える部品です。この 2 つを 1 音ごとに作ってつなぎ、`start(t)` と `stop(t + dur)` で鳴る時刻を予約します。
+
+以前の版のこのコードには、空白（語の間）で 7 を足していたため、直前の文字の間 3 と合わせて 10 になる誤りと、`onDone` を受け取っても呼んでいない誤りがありました。上のコードでは、空白で 4 を足し、最後の音が終わる時刻に `onDone` を呼ぶように直しています。
 
 ### 停止：スケジュール済みノードを配列で管理
 
@@ -79,6 +112,8 @@ function stop() {
 }
 ```
 
+まだ鳴っていない予約済みの音も、`stop()` を呼べば鳴らずに終わります。画面用のタイマーも `clearTimeout` でまとめて取り消します。
+
 ### クリックノイズ対策：ランプ処理
 
 ```javascript
@@ -89,9 +124,9 @@ gain.gain.setValueAtTime(volume, t + dur - RAMP);
 gain.gain.linearRampToValueAtTime(0, t + dur);           // 立ち下がり
 ```
 
-突然 0→1→0 と切り替えると「プチッ」とクリックノイズが出るので、`linearRampToValueAtTime` でなだらかに立ち上げ/立ち下げします。
+音量を突然 0 → 最大 → 0 と切り替えると「プチッ」というクリックノイズが出るので、`linearRampToValueAtTime` で数 ms かけてなだらかに上げ下げします。
 
-### AudioContext の遅延起動（Autoplay Policy対応）
+### AudioContext の遅延起動（自動再生の制限への対応）
 
 ```javascript
 function ensureCtx() {
@@ -100,29 +135,96 @@ function ensureCtx() {
 }
 ```
 
-ユーザー操作イベント（クリック等）内で初めて呼ぶことで、ブラウザのAutoplay Policyを回避します。
+ブラウザには、ユーザーが操作する前に音を出させない制限（Autoplay Policy）があります。ページを開いた時点で `AudioContext` を作ると止まった状態（`suspended`）になることがあるため、ボタンのクリックなど、ユーザー操作の処理の中で初めて作る・再開するようにします。
+
+### そのまま動かせる完全な例
+
+次の HTML を `morse.html` などの名前で保存し、ブラウザで開きます。`<script>` の中の「ここに貼る」の所には、上の `ensureCtx`・`play`・`stop` の 3 つをそのまま貼ります。
+
+```html
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<title>モールス信号の再生テスト</title>
+</head>
+<body>
+<input id="text" value="SOS SOS">
+<button id="play">再生</button>
+<button id="stop">停止</button>
+<span id="lamp" style="display:inline-block;width:20px;height:20px;border-radius:50%;background:#ccc"></span>
+<script>
+const MORSE_CODE = {
+  A: '.-', B: '-...', C: '-.-.', D: '-..', E: '.', F: '..-.', G: '--.', H: '....',
+  I: '..', J: '.---', K: '-.-', L: '.-..', M: '--', N: '-.', O: '---', P: '.--.',
+  Q: '--.-', R: '.-.', S: '...', T: '-', U: '..-', V: '...-', W: '.--', X: '-..-',
+  Y: '-.--', Z: '--..',
+  0: '-----', 1: '.----', 2: '..---', 3: '...--', 4: '....-',
+  5: '.....', 6: '-....', 7: '--...', 8: '---..', 9: '----.'
+};
+
+let wpm = 20;          // 1 分間に送る語数（速さ）
+let frequency = 600;   // 音の高さ（Hz）
+let volume = 0.3;      // 音量（0〜1）
+
+let _ctx = null;
+let scheduledOscs = [];   // 予約済みの発音（停止用）
+let signalTimeouts = [];  // 画面用タイマー（停止用）
+
+const lamp = document.getElementById('lamp');
+const onSignalOn  = () => { lamp.style.background = '#f59e0b'; };
+const onSignalOff = () => { lamp.style.background = '#ccc'; };
+
+// ここに貼る：ensureCtx()、play()、stop()
+
+document.getElementById('play').addEventListener('click', () => {
+  const sec = play(document.getElementById('text').value, {
+    onDone: () => console.log('再生が終わりました'),
+  });
+  console.log(`再生時間：約 ${sec.toFixed(2)} 秒`);
+});
+document.getElementById('stop').addEventListener('click', stop);
+</script>
+</body>
+</html>
+```
+
+「再生」を押すと「SOS SOS」がモールス信号で鳴り、音に合わせて右の丸が光ります。開発者ツールのコンソールに「再生時間：約 3.66 秒」と出て、鳴り終わると「再生が終わりました」と出れば成功です（20 WPM では短点が 0.06 秒、「SOS SOS」は短点 61 個分の長さです）。
+
+同じ予約処理を、実際には鳴らさずに音を計算だけする `OfflineAudioContext` で描いて確かめると、18 個の音の鳴り始めは、どれも計算した時刻と 0.001 秒未満の差で一致しました（2026年12月、Chrome）。
 
 ## setTimeout vs AudioContext 事前スケジュール
 
 | 比較 | setTimeout方式 | AudioContext事前スケジュール |
 |------|---------------|------------------------------|
-| タイミング精度 | ±数十msのドリフト蓄積 | サンプル精度（±0ms） |
-| 停止のしやすさ | clearTimeoutで不完全 | `osc.stop()` で確実 |
+| タイミング精度 | 毎回の遅れが積み重なる（上の測定では 200 回で約 1 秒） | 予約した時刻どおりに鳴り、ずれがたまらない |
+| 停止のしやすさ | `clearTimeout` で次の音は止まる | 予約済みの全ノードに `stop()` を呼ぶ |
 | 長い系列 | ずれが顕著 | ずれない |
 | UI更新 | 同じsetTimeoutで可 | 別途setTimeout（近似値でOK） |
 
 ## 注意点・ハマりポイント
 
-- **30msバッファ**: `now = currentTime + 0.03` のバッファがないと、<Term>AudioContext</Term>の処理待ちで最初の音が欠けることがあります
-- **UI更新はsetTimeoutでOK**: インジケーター点灯は多少ズレても視覚的には気にならないので、JSタイマーで十分
+- **30msバッファ**: `now = currentTime + 0.03` の余裕がないと、予約した時刻を音の処理がすでに過ぎていて、最初の音の頭が欠けることがあります
+- **UI更新はsetTimeoutでOK**: ランプの点灯は数十 ms ずれても目では気になりにくいので、JS のタイマーで十分です。上の完全な例では、`onDone` は計算上の終了時刻より 40ms ほど遅れて呼ばれました
+- **バックグラウンドのタブでは画面側が遅れる**: タブを裏に回すと、ブラウザが `setTimeout` の呼び出しを間引くことがあります。予約済みの音はそのまま鳴りますが、ランプや `onDone` は遅れて呼ばれる場合があります
 - **`scheduledOscs` の配列保持**: `stop()` 時に全ノードをキャンセルするため必須です
 
 ## 実際の活用事例
 
-このテクニックは、モールス信号学習アプリ「[KochSprint モールス道場](https://morse-master-psi.vercel.app)」（[GitHub](https://github.com/YujiFukami/morse-master)）で実際に使用しています。E/T から 0-9 まで全38文字のモールス信号をWPM 5〜40で再生しており、長い符号列でも一切ドリフトしません。
+このテクニックは、モールス信号学習アプリ「[KochSprint モールス道場](https://morse-master-psi.vercel.app)」（[GitHub](https://github.com/YujiFukami/morse-master)）で実際に使用しています。E/T から 0-9 まで全38文字のモールス信号をWPM 5〜40で再生しており、長い符号列でもずれがたまりません。
+
+## 使う場面／使わない場面
+
+- **使う場面**：長さが決まっている音の並び（モールス信号の 1 文、決まった小節数のリズムなど）を、正確な間隔で鳴らすとき
+- **使わない場面**：止めるまで鳴り続けるメトロノームや、途中で速さを変える演奏のように、終わりが決まっていないとき。全部を最初に予約できないので、少し先（たとえば 0.1 秒先）までの音だけを短い間隔で予約し続ける「先読みスケジューラー」の形にします
+- **要らない場面**：ボタンを押したときの効果音を 1 回鳴らすだけなら、`<audio>` 要素や `start()` をすぐ呼ぶだけで十分です
 
 ## まとめ
 
-- `AudioContext.currentTime` による **事前スケジュール** で、サンプル精度のタイミング制御が可能
+- `AudioContext.currentTime` による **事前スケジュール** で、ずれのたまらないタイミング制御ができる
 - `linearRampToValueAtTime` で **クリックノイズを除去**
-- `ensureCtx()` でAutoplay Policyを回避、`scheduledOscs` 配列で停止を確実化
+- `ensureCtx()` でユーザー操作の中から音を始め、`scheduledOscs` 配列で停止を確実化
+
+## 関連記事
+
+- [pointer-events:noneの全画面オーバーレイで音と連動する視覚フィードバック](/articles/vanillajs/signal-flash-overlay)

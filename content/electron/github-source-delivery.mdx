@@ -5,20 +5,28 @@ slug: "github-source-delivery"
 tags: ["Electron", "Git", "GitHub", "バッチファイル", "gitignore"]
 description: "node_modulesやDBファイルを除外しつつ、コミットとpushをワンクリックで完結させるバッチファイルとgitignoreテンプレートのセットです。"
 date: "2026-04-22"
+updated: "2026-12-23"
 ---
 
 ## はじめに
 
-<Term query="Electron アプリ">Electron</Term> デスクトップアプリをクライアントへ納品する際、毎回手作業でのコマンド入力は想像以上に手間がかかりますよね。`node_modules/` や `dist/` などのビルド成果物を除外して、個人情報を含む DB ファイルも弾いて、コミットメッセージを入力して、push する——このフローを繰り返すのは非効率です。
+<Term query="Electron アプリ">Electron</Term> デスクトップアプリのソースコードを、発注者の GitHub リポジトリへ何度も納品していると、毎回のコマンド入力が手間になります。`node_modules/` や `dist/` などのビルド成果物を除外し、個人情報を含む DB ファイルも弾き、コミットメッセージを入れて push する——この流れを毎回手で繰り返すのは非効率で、打ち間違いも起きます。
 
-また、`.gitignore` の設定が甘いと「うっかり `*.db` を push してしまった」「`release/` の巨大バイナリが入ってしまった」という事故につながります。**厳格な `.gitignore` と、ワンクリック push バッチをセットで用意する**ことで、安全かつ効率的な納品フローが完成します。
+また、`.gitignore`（Git に記録しないファイルを並べた設定ファイル）の設定が甘いと「うっかり `*.db` を push してしまった」「`release/` の巨大なファイルが入ってしまった」という事故につながります。**除外を厳しめにした `.gitignore` と、ダブルクリックで push まで終わるバッチファイルをセットで用意する**と、安全で手早い納品の流れができます。
+
+**この記事の前提**
+
+- 対象：Windows で Electron アプリを作り、ソースコードを GitHub のプライベートリポジトリで納品している人
+- 必要なもの：Windows 10／11、Git for Windows、納品先リポジトリへ push できる GitHub の権限
+- 動かす場所：バッチファイル（`.bat`）はプロジェクトの直下に置き、エクスプローラーからダブルクリックで実行します
+- 確認した時期：2026年12月、Windows 11。GitHub の代わりに手元に作った空のリポジトリを push 先にして、push の成功・変更なし・origin 未設定・push の拒否の 4 通りの動きを確かめました
 
 ## こんな場面で使えます
 
-- <Term query="Electron アプリ">Electron</Term> アプリをクライアントの GitHub プライベートリポジトリへ定期的に納品する
+- <Term query="Electron アプリ">Electron</Term> アプリを発注者の GitHub プライベートリポジトリへ定期的に納品する
 - 毎回 `git add / commit / push` を手打ちしている手間を省きたい
 - `node_modules/` `dist/` `*.db` の除外漏れ事故を防ぎたい
-- 旧版バックアップフォルダや日本語フォルダ名のディレクトリも確実に除外したい
+- 旧版のバックアップフォルダや日本語名のフォルダも確実に除外したい
 - コミットメッセージを省略した場合もタイムスタンプで自動生成したい
 
 ## 実装コード
@@ -39,14 +47,15 @@ release/
 *.zip
 データ出力/
 
-# 旧版バックアップ
-顧客管理アプリ(完全版)/
-顧客管理アプリ(完成版)/
+# 旧版バックアップ（フォルダ名は自分の命名に合わせる）
+_old/
+backup_*/
 
 # ログ・一時ファイル
 *.log
 .DS_Store
 Thumbs.db
+# cmd で「> $null」と書いたときにできてしまう誤ったファイル
 $null
 
 # Vite キャッシュ
@@ -55,14 +64,19 @@ $null
 # electron-builder キャッシュ
 .cache/
 
-# Windows ショートカット（バイナリ）
+# Windows のショートカット（.lnk はバイナリ、.url はインターネットショートカット）
+*.lnk
 *.url
 
 # Claude Code ローカル設定
 .claude/
 ```
 
+`データ出力/` のような日本語のフォルダ名も、このように書けば除外できます。旧版のバックアップは、プロジェクトの中に置くなら名前の付け方を決めておき（例：`backup_` で始める）、その形で除外すると漏れにくくなります。
+
 ### `github-push.bat` — push 自動化バッチ
+
+バッチファイルの中は英数字だけ（ASCII）で書き、改行コードは CRLF で保存します。理由は下の「注意点」で説明します。
 
 ```bat
 @echo off
@@ -70,77 +84,79 @@ chcp 65001 >nul
 setlocal enabledelayedexpansion
 
 REM ==========================================================
-REM  GitHub Push バッチ
-REM  - 全変更をステージング
-REM  - コミットメッセージを入力（空欄なら日時で自動生成）
-REM  - origin/main へ push
+REM  GitHub push batch
+REM  - stage all changes
+REM  - ask for a commit message (empty = timestamp)
+REM  - push to origin/main
+REM  Save this file as ASCII (no Japanese) with CRLF line endings.
 REM ==========================================================
 
 cd /d "%~dp0"
 
+REM --- clear variables that may come from the environment ---
+set "HAS_CHANGES="
+set "MSG="
+
 echo.
 echo ==============================================
-echo   GitHub Push : <リポジトリ名>
+echo   GitHub Push : my-app
 echo ==============================================
 echo.
 
-REM --- リモート確認 ---
+REM --- check the remote ---
 git remote get-url origin >nul 2>&1
 if errorlevel 1 (
-    echo [ERROR] origin リモートが設定されていません。
-    echo         先に以下を実行してください:
+    echo [ERROR] Remote "origin" is not set.
+    echo         Run this first:
     echo         git remote add origin https://github.com/USER/REPO.git
     pause
     exit /b 1
 )
 
-REM --- 変更状況の表示 ---
-echo --- 現在の変更 ---
+REM --- show changes ---
+echo --- Changes ---
 git status --short
 echo.
 
-REM --- 変更が無ければ早期リターン ---
+REM --- nothing to commit: just push ---
 for /f %%i in ('git status --porcelain') do set HAS_CHANGES=1
 if not defined HAS_CHANGES (
-    echo [INFO] コミットすべき変更はありません。
+    echo [INFO] Nothing to commit.
     git push origin main
     pause
     exit /b 0
 )
 
-REM --- コミットメッセージ入力 ---
-set /p MSG="コミットメッセージを入力してください（空欄でタイムスタンプ自動）: "
+REM --- commit message ---
+set /p MSG="Commit message (empty = timestamp): "
 
 if "!MSG!"=="" (
-    for /f "tokens=1-3 delims=/-. " %%a in ("%date%") do (
-        set Y=%%a& set M=%%b& set D=%%c
+    for /f "usebackq delims=" %%a in (`powershell -NoProfile -Command "Get-Date -Format 'yyyy-MM-dd HH:mm'"`) do (
+        set "MSG=update %%a"
     )
-    for /f "tokens=1-2 delims=:." %%a in ("%time%") do (
-        set H=%%a& set MI=%%b
-    )
-    set H=!H: =0!
-    set MSG=update !Y!-!M!-!D! !H!:!MI!
 )
 
 git add -A
-if errorlevel 1 ( echo [ERROR] git add 失敗 & pause & exit /b 1 )
+if errorlevel 1 ( echo [ERROR] git add failed & pause & exit /b 1 )
 
 git commit -m "!MSG!"
-if errorlevel 1 ( echo [ERROR] git commit 失敗 & pause & exit /b 1 )
+if errorlevel 1 ( echo [ERROR] git commit failed & pause & exit /b 1 )
 
 git push origin main
 if errorlevel 1 (
-    echo [ERROR] プッシュ失敗（PAT を再入力してください）
+    echo [ERROR] git push failed. Check sign-in, network, or new commits on GitHub.
     pause
     exit /b 1
 )
 
 echo.
 echo ==============================================
-echo   完了 : !MSG!
+echo   Done : !MSG!
 echo ==============================================
 pause
 ```
+
+`my-app` の部分は、自分のリポジトリ名に書き換えます。ダブルクリックすると変更の一覧が出て、コミットメッセージを聞かれます。何も入れずに Enter を押すと `update 2026-12-23 09:11` のような日時のメッセージになり、最後に `Done : ...` と出れば push まで終わっています。
 
 ### 初回セットアップ手順
 
@@ -159,22 +175,39 @@ git push -u origin main
 # 以降はダブルクリックで push 完了
 ```
 
+`git add -A` の前に `.gitignore` を置いておくのが大切です。先に一度記録したファイルは、後から `.gitignore` に書いても記録から外れません（後述）。
+
 ## 注意点・ハマりポイント
 
-- **`chcp 65001` は必須**: これを入れないと日本語コミットメッセージがコマンドプロンプト上で文字化けします。バッチの先頭に必ず入れてください。
-- **`enabledelayedexpansion` + `!VAR!`**: `if` ブロック内で変数を使う場合、通常の `%VAR%` は展開されません。`!VAR!` 記法が必要です。
-- **`cd /d "%~dp0"`**: ダブルクリックで起動した場合、カレントディレクトリがバッチ配置場所と異なるケースがあります。この行でバッチファイルを置いた場所に固定します。
-- **タイムスタンプのロケール差**: `%date%` と `%time%` の区切り文字はロケール設定によって `/` `-` `.` `:` が混在します。`delims=/-. ` と全種類を指定しておくのが安全です。
-- **`H=!H: =0!`**: `%time%` の時刻が 1 桁（`9:30`）の場合、先頭にスペースが入ります。これを `0` に置換して `09:30` にそろえる処理です。
-- **`*.asar` の除外**: electron-builder が生成するパッケージ成果物で数十 MB になります。リポジトリには絶対に含めないでください。
-- **Windows 認証**: 初回 push 時に Git Credential Manager がブラウザ認証を求めます。一度認証すれば PAT は OS のクレデンシャルストアに保存され、以後は自動です。更新が必要な場合は「Windows 資格情報マネージャー」から `git:https://github.com` を編集します。
+- **バッチファイルに日本語を書かない**: 日本語の Windows の `cmd.exe` は、バッチファイルを Shift_JIS 系の文字コードで読み始めます。UTF-8 の日本語を書き、先頭で `chcp 65001` に切り替えても、2026年12月にこの環境で試すと、日本語の `REM` 行の一部が別のコマンドとして実行されるエラーが出ました。表示する文は英数字にしておくのが安全です（詳しくは「[ps1の文字化けとbatの改行コードの対策](/articles/powershell/bat-ps1-encoding-line-ending)」）。
+- **`chcp 65001` の役割**: 画面の文字コードを UTF-8 に切り替えます。Git が出す日本語（日本語のファイル名など）の文字化けを減らす目的で入れています。コミットメッセージに日本語を入れたい場合は、環境によって化けることがあるので、最初に一度試してから使ってください。
+- **`enabledelayedexpansion` + `!VAR!`**: `if` や `for` の `( )` の中で値を変えた変数は、通常の `%VAR%` では変更前の値のままになります。その場で変えた値を読むには `!VAR!` 記法が必要です。
+- **`cd /d "%~dp0"`**: どこから起動しても、作業する場所をバッチファイルを置いたフォルダに固定します。別のフォルダから呼び出したときに、違うリポジトリで git が動く事故を防ぎます。
+- **日時は PowerShell で作る**: `%date%` と `%time%` は、Windows の地域設定によって「2026/12/23」や「Wed 12/23/2026」のように形が変わるため、区切り文字で切り分ける方法は環境によって年月日がずれます。`Get-Date -Format` を使えば、どの環境でも同じ形になります。
+- **`set "MSG="` で先に空にする**: `set /p` は何も入力されないと変数を変えません。外の環境に同じ名前の変数があると、それがそのままコミットメッセージになるので、最初に空にしておきます。
+- **`*.asar` の除外**: electron-builder が作る、アプリのファイルをまとめた成果物で、数十 MB になることもあります。リポジトリには含めないでください。
+- **すでに記録したファイルは `.gitignore` では外れない**: 以前にコミットした `*.db` などは、`.gitignore` に足しても記録され続けます。`git rm --cached ファイル名` で記録からだけ外し（手元のファイルは残ります）、その変更をコミットします。push 済みの履歴には残るので、個人情報を含む場合は履歴の書き換えも検討します。
+- **push が拒否されたとき**: 発注者側でもコミットしていると、GitHub 側に新しい変更があって push が拒否されます。バッチは `git push failed` で止まるので、`git pull` で取り込んでからもう一度実行します。
+- **Windows 認証**: 初回 push 時に Git Credential Manager（Git for Windows に付いてくる認証の仕組み）がブラウザでのサインインを求めます。一度サインインすれば認証情報は Windows に保存され、以後は自動です。やり直したいときは「Windows 資格情報マネージャー」で `git:https://github.com` を編集または削除します。
 
 ## 実際の活用事例
 
 このテクニックは、お客様からご依頼いただいた業務系デスクトップアプリ開発案件で実際に活用したノウハウです。守秘義務の都合から詳細は伏せますが、案件固有のデータファイルや出力ディレクトリを確実に除外しながら、ダブルクリック一発でソースコードを GitHub へ納品できる体制を整えました。
 
+## 使う場面／使わない場面
+
+- **使う場面**：1 人で開発し、`main` に直接 push してよい納品用リポジトリへ、作業の区切りごとに送るとき
+- **使わない場面**：複数人で開発していて、ブランチを分けてプルリクエストで確認してから取り込む運用のとき。`git add -A` は全部の変更をまとめて記録するので、コミットを分けたいときも手で操作します
+- **ほかの手を考える場面**：ビルド済みのアプリ（インストーラーなど）を届けたいときは、リポジトリに入れず GitHub Releases などの配布の仕組みを使います
+
 ## まとめ
 
 - **`.gitignore` の厳格化**と**push バッチのセット**で、納品フローを安全かつワンクリックに
-- `chcp 65001` + `enabledelayedexpansion` の 2 点セットで日本語・変数展開の問題を回避
+- バッチは**英数字だけ・CRLF** で書き、`enabledelayedexpansion` で変数展開の問題を避ける
 - 変更なし時もリモートに push するため、ローカルが先行しているケースも救済できる
+
+## 関連記事
+
+- [ps1の文字化けとbatの改行コードの対策（PowerShell 5.1）](/articles/powershell/bat-ps1-encoding-line-ending)
+- [package.jsonのversionをVite+Electronアプリ全体に自動反映する方法](/articles/electron/packagejson-version-inject)
+- [Webアプリ受託開発ではGitHubやDBのアカウントは誰が管理すべきか？](/articles/summary/webapp-contract-account-ownership)

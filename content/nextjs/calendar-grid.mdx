@@ -5,13 +5,21 @@ slug: "calendar-grid"
 tags: ["React", "CSS Grid", "カレンダー", "UI", "Tailwind CSS"]
 description: "ライブラリ不要でCSS Grid（grid-cols-7）を使った月別カレンダーの実装パターン。"
 date: "2026-04-16"
+updated: "2026-12-23"
 ---
 
 ## はじめに
 
 カレンダー表示が必要になったとき、`react-calendar` や `fullcalendar` のようなライブラリを使うのが一般的です。でも、「日付セルにカスタムデータ（作業時間、金額、件数など）を自由に表示したい」となると、ライブラリのカスタマイズが大変になることがあります。
 
-<Term>CSS Grid</Term>の `grid-cols-7` を使えば、ライブラリ不要で柔軟なカレンダーが作れます。日付の計算もJavaScriptの `Date` オブジェクトだけで十分です。
+<Term>CSS Grid</Term>の `grid-cols-7`（1行を7列に分けるTailwind CSSのクラス）を使えば、ライブラリ不要で柔軟なカレンダーが作れます。日付の計算もJavaScriptの `Date` オブジェクトだけで十分です。
+
+**この記事の前提**
+
+- 対象：<Term>React</Term>や<Term>Next.js</Term>の画面に、日ごとの数値を載せた月のカレンダーを出したい人
+- 必要なもの：ReactとTailwind CSS（v3.4以降かv4）を使ったプロジェクト。<Term>TypeScript</Term>で書いています
+- 動かす場所：カレンダーの部品を1つのファイルにまとめ、ページから呼び出します
+- 確認した時期：2026年12月（React 19 で表示を確認）
 
 ## こんな場面で使えます
 
@@ -24,70 +32,111 @@ date: "2026-04-16"
 
 ### データ構造
 
+カレンダーに渡すデータは、「日付の日の部分 → 値」の対応表にします。値は何でもよく、ここでは作業時間の秒数を入れています。
+
 ```typescript
 // 日付（日） → 値のマッピング
-const calData: Record<number, number> = {}  // { 1: 3600, 5: 7200, ... }
+const calData: Record<number, number> = { 1: 3600, 5: 7200, 18: 5400 }  // 1日=1時間、5日=2時間、18日=1時間30分
 ```
 
-### カレンダーグリッド
+### カレンダーグリッド（部品全体）
+
+次のコードを `components/MonthCalendar.tsx` として保存します。年・月・データを受け取り、1か月分のカレンダーを描く部品です。
 
 ```tsx
 const DAY_LABELS = ['日', '月', '火', '水', '木', '金', '土']
-const daysInMonth = new Date(year, month, 0).getDate()
-const firstDayOfWeek = new Date(year, month - 1, 1).getDay()
 
-<div className="grid grid-cols-7 gap-1">
-  {/* 曜日ヘッダー */}
-  {DAY_LABELS.map((d, i) => (
-    <div
-      key={d}
-      className={`text-center text-xs font-medium py-1
-        ${i === 0 ? 'text-red-500' : i === 6 ? 'text-blue-500' : 'text-gray-500'}`}
-    >
-      {d}
-    </div>
-  ))}
+type Props = {
+  year: number                     // 例: 2026
+  month: number                    // 1〜12（1 = 1月）
+  calData: Record<number, number>  // 日 → 値（ここでは秒数）
+}
 
-  {/* 月初の空白セル */}
-  {Array.from({ length: firstDayOfWeek }).map((_, i) => (
-    <div key={`empty-${i}`} />
-  ))}
+// 秒数を「1:30」のような時間表示にする
+function formatValue(sec: number) {
+  const h = Math.floor(sec / 3600)
+  const m = Math.floor((sec % 3600) / 60)
+  return `${h}:${String(m).padStart(2, '0')}`
+}
 
-  {/* 日付セル */}
-  {Array.from({ length: daysInMonth }, (_, i) => i + 1).map((day) => {
-    const value = calData[day] || 0
-    const hasData = value > 0
-    const dow = new Date(year, month - 1, day).getDay()
+export function MonthCalendar({ year, month, calData }: Props) {
+  const daysInMonth = new Date(year, month, 0).getDate()
+  const firstDayOfWeek = new Date(year, month - 1, 1).getDay()
 
-    return (
-      <div
-        key={day}
-        className={`rounded-lg p-1.5 min-h-14 text-center border
-          ${hasData ? 'border-blue-300' : 'border-gray-100'}
-          ${dow === 0 ? 'text-red-600' : dow === 6 ? 'text-blue-600' : 'text-gray-700'}`}
-        style={{
-          backgroundColor: hasData ? 'rgba(59, 130, 246, 0.1)' : undefined,
-        }}
-      >
-        <div className="text-xs font-medium">{day}</div>
-        {hasData && (
-          <div className="text-xs font-bold mt-1 text-blue-600">
-            {formatValue(value)}
+  return (
+    <div>
+      <div className="mb-2 text-sm font-bold">{year}年{month}月</div>
+      <div className="grid grid-cols-7 gap-1">
+        {/* 曜日ヘッダー */}
+        {DAY_LABELS.map((d, i) => (
+          <div
+            key={d}
+            className={`text-center text-xs font-medium py-1
+              ${i === 0 ? 'text-red-500' : i === 6 ? 'text-blue-500' : 'text-gray-500'}`}
+          >
+            {d}
           </div>
-        )}
+        ))}
+
+        {/* 月初の空白セル */}
+        {Array.from({ length: firstDayOfWeek }).map((_, i) => (
+          <div key={`empty-${i}`} />
+        ))}
+
+        {/* 日付セル */}
+        {Array.from({ length: daysInMonth }, (_, i) => i + 1).map((day) => {
+          const value = calData[day] || 0
+          const hasData = value > 0
+          const dow = new Date(year, month - 1, day).getDay()
+
+          return (
+            <div
+              key={day}
+              className={`rounded-lg p-1.5 min-h-14 text-center border
+                ${hasData ? 'border-blue-300' : 'border-gray-100'}
+                ${dow === 0 ? 'text-red-600' : dow === 6 ? 'text-blue-600' : 'text-gray-700'}`}
+              style={{
+                backgroundColor: hasData ? 'rgba(59, 130, 246, 0.1)' : undefined,
+              }}
+            >
+              <div className="text-xs font-medium">{day}</div>
+              {hasData && (
+                <div className="text-xs font-bold mt-1 text-blue-600">
+                  {formatValue(value)}
+                </div>
+              )}
+            </div>
+          )
+        })}
       </div>
-    )
-  })}
-</div>
+    </div>
+  )
+}
 ```
 
-ポイントは `firstDayOfWeek` の空白セルです。月の1日が水曜日なら3つの空白セルを先頭に入れることで、正しい曜日位置に日付が並びます。
+ページから呼ぶときは、次のように書きます（`app/calendar-demo/page.tsx` の例）。
+
+```tsx
+import { MonthCalendar } from '@/components/MonthCalendar'
+
+export default function CalendarDemoPage() {
+  return (
+    <main className="max-w-md p-4">
+      <MonthCalendar year={2026} month={12} calData={{ 1: 3600, 5: 7200, 18: 5400 }} />
+    </main>
+  )
+}
+```
+
+開発サーバー（`npm run dev`）でこのページを開き、2026年12月のカレンダーが「1日が火曜日の列から始まり、31日で終わる」形で出て、1日・5日・18日のセルが薄い青になり、`1:00`・`2:00`・`1:30` と表示されれば成功です。
+
+ポイントは `firstDayOfWeek` の空白セルです。`getDay()` は曜日を日曜=0〜土曜=6の数で返すので、その数だけ空のセルを先頭に入れると、1日が正しい曜日の列に来ます。月の1日が水曜日（3）なら空白セルは3つです。グリッドは7列なので、あとはセルを順に並べるだけで、8日目以降は自動で次の行に折り返します。
 
 ## 使い方・カスタマイズ
 
 ### タスクの色と連動させる
 
-DB由来のHEXカラーコードを使って、セルの色を動的に変える場合：
+DB由来のHEXカラーコードを使って、セルの色を動的に変える場合は、上のコードの `backgroundColor` と枠線の色を次の値に置き換えます。`colorToStyle` の中身は「[TailwindでDB由来の色を動的に適用する方法（HEX→RGBA変換）](/articles/nextjs/hex-rgba-dynamic-color)」で紹介しています。
 
 ```typescript
 import { colorToStyle } from '@/lib/utils'
@@ -96,12 +145,18 @@ const bgColor = hasData ? colorToStyle(taskColor, 0.25) : undefined
 const borderColor = hasData ? colorToStyle(taskColor, 0.8) : undefined
 ```
 
+`taskColor`（`"#3B82F6"` のような色）は、Props に足して呼び出し側から渡します。枠線の色を `style` で指定するときは、`className` の `border-blue-300` は外し、`style={{ backgroundColor: bgColor, borderColor }}` のようにまとめて渡します。
+
 ### 全期間カレンダー（複数月並列表示）
 
-月ごとのデータをグループ化して並べます。
+月ごとのデータを `"2026-11"` のような「年-月」のキーでまとめ、`MonthCalendar` を並べます。
 
 ```tsx
-const allCalData: Record<string, Record<number, number>> = {}
+// "年-月" → (日 → 値)。月は必ず2桁にする（"2026-09"）
+const allCalData: Record<string, Record<number, number>> = {
+  '2026-11': { 3: 3600, 20: 1800 },
+  '2026-12': { 1: 3600, 5: 7200, 18: 5400 },
+}
 const monthKeys = Object.keys(allCalData).sort()
 
 <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -112,15 +167,23 @@ const monthKeys = Object.keys(allCalData).sort()
 </div>
 ```
 
+`sort()` は文字列として並べるので、月を1桁で書くと `"2026-10"` が `"2026-9"` より前に来てしまいます。キーを作るときは `String(month).padStart(2, '0')` で2桁にそろえます。
+
 ## 注意点・ハマりポイント
 
-- **`new Date(year, month, 0).getDate()`**: monthは1-indexed（1=1月）で、日を0にすると前月の末日が返ります。これで月末日を取得できます
-- **日曜=赤、土曜=青**: 日本式の色分けです。海外向けならカスタマイズしましょう
+- **`new Date(year, month, 0).getDate()`**: `Date` の月の引数は0始まり（0=1月）です。ここに1始まりの `month` をそのまま渡すと「翌月」を指し、日を0にすると「翌月の0日」＝その月の末日になります。これで月末日（28〜31）が取れます。うるう年の2月も自動で29になります
+- **日曜=赤、土曜=青**: 日本式の色分けです。海外向けならカスタマイズしましょう。祝日は `Date` では分からないので、祝日の一覧を別に用意して色を変えます
 - **`min-h-14`**: セルの最小高さを揃えておかないと、データの有無でレイアウトが崩れます
+- **月曜始まりにしたいとき**: 空白セルの数を `(firstDayOfWeek + 6) % 7` にし、`DAY_LABELS` を月曜から並べ替えます。曜日の色分けの条件も合わせて直します
 
 ## 実際の活用事例
 
-このテクニックは、作業時間管理Webアプリ「[らくログタスク](https://rakulog-app.vercel.app)」で実際に使用しています。特定作業集計画面で月別モードと全期間モード（複数月カレンダー並列表示）の両方に対応しており、task_masterテーブルの色と連動して各セルがタスクカラーで表示されます。
+このテクニックは、作業時間管理Webアプリ「[らくログタスク](https://rakulog-app.vercel.app)」で実際に使用しています。作業ごとの集計画面で、1か月だけ出すモードと、全期間の月を並べて出すモードの両方に使っており、作業ごとに登録した色で各セルが塗られます。
+
+## 使う場面／使わない場面
+
+- **使う場面**：日ごとの数値や印を一覧したいだけのカレンダー。表示の中身を自由に変えたいときほど、自作の方が早く済みます
+- **使わない場面**：予定をドラッグで動かす、週表示や時間ごとの表示に切り替える、複数日にまたがる予定を帯で描く、といった機能が要るときは、`fullcalendar` などのライブラリを使う方が早くて安全です
 
 ## まとめ
 

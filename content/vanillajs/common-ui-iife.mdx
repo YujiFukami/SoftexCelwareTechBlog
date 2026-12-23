@@ -5,20 +5,35 @@ slug: "common-ui-iife"
 tags: ["バニラJS", "IIFE", "モジュール化", "DRY", "リファクタリング"]
 description: "フレームワークなしで共通UIコードを切り出すIIFEパターン。実測170行以上の重複削減事例付き。"
 date: "2026-04-17"
+updated: "2026-12-23"
 ---
 
 ## はじめに
 
 複数ページ（トレーナー・タイムアタック・ワードチャレンジなど）に同じUIコードが重複していて、「文字タップグリッド」「シグナルフラッシュ」「設定スライダー」を各ページで170行以上コピペしている、という状況はバニラJS開発ではよくあります。
 
-Reactなどのフレームワークを使わなくても、**<Term>IIFE</Term>（即時実行関数式）モジュール** に集約すれば、フレームワーク不要でスコープ汚染なしの共通UIが作れます。
+Reactなどのフレームワークを使わなくても、**<Term>IIFE</Term>（即時実行関数式）モジュール** に集約すれば、外に出す名前を1つに絞った共通UIが作れます。IIFE は `(() => { ... })()` のように、関数を定義してすぐ実行する書き方です。中で作った変数や関数は外から見えず、`return` したものだけが外から使えます。
+
+**この記事の前提**
+
+- 対象：ビルドツールやフレームワークを使わず、`<script>` タグで JS を読み込むサイトで、複数ページの重複コードを減らしたい人
+- 必要な知識：JavaScript の関数と、`addEventListener` の基本
+- 動かす場所：ブラウザの JavaScript。下の「完全な例」は HTML ファイル1つで動きます
+- 確認した時期：2026年12月（デスクトップ版の Chrome で確認）
 
 ## こんな場面で使えます
 
 - バニラJSで複数ページに同じUIがあるサイト
 - フレームワーク導入のコストを避けたい小〜中規模プロジェクト
 - コードの重複を削減して保守性を上げたいタイミング
-- `const` / `let` でグローバル汚染したくない場面
+- 共通部品のために、グローバルな名前（どのファイルからも見える名前）をたくさん増やしたくない場面
+
+## 直す前と後の形
+
+<figure>
+  <img src="/articles/vanillajs/common-ui-iife/common-ui-structure.png" alt="直す前は3つのページのJSそれぞれに文字ボタン・点滅・スライダーのコードがコピーされている。直した後は共通部分をcommon-ui.jsにまとめ、各ページのJSは関数を呼び出し、ページ固有の正解判定だけを持つ。読み込み順はmorse.js、common-ui.js、ページのJSの順" />
+  <figcaption>共通部分は common-ui.js に1つだけ置き、ページごとに違う処理（正解判定など）は引数の関数で渡します。</figcaption>
+</figure>
 
 ## 実装コード
 
@@ -26,9 +41,11 @@ Reactなどのフレームワークを使わなくても、**<Term>IIFE</Term>�
 
 1. **同じHTML構造** が複数ページに現れる → JS生成に切り出す
 2. **同じイベントリスナー** が複数ページにある → 関数化
-3. ページ固有の判定ロジックは **コールバックで外出し**
+3. ページ固有の判定ロジックは **コールバックで外出し**（コールバックは、引数として渡しておき、あとで呼んでもらう関数のことです）
 
-### common-ui.js の構造
+### common-ui.js の構造（実際のアプリからの抜粋）
+
+次のコードは、モールス信号アプリで使っている形からの抜粋です。`MorseEngine` は音を鳴らす別ファイル（morse.js）の部品で、この記事には載せていません。動かして試すときは、後の「完全な例」を使ってください。
 
 ```javascript
 /**
@@ -83,7 +100,7 @@ const CommonUI = (() => {
       MorseEngine.setWpm(+e.target.value);
       document.getElementById('speed-label').textContent = e.target.value;
     });
-    // 周波数・音量も同様
+    // 周波数・音量も同様（省略）
   }
 
   return { buildCharGrid, setupSignalFlash, bindSettings };
@@ -116,33 +133,124 @@ const TimeAttackApp = (() => {
 })();
 ```
 
+`handleAnswer` は、このページの正解判定の関数です。ページごとに中身が違う部分なので、共通側には置かず、コールバックとして渡しています。
+
+### 完全な例（HTMLファイル1つで動く）
+
+文字タップグリッドだけを取り出して、1ファイルで試せる形にしたものです。`iife-demo.html` などの名前で保存し、ブラウザで開きます。実際のサイトでは、2つの `<script>` の中身を `common-ui.js` とページ用の JS に分けます。
+
+```html
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<title>CommonUI の動作確認</title>
+<style>
+  .char-grid-keys { display: grid; grid-template-columns: repeat(6, 44px); gap: 4px; }
+  .char-key { height: 40px; font-size: 16px; }
+  .char-key--wide { grid-column: span 2; }
+  .char-key.pressed { background: #cde; }
+</style>
+</head>
+<body>
+  <p>入力：<span id="answer"></span></p>
+  <div id="char-input-grid"></div>
+
+  <!-- 本来は js/common-ui.js として別ファイルにする部分 -->
+  <script>
+  const CommonUI = (() => {
+    function buildCharGrid(containerId, onChar, onBackspace) {
+      const container = document.getElementById(containerId);
+      if (!container) return;
+
+      const CHARS = 'ABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890';
+      const wrapper = document.createElement('div');
+      wrapper.className = 'char-grid-keys';
+
+      for (const ch of CHARS) {
+        const btn = document.createElement('button');
+        btn.className = 'char-key';
+        btn.textContent = ch;
+        btn.addEventListener('click', () => {
+          onChar(ch);
+          btn.classList.add('pressed');
+          setTimeout(() => btn.classList.remove('pressed'), 120);
+        });
+        wrapper.appendChild(btn);
+      }
+
+      const bsBtn = document.createElement('button');
+      bsBtn.className = 'char-key char-key--wide';
+      bsBtn.textContent = '⌫';
+      bsBtn.addEventListener('click', () => onBackspace());
+      wrapper.appendChild(bsBtn);
+      container.appendChild(wrapper);
+    }
+
+    return { buildCharGrid };
+  })();
+  </script>
+
+  <!-- 本来はページごとの js/xxx.js にする部分 -->
+  <script>
+  const DemoPage = (() => {
+    let text = '';
+    const answer = document.getElementById('answer');
+
+    function init() {
+      CommonUI.buildCharGrid(
+        'char-input-grid',
+        (ch) => { text += ch; answer.textContent = text; },           // 文字が押されたとき
+        ()   => { text = text.slice(0, -1); answer.textContent = text; } // ⌫ が押されたとき
+      );
+    }
+    return { init };
+  })();
+
+  DemoPage.init();
+  </script>
+</body>
+</html>
+```
+
+A〜Z と 0〜9、⌫ のボタンが並び、押した文字が「入力：」の後ろに出れば成功です。たとえば S・O・S・9・⌫ と押すと「SOS」になります。ページ側の変数 `text` は IIFE の中にあるので、ほかのスクリプトからは見えません。
+
 ## 設計のポイント
 
 | 設計判断 | 理由 |
 |---------|------|
-| **IIFEパターン** | フレームワーク不要でスコープ汚染なし |
-| **コールバック引数** | ページ固有ロジックを外出しして共通モジュールを汚染しない |
+| **IIFEパターン** | 外に出る名前は `CommonUI` の1つだけ。中の変数や補助関数はほかのファイルと名前がぶつからない |
+| **コールバック引数** | ページ固有ロジックを外出しして、共通モジュールにページごとの分岐を書かずに済む |
 | **Optional chaining (`?.`)** | 要素が存在しないページでもエラーにならない |
 | **ID で要素取得** | 呼び出し側はID名を合わせるだけで動く |
+
+なお、`const CommonUI = ...` をファイルの一番外側に書くと、ほかの `<script>` からは `CommonUI` で使えますが、`window.CommonUI` としては参照できません（`const` の性質です）。
 
 ## いつ共通化すべきか
 
 - **2ページ以上で同じコード** が現れたら切り出しを検討
-- **30行超の重複** はメンテコストが高くなる前に共通化
-- 共通化後は **元ページのコードを削除** してテスト（中途半端な残留が最悪）
+- **30行超の重複** はメンテコストが高くなる前に共通化（30行は目安です）
+- 共通化後は **元ページのコードを削除** してテスト（古いコードが残っていると、どちらが動いているのか分からなくなります）
 
 ## 注意点・ハマりポイント
 
-- **読み込み順**: 依存ライブラリ（例: MorseEngine）が CommonUI より先、ページ固有JSは最後
-- **Optional chaining 必須**: `indicator?.classList.add(...)` にしないと、要素がないページでエラーになります
+- **読み込み順**: 依存ライブラリ（例: MorseEngine）が CommonUI より先、ページ固有JSは最後。関数を呼ぶ時点で読み込まれていないと「MorseEngine is not defined」などのエラーになります
+- **要素がないページへの備え**: そのページにない要素は `getElementById` が `null` を返します。`indicator?.classList.add(...)` のように `?.` を付けるか、`if (!indicator) return;` で先に抜けないと、エラーで止まります
+- **同じ関数を2回呼ばない**: `buildCharGrid` を同じ場所に2回呼ぶと、ボタンが2組できます。`bindSettings` も2回呼ぶとイベントが二重に登録されます
 - **中途半端な残留に注意**: 共通化して呼び出しは切り替えたのに、元ページに古いコードが残っていると気づきにくいバグの温床になります
+
+## 使う場面／使わない場面
+
+- 使う：`<script>` タグで読み込む数ページ規模のサイトで、同じUIを何か所にもコピーしているとき
+- 使わない：ビルドツール（Vite など）を使っている、またはファイル数が多い場合は、`import` / `export` を使う ES モジュール（`<script type="module">`）の方が依存関係を追いやすくなります
+- 画面の状態管理が複雑になってきたら、フレームワークの導入も検討します
 
 ## 実際の活用事例
 
-このテクニックは、モールス信号学習アプリ「[KochSprint モールス道場](https://morse-master-psi.vercel.app)」（[GitHub](https://github.com/YujiFukami/morse-master)）で実際に使用しています。タイムアタック・ワードチャレンジ・トレーナーの3ページで合計 **170行以上の重複削減** を実現しました。
+このテクニックは、モールス信号学習アプリ「[KochSprint モールス道場](https://morse-master-psi.vercel.app)」（[GitHub](https://github.com/YujiFukami/morse-master)）で使用しています。タイムアタック・ワードチャレンジ・トレーナーの3ページで合計 **170行以上の重複削減** になりました。
 
 ## まとめ
 
 - `const Mod = (() => {...})()` の<Term>IIFE</Term>パターンで **フレームワーク不要のモジュール化**
-- コールバック引数で **ページ固有ロジックを汚染させない**
+- コールバック引数で **ページ固有ロジックを共通部分から切り離す**
 - 2ページ以上・30行超の重複が共通化のサイン

@@ -5,19 +5,27 @@ slug: "packagejson-version-inject"
 tags: ["Electron", "Vite", "JavaScript", "バージョン管理", "ビルド"]
 description: "package.jsonのversionを唯一の出典にして、HTML表示・タイトルバー・Electronウィンドウに自動注入。バージョン更新漏れ事故を防ぎます。"
 date: "2026-04-22"
+updated: "2026-12-23"
 ---
 
 ## はじめに
 
-アプリのバージョン番号を管理するとき、`package.json` だけ更新して HTML のバッジ表示を直し忘れた、<Term query="Electron アプリ">Electron</Term> ウィンドウのタイトルが古いままだった——という「更新漏れ事故」は意外と多いですよね。
+アプリのバージョン番号を管理するとき、`package.json` だけ更新して画面のバージョン表示を直し忘れた、<Term query="Electron アプリ">Electron</Term> ウィンドウのタイトルが古いままだった——という「更新漏れ」は起こりがちです。
 
-バージョン番号が `package.json`、HTML ヘッダー、document.title、<Term query="Electron アプリ">Electron</Term> ウィンドウタイトルと複数箇所に散らばると、リリースのたびに全箇所を手動で確認する必要があります。これは手間がかかるだけでなく、見落としのリスクがあります。
+バージョン番号が `package.json`、HTML の見出し、`document.title`（ブラウザのタブに出る題名）、<Term query="Electron アプリ">Electron</Term> のウィンドウタイトルと複数箇所に散らばると、リリースのたびに全箇所を手で確認する必要があり、見落としも起きます。
 
-**`package.json` の `version` を唯一の出典（Single Source of Truth）とし、ビルド時にコードへ自動注入する**ことで、バージョン更新は1箇所だけで完結します。
+**`package.json` の `version` だけを正本（ほかはすべてここから写す、ただ一つの元データ）にし、ビルド時にコードへ自動で埋め込む**と、バージョンの更新は 1 箇所で済みます。
+
+**この記事の前提**
+
+- 対象：Vite でビルドする画面を、ブラウザや <Term query="Electron アプリ">Electron</Term> で動かしているアプリを作っている人
+- 必要なもの：Node.js、Vite（`vite.config.js` を書ける構成）。Electron 側は `app.getVersion()` を使うだけです
+- 動かす場所：`vite.config.js`（ビルドの設定）、画面側の JavaScript、Electron のメインプロセス（`main.js` など）
+- 確認した時期：2026年12月。Vite の `define` の動きは Vite 8.4 で確かめました
 
 ## こんな場面で使えます
 
-- HTML ヘッダーや画面内にバージョンバッジを表示したい
+- 画面の見出しの横などにバージョンのバッジ（小さな札）を表示したい
 - <Term query="Electron アプリ">Electron</Term> のタイトルバーにバージョンを表示したい
 - リリースのたびにバージョンを複数箇所で手動更新している
 - ブラウザモードと <Term query="Electron アプリ">Electron</Term> モードの両方でバージョンを表示したい
@@ -40,7 +48,7 @@ export default defineConfig({
 });
 ```
 
-Vite の `define` はビルド時に文字列を置換します。`JSON.stringify()` で `"1.0.0"` のような引用符付き文字列にするのがポイントです。
+Vite の `define` は、コードの中の `__APP_VERSION__` という名前を、ビルド時に指定した値へ置き換えます。値は「JavaScript のコードとして」埋め込まれるので、`JSON.stringify()` で `"1.0.0"` のような引用符付きの文字列にするのがポイントです。`readFileSync('./package.json')` は、`vite` コマンドをプロジェクトの直下（`package.json` がある場所）で実行する前提です。
 
 ### フロントエンド側 — バッジと document.title への反映
 
@@ -63,20 +71,34 @@ if (appVersion) {
 }
 ```
 
+`package.json` の `version` が `1.2.3` のとき、`npx vite build` でビルドすると、出力された JavaScript の中では `__APP_VERSION__` が文字列の `` `1.2.3` `` に置き換わっていました（Vite 8.4、2026年12月）。画面を開いて見出しの横に「ver. 1.2.3」、タブに「アプリ名 ver. 1.2.3」と出れば成功です。
+
+TypeScript で書く場合は、型の宣言がないとエラーになるので、`src/vite-env.d.ts` などに `declare const __APP_VERSION__: string;` を 1 行足します。
+
 ### Electron メインプロセス側 — ウィンドウタイトルへの反映
+
+`main.js`（メインプロセス）の最小の例です。
 
 ```javascript
 const { app, BrowserWindow } = require('electron');
+const path = require('path');
 
-mainWindow = new BrowserWindow({
-  width: 1280,
-  height: 800,
-  title: `アプリ名 ver. ${app.getVersion()}`,
-  // ...
+function createWindow() {
+  const mainWindow = new BrowserWindow({
+    width: 1280,
+    height: 800,
+    title: `アプリ名 ver. ${app.getVersion()}`,
+  });
+  mainWindow.loadFile(path.join(__dirname, 'dist', 'index.html'));
+}
+
+app.whenReady().then(createWindow);
+app.on('window-all-closed', () => {
+  if (process.platform !== 'darwin') app.quit();
 });
 ```
 
-`app.getVersion()` は <Term query="Electron アプリ">Electron</Term> が自動で `package.json` の `version` を読む組み込み API です。設定不要で `package.json` と同期されます。
+`app.getVersion()` は、読み込んだアプリの `package.json` の `version` を返す Electron の組み込み API です。設定は不要で、`package.json` と自動でそろいます。
 
 ### バッジの CSS
 
@@ -108,6 +130,8 @@ export default defineConfig({
 });
 ```
 
+`toISOString()` は世界標準時（UTC）で出るので、日本時間の朝 9 時より前にビルドすると前日の日付になります。画面に日付として出すときは、表示する側で日本時間に直します。
+
 **Git コミットハッシュの注入**
 
 最終コミットのハッシュも同様に注入可能です。
@@ -125,22 +149,33 @@ export default defineConfig({
 });
 ```
 
-これにより「最終ビルド: 2026-04-22 / commit abc1234」のような表示が実現できます。
+これにより「最終ビルド: 2026-04-22 / commit abc1234」のような表示が実現できます。Git が入っていない場所や、Git の管理外のフォルダでビルドすると `execSync` がエラーで止まるので、そうした環境でもビルドするなら `try/catch` で囲んで空文字にしておきます。
 
 ## 注意点・ハマりポイント
 
-- **`JSON.stringify()` を忘れない**: `define: { __APP_VERSION__: pkg.version }` と書くと `__APP_VERSION__ = 1.0.0` のように bare token として展開されて構文エラーになります。必ず `JSON.stringify()` で文字列化してください。
-- **`typeof` チェックを入れる**: `typeof __APP_VERSION__ !== 'undefined'` のガードを入れておくと、`define` が有効でない環境（Jest などのテスト実行時）でも `ReferenceError` で落ちません。
-- **<Term query="Electron アプリ">Electron</Term> 側は `app.getVersion()` で十分**: フロントエンドへ `__APP_VERSION__` を伝搬させる必要はありません。メインプロセスでは組み込み API を使うのがシンプルです。
+- **`JSON.stringify()` を忘れない**: `define: { __APP_VERSION__: pkg.version }` と書くと、`1.0.0` がそのまま JavaScript のコードとして埋め込まれ、文法の誤りになります。Vite 8.4 で試すと、ビルドが「The define value `1.2.3` for key `__APP_VERSION__` is not a valid expression」というエラーで止まりました。
+- **`typeof` チェックを入れる**: `typeof __APP_VERSION__ !== 'undefined'` のガードを入れておくと、`define` が効かない環境（Vite を通さない Jest でのテストなど）でも `ReferenceError` で落ちません。
+- **<Term query="Electron アプリ">Electron</Term> 側は `app.getVersion()` で十分**: メインプロセスまで `__APP_VERSION__` を届ける必要はありません。組み込み API を使うのがシンプルです。
 - **バージョン更新手順の統一**: `package.json` の `version` を書き換えて `npm run build` するだけでよいため、リリース手順書にこの 1 ステップだけ書けば済みます。
-- **`document.title` は <Term query="Electron アプリ">Electron</Term> でも効く**: `loadFile()` でページを読み込んだ後、レンダラー側の `document.title` 変更は <Term query="Electron アプリ">Electron</Term> のタイトルバーにも反映されます。`BrowserWindow` の `title` 設定と重複する場合は後勝ちになります。
+- **ページの題名がウィンドウタイトルより優先される**: Electron では、読み込んだ HTML に `<title>` があると、`BrowserWindow` の `title` の指定は使われず、ページの題名がタイトルバーに出ます。その後に画面側で `document.title` を変えると、タイトルバーもそれに変わります。メインプロセスで決めたタイトルを保ちたいときは、ウィンドウの `page-title-updated` イベントで `event.preventDefault()` を呼びます。
+- **`loadFile()` で開くなら `base: './'`**: Vite は初期設定で `/assets/...` のような絶対パスで書き出すため、Electron で `dist/index.html` をファイルとして開くと、JavaScript や CSS が読み込めないことがあります。`vite.config.js` の `defineConfig` に `base: './'` を足すと相対パスになります。
 
 ## 実際の活用事例
 
 このテクニックは、お客様からご依頼いただいた業務系デスクトップアプリ開発案件で実際に活用したノウハウです。守秘義務の都合から詳細は伏せますが、`package.json` の `"version": "1.0.0"` を複数箇所（HTML バッジ、`document.title`、<Term query="Electron アプリ">Electron</Term> ウィンドウタイトル）に自動反映しており、バージョンアップ時は `package.json` の 1 行を書き換えて再ビルドするだけで全箇所が更新されます。
+
+## 使う場面／使わない場面
+
+- **使う場面**：Vite でビルドしていて、画面・タブ・ウィンドウなど 2 箇所以上にバージョンを出すとき。問い合わせを受けたときに「どの版を使っているか」を画面で確かめてもらいたいとき
+- **使わない場面**：Vite を使わず、HTML と JavaScript をそのまま配るツール。この場合は `define` の置き換えが起きないので、`version.js` のような小さなファイルに番号を書いて読み込む方が手軽です。Electron だけで表示するなら、メインプロセスの `app.getVersion()` を IPC（プロセス間通信）で画面に渡す方法もあります
 
 ## まとめ
 
 - Vite の `define` で `__APP_VERSION__` を注入し、**`package.json` をバージョンの唯一の出典**にする
 - <Term query="Electron アプリ">Electron</Term> メインプロセスでは `app.getVersion()` が自動で `package.json` を読むため、追加設定は不要
 - `typeof __APP_VERSION__ !== 'undefined'` のガードで、**テスト環境でも安全に動作**する
+
+## 関連記事
+
+- [ElectronアプリのソースコードをGitHubへワンクリックで納品する方法](/articles/electron/github-source-delivery)
+- [sql.jsとElectron IPCでインストール不要のローカルDBを永続化する方法](/articles/electron/sqljs-electron-ipc)

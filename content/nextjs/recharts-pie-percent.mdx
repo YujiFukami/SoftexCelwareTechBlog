@@ -5,21 +5,34 @@ slug: "recharts-pie-percent"
 tags: ["Recharts", "React", "円グラフ", "データ可視化"]
 description: "Rechartsの円グラフでスライス内にパーセント表示するカスタムラベルの実装方法。コピペで使えるコード付き。"
 date: "2026-04-15"
+updated: "2026-12-23"
 ---
 
 ## はじめに
 
 <Term>Recharts</Term>で円グラフを作ったとき、「各スライスが全体の何パーセントか、グラフの中に表示したい」と思ったことはありませんか？
 
-<Term>Recharts</Term>の `PieChart` はデフォルトだとラベルがグラフの外側に表示されます。スライスの中にパーセンテージを表示するには、カスタムラベル関数を自作する必要があります。
+<Term>Recharts</Term>の `Pie` は、何も指定しなければラベルを出しません。`label` を付けると、グラフの外側に引き出し線つきで「値そのもの」（秒数なら `12600`）が出ます。スライスの中にパーセンテージを表示するには、ラベルを描く関数を自作して渡します。
 
 この記事では、コピペで使えるカスタムラベルの実装パターンを紹介します。
+
+**この記事の前提**
+
+- 対象：<Term>React</Term>や<Term>Next.js</Term>の画面に、割合の分かる円グラフを出したい人
+- 必要なもの：Recharts 3（2026年12月時点の最新は 3.11）。<Term>TypeScript</Term>で書いています
+- 動かす場所：ブラウザで動くコンポーネント（Next.jsでは `'use client'` を付けたファイル）
+- 確認した時期：2026年12月（Recharts 3.11.3 で表示と型チェックを確認）
 
 ## こんな場面で使えます
 
 - 作業時間の内訳を円グラフで可視化し、各作業の割合を表示したい
 - ダッシュボードに見やすい円グラフを配置したい
 - 小さいスライスのラベルが重ならないように制御したい
+
+<figure>
+  <img src="/articles/nextjs/recharts-pie-percent/pie-label-compare.png" alt="同じデータの円グラフを3つ並べた比較。左は何も指定せずラベルなし、中央はlabelを付けて外側に秒数と引き出し線が出たもの、右はこの記事のrenderLabelでスライスの中に56%、24%、16%が出て、4%のスライスは省略されたもの" />
+  <figcaption>左から、何も指定しない場合、label を付けただけの場合、この記事の renderLabel を使った場合です。右では5%未満のスライス（4%）のラベルを省いています（Recharts 3.11.3、Chromeで描画）。</figcaption>
+</figure>
 
 ## 実装コード
 
@@ -28,8 +41,11 @@ date: "2026-04-15"
 スライスの中心位置を計算し、パーセンテージのテキストを描画する関数です。
 
 ```tsx
-const renderLabel = (props: any) => {
+import type { PieLabelRenderProps } from 'recharts'
+
+const renderLabel = (props: PieLabelRenderProps) => {
   const { cx, cy, midAngle, innerRadius, outerRadius, percent } = props
+  if (percent === undefined || midAngle === undefined) return null
   if (percent < 0.05) return null  // 5%未満は非表示（重なり防止）
 
   const RADIAN = Math.PI / 180
@@ -45,36 +61,73 @@ const renderLabel = (props: any) => {
 }
 ```
 
-引数の型を `any` にしているのは、<Term>Recharts</Term>のラベル関数の型定義が複雑なためです。実用上は `any` で受けるのが最もシンプルです。
+Rechartsは、スライスごとにこの関数を呼び、中心の座標（`cx`, `cy`）、内側と外側の半径、スライスの真ん中の角度（`midAngle`、度）、全体に対する割合（`percent`、0〜1）を渡してくれます。関数の中では次のように位置を決めています。
+
+- `radius` は、内側と外側の半径のちょうど中間です。ドーナツ型（`innerRadius` あり）でも、帯の真ん中に文字が来ます
+- 角度を度からラジアンに直し、`cos` と `sin` で横と縦の位置を出します。角度にマイナスを付けているのは、Rechartsの角度が反時計回りに増えるのに対し、画面の y 座標は下向きに増えるためです
+- `textAnchor="middle"` と `dominantBaseline="central"` で、文字の真ん中がその点に来るようにしています
+
+引数の型 `PieLabelRenderProps` は、`recharts` パッケージが公開している型です（3.11.3 で確認）。この型では `percent` と `midAngle` が「無いこともある」扱いなので、最初に `undefined` を確かめてから計算しています。古い版で型が見つからない場合は、`(props: any)` として受け取っても動きます。
 
 ### PieChartコンポーネントで使う
 
+上の関数も含めた、そのまま動く部品です。`components/WorkTimePie.tsx` として保存し、ページに `<WorkTimePie />` を置きます。データは架空の値です。
+
 ```tsx
-import { PieChart, Pie, Cell, Tooltip, ResponsiveContainer } from 'recharts'
+'use client'
 
-const COLORS = ['#8884d8', '#82ca9d', '#ffc658', '#ff7300', '#0088fe']
+import { PieChart, Pie, Tooltip, ResponsiveContainer, type PieLabelRenderProps } from 'recharts'
 
-<ResponsiveContainer width="100%" height={300}>
-  <PieChart>
-    <Pie
-      data={chartData}
-      dataKey="value"
-      nameKey="name"
-      cx="50%"
-      cy="50%"
-      label={renderLabel}
-      labelLine={false}
-    >
-      {chartData.map((entry, i) => (
-        <Cell key={i} fill={entry.color || COLORS[i % COLORS.length]} />
-      ))}
-    </Pie>
-    <Tooltip formatter={(val: number) => secToStr(val)} />
-  </PieChart>
-</ResponsiveContainer>
+// スライスの中央に「何%か」を書くラベル
+const renderLabel = (props: PieLabelRenderProps) => {
+  const { cx, cy, midAngle, innerRadius, outerRadius, percent } = props
+  if (percent === undefined || midAngle === undefined) return null
+  if (percent < 0.05) return null  // 5%未満は非表示（重なり防止）
+
+  const RADIAN = Math.PI / 180
+  const radius = innerRadius + (outerRadius - innerRadius) * 0.5
+  const x = cx + radius * Math.cos(-midAngle * RADIAN)
+  const y = cy + radius * Math.sin(-midAngle * RADIAN)
+
+  return (
+    <text x={x} y={y} fill="#fff" textAnchor="middle" dominantBaseline="central" fontSize={12}>
+      {(percent * 100).toFixed(0)}%
+    </text>
+  )
+}
+
+// 秒数を「1時間30分」の形にする（ツールチップ用）
+const secToStr = (sec: number) => `${Math.floor(sec / 3600)}時間${Math.floor((sec % 3600) / 60)}分`
+
+// 架空のデータ。fill に色を入れておくと、その色でスライスが塗られる
+const chartData = [
+  { name: '開発', value: 12600, fill: '#6366f1' },
+  { name: '会議', value: 5400, fill: '#10b981' },
+  { name: '資料作成', value: 3600, fill: '#f59e0b' },
+  { name: 'メール', value: 900, fill: '#ef4444' },
+]
+
+export default function WorkTimePie() {
+  return (
+    <ResponsiveContainer width="100%" height={300}>
+      <PieChart>
+        <Pie
+          data={chartData}
+          dataKey="value"
+          nameKey="name"
+          label={renderLabel}
+          labelLine={false}
+        />
+        <Tooltip formatter={(val) => secToStr(Number(val))} />
+      </PieChart>
+    </ResponsiveContainer>
+  )
+}
 ```
 
-`label={renderLabel}` でカスタムラベル関数を渡し、`labelLine={false}` でラベルの引き出し線を非表示にしています。スライス内に表示するので引き出し線は不要です。
+開発サーバー（`npm run dev`）でページを開き、上の図の右側のように、スライスの中に `56%`・`24%`・`16%` が出て、4%の「メール」には何も出なければ成功です。スライスにマウスを乗せると、ツールチップに「開発 : 3時間30分」のように出ます。
+
+`label={renderLabel}` でカスタムラベル関数を渡し、`labelLine={false}` でラベルの引き出し線を非表示にしています。スライス内に表示するので引き出し線は不要です。`cx` と `cy` は省略すると `"50%"`（中央）になるので、ここでは書いていません。
 
 ## 使い方・カスタマイズ
 
@@ -88,30 +141,43 @@ const COLORS = ['#8884d8', '#82ca9d', '#ffc658', '#ff7300', '#0088fe']
 | `0.03` | 3%未満を非表示（より多くのラベルを表示） |
 | `0.10` | 10%未満を非表示（ラベルをすっきりさせたい場合） |
 
+隠したスライスの割合は、ツールチップや凡例（`Legend`）で確かめられるようにしておくと親切です。
+
 ### ラベルの文字色・サイズを変える
 
 `renderLabel` 関数内の `fill` と `fontSize` を変更します。背景色が薄い場合は `fill="#333"` など暗い色にするとよいでしょう。
 
 ### 色をデータから直接指定する
 
-`Cell` コンポーネントの `fill` にデータの `color` プロパティを使えば、マスタテーブルで管理している色をそのまま反映できます。
+データの各行に `fill` を入れておくと、そのスライスがその色で塗られます。マスタテーブルで管理している色を、そのまま反映できます。
 
 ```tsx
 // chartData の例
 const chartData = [
-  { name: '開発', value: 3600, color: '#8884d8' },
-  { name: '会議', value: 1800, color: '#82ca9d' },
+  { name: '開発', value: 3600, fill: '#8884d8' },
+  { name: '会議', value: 1800, fill: '#82ca9d' },
 ]
 ```
+
+DBの列名が `color` などの場合は、`chartData.map((d) => ({ ...d, fill: d.color }))` のように名前を変えて渡します。
+
+以前は `Pie` の中に `Cell` を並べて色を指定する書き方が一般的でした。この書き方は Recharts 3 でも動きますが、公式の説明では `Cell` は非推奨で、Recharts 4 で外す予定とされています（2026年12月時点）。これから書くなら、データの `fill` で指定する方が安心です。
 
 ## 注意点・ハマりポイント
 
 - **`labelLine={false}` を忘れない**: これを付けないと、スライス内のラベルに加えて引き出し線も表示されてしまい、見た目が崩れます
 - **小さいスライスの重なり**: 5%未満の非表示処理を入れないと、小さなスライスにラベルが重なって読めなくなります
-- **`cx="50%" cy="50%"`**: Legend（凡例）を表示しない場合、中央配置にすると見栄えがよくなります
+- **表示は四捨五入**: `toFixed(0)` で整数にしているので、表示されたパーセントを足しても100にならないことがあります（例：33%・33%・33%）。合計を100にそろえたい場合は、小数1桁まで出すなどで対応します
+- **アニメーション中もラベルが動く**: 初めて表示するとき、スライスが広がるアニメーションに合わせてラベルの位置も変わります。止めたいときは `Pie` に `isAnimationActive={false}` を付けます
+
+## 使う場面／使わない場面
+
+- **使う場面**：項目が数個（目安として5個前後まで）で、「全体のうちどれくらいか」を一目で見せたいとき
+- **使わない場面**：項目が多いときや、細かい差を比べたいときは、円グラフより棒グラフの方が読み取りやすくなります。小さいスライスが多いと、ラベルを省くスライスが増えて、割合が分からない部分が増えるためです
 
 ## まとめ
 
 - <Term>Recharts</Term>の円グラフにパーセント表示するには**カスタムラベル関数**を作成する
 - `percent < 0.05` で**小さいスライスのラベルを非表示**にすると読みやすくなる
 - `labelLine={false}` でスライス内表示に最適化しよう
+- スライスの色は、`Cell` ではなくデータの `fill` で指定する

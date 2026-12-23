@@ -3,19 +3,27 @@ title: "pointer-events:noneの全画面オーバーレイで音と連動する�
 category: "vanillajs"
 slug: "signal-flash-overlay"
 tags: ["CSS", "アクセシビリティ", "オーバーレイ", "視覚フィードバック", "UI"]
-description: "音声再生と完全同期する全画面フラッシュを実装。pointer-events:none + opacity遷移でUI操作を邪魔しない。"
+description: "音声再生と同期する全画面フラッシュを実装。pointer-events:none + opacity遷移でUI操作を邪魔しない。点滅の安全面の注意も。"
 date: "2026-04-17"
+updated: "2026-12-23"
 ---
 
 ## はじめに
 
-音声（モールス信号、リズム等）の再生に合わせて「視覚的にも点滅で伝えたい」場面があります。聴覚障害ユーザーへのアクセシビリティ対応にもなり、画面中央の小さいインジケーターだけでは伝わらない迫力を補えます。
+音声（モールス信号、リズム等）の再生に合わせて「視覚的にも点滅で伝えたい」場面があります。音を出せない環境や、聞こえにくい人への補助にもなり、画面中央の小さいインジケーター（音が鳴っている間だけ光る丸）だけでは伝わらない迫力を補えます。
 
-でも全画面オーバーレイを被せるとUI操作を邪魔してしまいます。**`pointer-events: none` + opacity遷移** でクリックを透過しつつ、音と完全同期した点滅が実現できます。
+でも全画面オーバーレイ（画面全体に重ねる半透明の板）を被せると、下のボタンが押せなくなります。**`pointer-events: none` + opacity遷移** を使うと、クリックは下の要素に通しつつ、音の ON/OFF に合わせて画面全体を薄く光らせられます。
+
+**この記事の前提**
+
+- 対象：音を鳴らすWebアプリ（学習アプリ、ゲーム、通知など）に、音と同時の視覚表示を足したい人
+- 必要な知識：CSS の `position: fixed`・`transition` と、クラスの付け外し（`classList`）
+- 動かす場所：ブラウザ。音を鳴らす処理側に「音が始まった／止まった」を知らせるコールバックがある前提です
+- 確認した時期：2026年12月（デスクトップ版の Chrome で、下の完全な使用例が動くことを確認）
 
 ## こんな場面で使えます
 
-- モールス信号やリズム音の視覚フィードバック（アクセシビリティ対応）
+- モールス信号やリズム音の視覚フィードバック
 - 通知音と連動した画面エフェクト
 - 警告・アラート音と連動したフラッシュ表示
 - ゲームの「ダメージを受けた」「クリティカル発生」等の演出
@@ -51,6 +59,8 @@ date: "2026-04-17"
 }
 ```
 
+`pointer-events: none` を付けた要素は、クリックやタップの「当たり判定」を持たなくなります。見た目は一番上に重なっていても、クリックはその下にあるボタンやリンクに届きます。
+
 ### 3. JS — 音声エンジンのコールバックと連動
 
 ```javascript
@@ -74,6 +84,8 @@ function setupSignalFlash() {
 setupSignalFlash();
 ```
 
+`MorseEngine` は、アプリ側で用意する音声エンジンです。`onSignal(音ON時の関数, 音OFF時の関数)` の形で、音の始まりと終わりを知らせてくれるものを想定しています。中身の例は、下の「完全な使用例」に載せています。
+
 ### 中央インジケーター（セットで使う）
 
 ```css
@@ -94,20 +106,139 @@ setupSignalFlash();
 
 全画面フラッシュ + 中央インジケーターの **二重視覚フィードバック** が効果的です。
 
+## 完全な使用例
+
+次の内容を `flash.html` として保存し、ブラウザで開いて「SOS を鳴らす」を押します。「・・・－－－・・・」の音に合わせて、中央の丸と画面全体が9回光れば成功です。光っている最中もボタンを押せることも確かめられます。
+
+`MorseEngine` は、この記事用に最小限で書いた例です（`setTimeout` で音の長さを測っています）。
+
+```html
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<title>signal flash demo</title>
+<style>
+  :root { --primary: #2563eb; --primary-dim: #93c5fd; --card-border: #cbd5e1; }
+  body { font-family: sans-serif; text-align: center; padding-top: 40px; }
+
+  .signal-flash-overlay {
+    position: fixed;
+    inset: 0;
+    pointer-events: none;
+    z-index: 5;
+    background: var(--primary);
+    opacity: 0;
+    transition: opacity 0.012s linear;
+  }
+  .signal-flash-overlay.active { opacity: 0.16; }
+
+  .signal-indicator {
+    width: 80px; height: 80px;
+    border-radius: 50%;
+    border: 2px solid var(--card-border);
+    margin: 0 auto 28px;
+    transition: all .08s ease;
+  }
+  .signal-indicator.active {
+    background: var(--primary);
+    box-shadow: 0 0 40px var(--primary), 0 0 80px var(--primary-dim);
+    border-color: var(--primary);
+    transform: scale(1.08);
+  }
+
+  /* 動きを減らす設定の人には、全画面の点滅を出さない */
+  @media (prefers-reduced-motion: reduce) {
+    .signal-flash-overlay { display: none; }
+  }
+</style>
+</head>
+<body>
+  <div id="signal-flash-overlay" class="signal-flash-overlay"></div>
+  <div class="page-wrapper">
+    <div id="signal-indicator" class="signal-indicator"></div>
+    <button id="play">SOS を鳴らす</button>
+  </div>
+
+<script>
+// 最小の音声エンジン：「.」「-」の並びを鳴らし、音の ON/OFF をコールバックで知らせる
+const MorseEngine = (() => {
+  const DOT = 60;               // 20WPM のドット長（ミリ秒）
+  let ctx, onOn = () => {}, onOff = () => {};
+
+  function beep(ms) {
+    return new Promise(resolve => {
+      const osc = ctx.createOscillator();
+      osc.frequency.value = 600;
+      osc.connect(ctx.destination);
+      osc.start();
+      onOn();
+      setTimeout(() => { osc.stop(); onOff(); resolve(); }, ms);
+    });
+  }
+  const wait = ms => new Promise(r => setTimeout(r, ms));
+
+  return {
+    onSignal(on, off) { onOn = on; onOff = off; },
+    async play(code) {          // 例: '...---...'
+      ctx = ctx || new AudioContext();
+      for (const c of code) {
+        await beep(c === '-' ? DOT * 3 : DOT);
+        await wait(DOT);
+      }
+    },
+  };
+})();
+
+function setupSignalFlash() {
+  const indicator = document.getElementById('signal-indicator');
+  const overlay   = document.getElementById('signal-flash-overlay');
+
+  MorseEngine.onSignal(
+    () => {  // 音ON時
+      indicator?.classList.add('active');
+      overlay?.classList.add('active');
+    },
+    () => {  // 音OFF時
+      indicator?.classList.remove('active');
+      overlay?.classList.remove('active');
+    }
+  );
+}
+
+setupSignalFlash();
+document.getElementById('play').addEventListener('click', () => {
+  MorseEngine.play('...---...');
+});
+</script>
+</body>
+</html>
+```
+
+ブラウザは、ユーザーがページを操作する前の音の再生を止めることがあります。そのため `AudioContext` は、ボタンを押した後（`play()` の中）で作っています。
+
 ## 注意点・ハマりポイント
 
 - **`pointer-events: none` が必須**: ないとフラッシュ中にボタンがクリックできなくなります
 - **opacity は 0 → 0.16 程度に抑える**: 1.0にすると眩しくて不快。薄い値の方がUX的にも心地よい
-- **transition 12ms**: モールス20WPMのドット長60msの1/5程度。音の開始/終了に十分追従できます
+- **transition 12ms**: モールス20WPM（1分間に20語の速さ）のドット長60msの1/5程度。音の開始/終了に十分追従できます
 - **`z-index: 5`**: ナビ(100)・モーダル(200)より低く、コンテンツより高い「中間層」に配置
 - **テーマカラー(`var(--primary)`)を使う**: ダーク/ライトモード両対応で自動的にマッチします
+- **ずれの大きさは音声エンジンの作りしだい**: クラスの付け外しは JavaScript のタイマーやコールバックで動くので、音そのものと完全に同じ瞬間になるとは限りません。音を Web Audio の予定時刻（`osc.start(時刻)`）で鳴らしている場合は、表示もその時刻に合わせて切り替えないと、少しずれることがあります
+- **点滅が苦手な人への配慮**: 画面全体の速い点滅は、光に敏感な人に負担になることがあります。アクセシビリティの指針（WCAG）は、1秒に3回より多く光らせないか、光り方を一定の基準より弱く抑えることを求めています。モールスの20WPMでは1秒に数回点滅するので、薄い色に抑えるほか、上の例のように `prefers-reduced-motion`（OSの「視差効果を減らす」「アニメーションを減らす」設定）で全画面の点滅を止めるか、設定画面に「画面フラッシュ ON/OFF」を用意しておくと安心です
 
 ## 実際の活用事例
 
-このテクニックは、モールス信号学習アプリ「[KochSprint モールス道場](https://morse-master-psi.vercel.app)」（[GitHub](https://github.com/YujiFukami/morse-master)）のタイムアタック・ワードチャレンジ・コッホトレーナー3ページで使用しています。モールス音と完全同期した全画面青色フラッシュにより、音が聞こえない環境でも符号の長短が視覚的に判別できます。
+このテクニックは、モールス信号学習アプリ「[KochSprint モールス道場](https://morse-master-psi.vercel.app)」（[GitHub](https://github.com/YujiFukami/morse-master)）のタイムアタック・ワードチャレンジ・コッホトレーナー3ページで使用しています。モールス音に合わせた全画面の青いフラッシュにより、音を出せない環境でも符号の長短を目で見分けられます。
+
+## 使いどころ
+
+- **向く場面**：音のタイミングそのものに意味があり（符号の長短、リズム）、それを目でも追えるようにしたいとき。下の画面を操作しながら光らせたいとき
+- **向かない場面**：1回だけの通知や警告（画面の端に出るお知らせや、ボタン近くの小さな表示の方が、何が起きたか伝わります）。速い点滅が長く続く演出（点滅の回数と強さに気をつけ、ON/OFF を選べるようにします）
 
 ## まとめ
 
 - `pointer-events: none` で **UI操作を邪魔しない全画面フラッシュ**
-- `opacity: 0 → 0.16` の薄い値と短いtransition(12ms)で **音と精密に同期**
+- `opacity: 0 → 0.16` の薄い値と短いtransition(12ms)で **音のON/OFFに素早く追従**
 - 中央インジケーター + 全画面オーバーレイの **二重フィードバック** が効果的
+- 点滅が苦手な人のために、`prefers-reduced-motion` や ON/OFF 設定で止められるようにする

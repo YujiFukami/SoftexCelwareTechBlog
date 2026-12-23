@@ -5,15 +5,23 @@ slug: "reuse-deleted-id"
 tags: ["JavaScript", "SQLite", "sql.js", "採番", "論理削除"]
 description: "MAX(id)+1では削除IDが永久欠番になります。有効レコードが占有していない最小の正整数を返すロジックでID空間を効率的に使い回す方法を解説します。"
 date: "2026-04-22"
+updated: "2026-12-23"
 ---
 
 ## はじめに
 
-`delete_flg` による論理削除を採用したテーブルで、新規レコードの ID をどう採番するか悩んだことはありますよね。よくある実装は `MAX(id) + 1` ですが、これだと削除されたレコードの ID が永遠に欠番になってしまいます。
+レコードを本当には消さず、`delete_flg` という列に「削除済み」の印を付けて隠す方式を<Term>論理削除</Term>といいます。この論理削除を使うテーブルで、新しいレコードの ID をどう決めるか（採番）は悩みどころです。よくある実装は `MAX(id) + 1` ですが、これだと削除されたレコードの ID が永遠に欠番になってしまいます。
 
 顧客 ID が `1, 5, 12, 47` のように飛び飛びになると、「ID 欠番がたくさんあるけど新しい顧客は 48 番」という見た目の違和感が生じます。さらに ID が 4 桁固定などの制約がある場合、削除が繰り返されると ID 空間が枯渇します。
 
-**有効レコードが占有していない最小の正整数を返す「最小空き番号方式」**なら、削除されたレコードの ID を再利用しながら、常にコンパクトな番号空間を維持できます。
+**有効レコードが使っていない最小の正の整数を返す「最小空き番号方式」**なら、削除されたレコードの ID を再利用しながら、番号を小さくまとめておけます。ただし、削除済みの番号を別のデータに付け直すことになるので、その番号をほかのテーブルが参照していないかを先に確かめる必要があります（後述）。
+
+**この記事の前提**
+
+- 対象：<Term>SQLite</Term> や <Term>sql.js</Term> を使うアプリで、マスタ（顧客・スタッフなど）の ID を自分で採番している人
+- 想定するテーブル：ID の列が主キー（PRIMARY KEY）で、`delete_flg`（0 = 有効、1 = 削除済み）の列がある
+- 動かす場所：DB を扱う JavaScript。下の動作確認用コードは Node.js と sql.js で動きます
+- 確認した時期：2026年12月（sql.js 1.17.0、Node.js 24）
 
 ## こんな場面で使えます
 
@@ -47,7 +55,7 @@ getNextAvailableId(table, idCol) {
 }
 ```
 
-有効レコード（`delete_flg = 0`）の ID だけを取得し、`Set` に格納します。1 から順に「使われていない番号」を探して返します。
+有効レコード（`delete_flg = 0`）の ID だけを取得し、`Set` に格納します。1 から順に「使われていない番号」を探して返します。`this.query()` は、SELECT の結果を `[{ id: '1' }, { id: '2' }, ...]` のようなオブジェクトの配列で返す、DB ラッパー側の関数です。
 
 ### 呼び出し例
 
@@ -74,9 +82,67 @@ this.db.run(`
 
 `delete_flg = 0` を明示することで、削除済みフラグが残ったまま再利用される事故を防ぎます。`INSERT OR REPLACE` は PRIMARY KEY が一致すれば既存行を置き換え、なければ新規挿入する動作です。
 
+### そのまま動かせる確認用コード
+
+上のメソッドを、クラスを使わない関数にして Node.js で試せる形にしたものです。空のフォルダで `npm init -y` と `npm install sql.js` を実行し、次の内容を `reuse.js` という名前で保存して `node reuse.js` で実行します。データはすべて架空です。
+
+```javascript
+// reuse.js — node reuse.js で実行
+const initSqlJs = require('sql.js');
+
+// SELECT の結果を [{列名: 値, ...}, ...] の配列で返す小さな関数
+function query(db, sql, params = []) {
+  const stmt = db.prepare(sql);
+  stmt.bind(params);
+  const rows = [];
+  while (stmt.step()) rows.push(stmt.getAsObject());
+  stmt.free();
+  return rows;
+}
+
+// 有効データ（delete_flg = 0）が使っていない最小の正の整数を返す
+function getNextAvailableId(db, table, idCol) {
+  const rows = query(db, `SELECT ${idCol} AS id FROM ${table} WHERE delete_flg = 0`);
+  const used = new Set();
+  rows.forEach(r => {
+    const n = parseInt(r.id, 10);
+    if (!isNaN(n) && n > 0) used.add(n);
+  });
+  let n = 1;
+  while (used.has(n)) n++;
+  return n;
+}
+
+(async () => {
+  const SQL = await initSqlJs();
+  const db = new SQL.Database();
+  db.run(`CREATE TABLE client_list (
+    client_id   TEXT PRIMARY KEY,
+    client_name TEXT,
+    delete_flg  INTEGER DEFAULT 0
+  )`);
+  // 架空のデータ：3 番は論理削除済み
+  db.run(`INSERT INTO client_list VALUES
+    ('1', 'サンプル商事', 0), ('2', 'テスト工業', 0),
+    ('3', '架空物産', 1),     ('4', '見本電機', 0), ('5', '例示食品', 0)`);
+
+  const newId = getNextAvailableId(db, 'client_list', 'client_id');
+  console.log('次の ID:', newId); // → 3
+
+  db.run(
+    `INSERT OR REPLACE INTO client_list (client_id, client_name, delete_flg) VALUES (?, ?, 0)`,
+    [newId, '新規ストア']
+  );
+  console.log(query(db, `SELECT * FROM client_list ORDER BY CAST(client_id AS INTEGER), client_id`));
+  console.log('その次の ID:', getNextAvailableId(db, 'client_list', 'client_id')); // → 6
+})();
+```
+
+実行すると、まず「次の ID: 3」と表示されます。続く一覧で 3 番の行が「新規ストア」（`delete_flg: 0`）に置き換わり、最後に「その次の ID: 6」と出れば成功です。ID の列は TEXT 型ですが、数値の 3 を渡しても SQLite が文字列の `'3'` に変換して保存するため、削除済みの行と一致して置き換わります。
+
 ### TEXT 型 ID で運用する場合のソート
 
-PRIMARY KEY が文字列型でも、内部を数値文字列に統一することで採番が機能します。ソート時は明示的に `CAST` します。
+PRIMARY KEY が文字列型でも、中身を数字だけの文字列にそろえておけば採番が機能します。文字列のまま並べると `'10'` が `'2'` より前に来るので、並べ替えでは明示的に `CAST` で数値にします。
 
 ```sql
 ORDER BY CAST(client_id AS INTEGER) ASC, client_id ASC
@@ -104,26 +170,43 @@ getNextAvailableId(table, idCol, maxId = 9999) {
 
 **「穴埋め禁止・常に最大+1」が必要な場合**
 
-削除 ID を再利用せず、従来どおり最大値の次を使いたい場合は 1 行で書けます。
+削除 ID を再利用せず、従来どおり最大値の次を使いたい場合は、**削除済みの行も含めた**最大値を SQL で求めます。
 
 ```javascript
-const newId = Math.max(0, ...used) + 1;
+const [{ maxId }] = this.query(
+  `SELECT COALESCE(MAX(CAST(${idCol} AS INTEGER)), 0) AS maxId FROM ${table}`
+);
+const newId = maxId + 1;
 ```
+
+上の `used`（有効な行だけの集合）から `Math.max(0, ...used) + 1` で求めると、一番大きい番号の行が削除済みのときにその番号がもう一度返ってしまい、「穴埋め禁止」になりません。
 
 ## 注意点・ハマりポイント
 
+- **ほかのテーブルから参照されている ID は再利用しない**: 売上や履歴のテーブルが `client_id = 3` を持ったまま 3 番を別の顧客に付け直すと、過去の売上が新しい顧客のものに見えてしまいます。論理削除にした理由が「履歴を残すため」なら、この方式は使わず欠番のままにします。
 - **O(n) で十分高速**: ID が数万〜数十万あっても `Set` の `has()` は O(1) のため、全体として O(n) で動作します。追加の SQL インデックスも不要です。
-- **TEXT 型 ID は `parseInt` で数値変換**: `parseInt(r.id, 10)` で変換し、`isNaN` チェックで数値でない ID は除外します。旧来の "C001" 形式が混在していても安全に動作します。
-- **並行アクセスへの対応**: 複数プロセスや非同期処理が同時に `getNextAvailableId` を呼ぶと、同じ番号が返る可能性があります。<Term query="Electron アプリ">Electron</Term> のシングルウィンドウ構成では問題になりませんが、サーバーサイドで使う場合はトランザクションや排他制御が必要です。
-- **`MAX(id) + 1` との移行は無痛**: 既存レコードの ID には一切影響しないため、既存テーブルに対してロジックをそのまま適用できます。移行作業は不要です。
-- **`INSERT OR REPLACE` は全カラムを指定する**: `INSERT OR REPLACE` は一致した行を削除してから挿入する動作のため、省略したカラムは `DEFAULT` 値で上書きされます。全カラムを明示的に指定してください。
+- **TEXT 型 ID は `parseInt` で数値変換**: `parseInt(r.id, 10)` で変換し、`isNaN` チェックで数値でない ID は除外します。旧来の "C001" 形式が混在していても安全に動作します。ただし `parseInt` は先頭の数字だけを読むため、`'12abc'` は 12、`'007'` は 7 として扱われる点に注意します。
+- **並行アクセスへの対応**: 複数プロセスや非同期処理が同時に `getNextAvailableId` を呼ぶと、同じ番号が返る可能性があります。1 つのウィンドウから sql.js を使い、採番から保存までを `await` を挟まずに続けて実行するなら問題になりにくいですが、サーバーサイドや複数の端末から同じ DB を使う場合は、トランザクションや排他制御が必要です。
+- **`MAX(id) + 1` からの切り替えは簡単**: 既存レコードの ID には一切影響しないため、既存テーブルに対してロジックをそのまま適用できます。データの移行作業は不要です。
+- **`INSERT OR REPLACE` は全カラムを指定する**: `INSERT OR REPLACE` は一致した行を削除してから挿入する動作のため、省略したカラムは `DEFAULT` 値（なければ NULL）になります。削除済みの行の値は引き継がれないので、全カラムを明示的に指定してください。
 
 ## 実際の活用事例
 
 このテクニックは、お客様からご依頼いただいた業務系デスクトップアプリ開発案件で実際に活用したノウハウです。守秘義務の都合から詳細は伏せますが、複数のマスタテーブルに採用しており、削除と再登録を繰り返しても ID が飛び飛びにならず、常に連番に近い状態を維持しています。
+
+## 使う場面／使わない場面
+
+- **使う場面**：ほかのテーブルから参照されないマスタで、番号の桁数に上限があったり、番号を人が読み上げたりして、欠番を減らしたいとき
+- **使わない場面**：売上・履歴・ログなどから ID が参照されるとき、外部に渡した ID（請求書番号や会員番号など）が後で問い合わせに使われるとき。こうした ID は一度使ったら再利用せず、`MAX + 1` や SQLite の `AUTOINCREMENT` で欠番のまま進めます
 
 ## まとめ
 
 - `MAX(id) + 1` の代わりに**有効レコードの Set から最小空き番号を探す**ことで、削除 ID を自動再利用できる
 - `INSERT OR REPLACE` との組み合わせで、**削除済みレコードをそのまま上書き**して再利用できる
 - O(n) で十分高速かつ既存データへの影響ゼロのため、**既存テーブルへの移行コストがない**
+- ただし**ほかのテーブルから参照される ID には使わない**
+
+## 関連記事
+
+- [sql.jsでCSV一括取込みをO(n²)からO(n)に高速化する方法](/articles/electron/sqljs-bulk-insert)
+- [sql.jsとElectron IPCでインストール不要のローカルDBを永続化する方法](/articles/electron/sqljs-electron-ipc)

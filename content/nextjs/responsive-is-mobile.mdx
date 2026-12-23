@@ -5,6 +5,7 @@ slug: "responsive-is-mobile"
 tags: ["Next.js", "React", "レスポンシブ", "カスタムフック", "matchMedia"]
 description: "TailwindのCSSだけでは対応できない描画ロジックの分岐に。matchMediaを使ったisMobile判定フックの実装。"
 date: "2026-04-15"
+updated: "2026-12-23"
 ---
 
 ## はじめに
@@ -13,7 +14,14 @@ date: "2026-04-15"
 
 でも、**CSSの表示切り替えだけでは対応しきれない場面**に遭遇したことはありませんか？ たとえば、スマホではグラフのサイズを小さくしたい、テーブルの列数を減らしたい、そもそも別のコンポーネントを描画したい、といったケースです。
 
-そんなときに使えるのが、`matchMedia` を使ったJavaScriptベースのスマホ判定です。カスタムフックにしておけば、プロジェクト全体で手軽に再利用できます。
+そんなときに使えるのが、`matchMedia` を使ったJavaScriptベースのスマホ判定です。カスタムフック（`use` で始まる、Reactの状態の扱いをまとめた自作の関数）にしておけば、プロジェクト全体で手軽に再利用できます。
+
+**この記事の前提**
+
+- 対象：Next.js（App Router）と<Term>React</Term>で、画面の幅によって「描くもの」自体を変えたい人
+- 必要なもの：React 18以降。<Term>TypeScript</Term>で書いています。Tailwind CSSは、ブレークポイントを合わせる話でだけ使います
+- 動かす場所：ブラウザで動くコンポーネント（`'use client'` を付けたファイル）の中で呼びます
+- 確認した時期：2026年12月（ヘッドレスのChromeで、幅500pxでは `true`、幅1000pxでは `false` になることを確認）
 
 ## こんな場面で使えます
 
@@ -49,7 +57,7 @@ export default function MyComponent() {
 }
 ```
 
-`window.matchMedia` は、CSSのメディアクエリと同じ条件をJavaScriptで評価できるAPIです。`addEventListener('change', ...)` でウィンドウサイズの変化もリアルタイムに検知します。
+`window.matchMedia` は、CSSのメディアクエリと同じ条件をJavaScriptで評価できるAPIです。`mq.matches` で「今その条件に合っているか」が分かり、`addEventListener('change', ...)` で、ウィンドウの幅が条件の境目をまたいだときに知らせを受けられます。`return` で返している関数は、画面からこの部品が消えるときにリスナーを外す後片付けです。`MobileLayout` と `DesktopLayout` は、出し分けたい2つの部品の例です。
 
 ### カスタムフックにするパターン（おすすめ）
 
@@ -84,6 +92,23 @@ const isMobile = useIsMobile()
 const isTablet = useIsMobile(1023)
 ```
 
+### 動きを確かめる最小のページ
+
+フックが動いているかは、次のページで確かめられます。`app/is-mobile-demo/page.tsx` として保存し、開発サーバー（`npm run dev`）で開きます。
+
+```tsx
+'use client'
+
+import { useIsMobile } from '@/hooks/useIsMobile'
+
+export default function IsMobileDemoPage() {
+  const isMobile = useIsMobile()
+  return <p className="p-4 text-lg">今の表示: {isMobile ? 'スマホ用' : 'PC用'}</p>
+}
+```
+
+ブラウザの幅を広くすると「PC用」、767px以下まで狭めると、再読み込みしなくても「スマホ用」に切り替われば成功です。開発者ツールのデバイス表示（Chromeなら Ctrl+Shift+M）で、スマホの幅にしても確かめられます。
+
 ## 使い方・カスタマイズ
 
 ### Tailwind CSSとの使い分け
@@ -95,7 +120,7 @@ const isTablet = useIsMobile(1023)
 | Tailwind `md:hidden` / `md:flex` | 単純な表示/非表示の切り替え |
 | `isMobile` フック | 描画ロジック・データ量・レイアウト構造の分岐 |
 
-基本的には、CSSで済むものはCSSで対応し、JSでの分岐が必要なケースだけこのフックを使うのがベストプラクティスです。
+基本的には、CSSで済むものはCSSで対応し、JSでの分岐が必要なケースだけこのフックを使うのがおすすめです。CSSの切り替えは、ページを開いた最初の表示から正しく効きますが、このフックは次の「SSRとの兼ね合い」のとおり、最初の一瞬だけPC用になるためです。
 
 ### Rechartsでの活用例
 
@@ -115,15 +140,24 @@ const isMobile = useIsMobile()
 </ResponsiveContainer>
 ```
 
+この例は抜粋です。`ResponsiveContainer`・`BarChart`・`XAxis` の `import` と、`data`（グラフに出す配列）は省いています。
+
 ## 注意点・ハマりポイント
 
-- **767pxの理由**: Tailwind CSSの `md` ブレークポイントは768pxです。`max-width: 767px` にすることで、Tailwindの `md:` と判定基準が一致します
-- **SSRとの兼ね合い**: 初期値は `false`（PC想定）にしています。サーバーサイドレンダリング時には `window` が存在しないため、クライアントで修正されるまでPC表示になります。ちらつきが気になる場合は、CSSで初期非表示にしておくとよいでしょう
-- **`matchMedia` vs `resize` イベント**: `resize` イベントはスクロールのたびに発火しますが、`matchMedia` の `change` リスナーは**条件に合致したときだけ発火**するので、パフォーマンスに優れています
-- **`'use client'` を忘れずに**: `window` を使うため、<Term>Next.js</Term>ではクライアントコンポーネントとして宣言する必要があります
+- **767pxの理由**: Tailwind CSSの `md` ブレークポイントは、初期設定で768px（`48rem`）以上です。`max-width: 767px` にすることで、「`md:` が効かない幅」と「`isMobile` が `true` になる幅」がそろいます。Tailwindのブレークポイントを変えている場合は、こちらの数字も合わせます
+- **SSRとの兼ね合い**: 初期値は `false`（PC想定）にしています。Next.jsは最初のHTMLをサーバーで作り（SSR、サーバーサイドレンダリング）、そこには `window` が無いので、画面の幅が分かりません。サーバーとブラウザの最初の描画を同じ `false` にそろえておくと、Reactが「サーバーのHTMLと中身が違う」という警告（hydration のずれ）を出しません。その代わり、スマホでは最初の一瞬だけPC用の表示が出て、`useEffect` の後に切り替わります。ちらつきが気になる場合は、その部分だけCSSで出し分けるか、幅が分かるまで何も描かない（またはスケルトン表示にする）方法をとります
+- **`matchMedia` vs `resize` イベント**: `resize` イベントは、ウィンドウの幅が少し変わるたびに何度も発火します。`matchMedia` の `change` は、**条件に合う・合わないが切り替わったときだけ**発火するので、無駄な再描画が起きません
+- **`'use client'` を忘れずに**: `useState`・`useEffect` や `window` を使うので、このフックを呼ぶコンポーネントは<Term>Next.js</Term>のクライアントコンポーネントにする必要があります。フックのファイル自体には `'use client'` が無くても、`'use client'` を付けたファイルから読み込めば動きます
+
+## 使う場面／使わない場面
+
+- **使う場面**：グラフの大きさや表の列の数、出す部品そのものなど、CSSでは変えられない「描く中身」を幅で変えたいとき
+- **使わない場面**：見せる・隠すだけなら、Tailwindの `md:hidden` などのCSSで済ませます。最初の表示から正しく出せて、ちらつきもありません
+- **向かない場面**：検索エンジン向けのHTMLや、最初の表示で必ずスマホ用になっていてほしい内容。このフックはブラウザで動いてから決まるので、サーバーで作るHTMLは常にPC用になります
 
 ## まとめ
 
 - Tailwind CSSだけでは対応できないレスポンシブ分岐には `matchMedia` が便利
 - カスタムフック `useIsMobile` にしておけば、**1行で呼び出せて**プロジェクト全体で再利用可能
-- `resize` イベントより `matchMedia` の方がパフォーマンスが良く、Tailwindのブレークポイントとも一致させやすい
+- `resize` イベントより `matchMedia` の方が無駄な発火が少なく、Tailwindのブレークポイントとも一致させやすい
+- 最初の一瞬はPC用になるので、見せる・隠すだけならCSSを優先する

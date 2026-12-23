@@ -3,17 +3,25 @@ title: "Next.js + Supabase Authで認証ガードを実装する方法（Middlew
 category: "nextjs"
 slug: "supabase-auth-middleware"
 tags: ["Next.js", "Supabase", "認証", "Middleware", "OAuth"]
-description: "Next.js App RouterとSupabase Authでミドルウェア認証ガードを実装。Google OAuth対応。"
+description: "Next.js App RouterとSupabase Authで、未ログインのユーザーをログインページへ送る認証ガードをMiddleware（Next.js 16以降はProxy）で一元管理します。Google OAuthの戻り先の作り方も紹介します。"
 date: "2026-04-16"
+updated: "2026-12-23"
 ---
 
 ## はじめに
 
 <Term>Next.js</Term> + <Term>Supabase</Term>でアプリを作っていると、「ログインしていないユーザーにはページを見せたくない」という要件が出てきますよね。
 
-でも各ページに個別に認証チェックを書くのは面倒ですし、抜け漏れの原因にもなります。<Term>Next.js</Term>の<Term>Middleware</Term>（ミドルウェア）を使えば、全ページの認証チェックを一元管理できます。
+でも各ページに個別に認証チェックを書くのは面倒ですし、抜け漏れの原因にもなります。<Term>Next.js</Term>の<Term>Middleware</Term>（ミドルウェア：ページを表示する前に、すべてのリクエストに対して先に動く処理）を使えば、全ページの認証チェックを一か所にまとめられます。
 
 ここでは、未認証ユーザーをログインページにリダイレクトし、利用規約やプライバシーポリシーなどの公開ページは認証不要にするパターンを紹介します。
+
+**この記事の前提**
+
+- 対象：Next.js の App Router と Supabase Auth で、ログインが必要なWebアプリを作っている人
+- 必要なもの：Next.js 15 以降（Next.js 16 以降はファイル名が変わります。後述）、`@supabase/ssr` と `@supabase/supabase-js`、Supabase のプロジェクト
+- 動かす場所：Next.js プロジェクトのルート（`src` フォルダを使う場合は `src` の直下）と `lib/supabase/` に置くサーバー側のコード
+- 確認した時期：2026年12月（Next.js と Supabase の公式ドキュメントで書き方を確認）
 
 ## こんな場面で使えます
 
@@ -24,11 +32,28 @@ date: "2026-04-16"
 
 ## 実装コード
 
+ファイルの構成は次の通りです。`/input` は、ログイン後に最初に開くメインページの例です。
+
+| ファイル | 役割 |
+| --- | --- |
+| `lib/supabase/middleware.ts` | ログイン状態を確かめて、必要ならリダイレクトする本体 |
+| `middleware.ts`（Next.js 16 以降は `proxy.ts`） | すべてのリクエストで上の本体を呼ぶ入口 |
+| `lib/supabase/server.ts` | サーバー側で使う Supabase クライアント |
+| `app/auth/callback/route.ts` | Google ログインから戻ってきたときに、ログインを完了させる入口 |
+
 ### ミドルウェア本体（`lib/supabase/middleware.ts`）
 
 ```typescript
 import { createServerClient } from '@supabase/ssr'
 import { NextResponse, type NextRequest } from 'next/server'
+
+// ログインしていなくても開けるパス（/auth は Google ログインから戻ってくる入口）
+const PUBLIC_PATHS = ['/privacy', '/terms', '/auth']
+// ログインページ類（ログイン済みならメインへ送る）
+const AUTH_PATHS = ['/login', '/signup']
+
+const matches = (pathname: string, paths: string[]) =>
+  paths.some((p) => pathname === p || pathname.startsWith(p + '/'))
 
 export async function updateSession(request: NextRequest) {
   let supabaseResponse = NextResponse.next({ request })
@@ -52,27 +77,37 @@ export async function updateSession(request: NextRequest) {
     }
   )
 
+  // createServerClient と getUser の間には、ほかの処理を挟まない
   const { data: { user } } = await supabase.auth.getUser()
 
-  const url = request.nextUrl.clone()
-  const isAuthPage = url.pathname.startsWith('/login') || url.pathname.startsWith('/signup')
-  const isPublicPage = url.pathname.startsWith('/privacy') || url.pathname.startsWith('/terms')
+  const { pathname } = request.nextUrl
+  const isAuthPage = matches(pathname, AUTH_PATHS)
+  const isPublicPage = matches(pathname, PUBLIC_PATHS)
 
   // 未認証 → ログインへリダイレクト（公開ページは除外）
   if (!user && !isAuthPage && !isPublicPage) {
-    url.pathname = '/login'
-    return NextResponse.redirect(url)
+    return redirectTo(request, '/login', supabaseResponse)
   }
 
   // 認証済みでログインページにアクセス → メインへリダイレクト
   if (user && isAuthPage) {
-    url.pathname = '/input'
-    return NextResponse.redirect(url)
+    return redirectTo(request, '/input', supabaseResponse)
   }
 
   return supabaseResponse
 }
+
+// リダイレクトするときも、更新されたログイン情報の Cookie を引き継ぐ
+function redirectTo(request: NextRequest, pathname: string, from: NextResponse) {
+  const url = request.nextUrl.clone()
+  url.pathname = pathname
+  const res = NextResponse.redirect(url)
+  from.cookies.getAll().forEach((cookie) => res.cookies.set(cookie))
+  return res
+}
 ```
+
+`getUser()` は、ログイン情報の確認と同時に、期限が近いトークン（ログインしていることを示す鍵の文字列）を新しくします。新しいトークンは `setAll` を通じて `supabaseResponse` の Cookie に入ります。そのため、最後は `supabaseResponse` をそのまま返し、リダイレクトするときは `redirectTo` で Cookie を写してから返します。写さないと、トークンの更新が捨てられ、ログインが切れることがあります。
 
 ### ルートのミドルウェア（`middleware.ts`）
 
@@ -89,14 +124,94 @@ export const config = {
 }
 ```
 
+`matcher` は、このミドルウェアを動かすパスの条件です。ここでは、Next.js が配る静的ファイルと画像を除いた、すべてのパスで動かしています。
+
+**Next.js 16 以降**では、`middleware` という名前は非推奨になり、`proxy` に改名されました。ファイル名を `proxy.ts`、関数名を `proxy` にします（中身は同じです）。
+
+```typescript
+// proxy.ts（Next.js 16 以降）
+import { updateSession } from '@/lib/supabase/middleware'
+import type { NextRequest } from 'next/server'
+
+export async function proxy(request: NextRequest) {
+  return await updateSession(request)
+}
+
+export const config = {
+  matcher: ['/((?!_next/static|_next/image|favicon.ico|.*\\.(?:svg|png|jpg|jpeg|gif|webp)$).*)'],
+}
+```
+
+既存のプロジェクトは、Next.js が用意している `npx @next/codemod@canary middleware-to-proxy .` で書き換えられます。
+
+### サーバー用のクライアント（`lib/supabase/server.ts`）
+
+次の「Google ログインの戻り先」で使います。
+
+```typescript
+import { createServerClient } from '@supabase/ssr'
+import { cookies } from 'next/headers'
+
+export async function createClient() {
+  const cookieStore = await cookies()
+
+  return createServerClient(
+    process.env.NEXT_PUBLIC_SUPABASE_URL!,
+    process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY!,
+    {
+      cookies: {
+        getAll() {
+          return cookieStore.getAll()
+        },
+        setAll(cookiesToSet) {
+          try {
+            cookiesToSet.forEach(({ name, value, options }) =>
+              cookieStore.set(name, value, options)
+            )
+          } catch {
+            // Server Component から呼ばれたときは Cookie を書けない。ミドルウェアが更新するので無視してよい
+          }
+        },
+      },
+    }
+  )
+}
+```
+
 ### Google OAuthログイン
+
+ログインボタンを押したときに、ブラウザ側で呼びます。`supabase` は、ブラウザ用の `createBrowserClient(URL, キー)`（`@supabase/ssr`）で作ったクライアントです。
 
 ```typescript
 const { error } = await supabase.auth.signInWithOAuth({
   provider: 'google',
-  options: { redirectTo: `${location.origin}/input` },
+  options: { redirectTo: `${location.origin}/auth/callback` },
 })
 ```
+
+Google でログインすると、`/auth/callback?code=...` に戻ってきます。この `code` をログイン情報に引き換える入口を作ります。
+
+```typescript
+// app/auth/callback/route.ts
+import { NextResponse } from 'next/server'
+import { createClient } from '@/lib/supabase/server'
+
+export async function GET(request: Request) {
+  const { searchParams, origin } = new URL(request.url)
+  const code = searchParams.get('code')
+
+  if (code) {
+    const supabase = await createClient()
+    const { error } = await supabase.auth.exchangeCodeForSession(code)
+    if (!error) {
+      return NextResponse.redirect(`${origin}/input`)
+    }
+  }
+  return NextResponse.redirect(`${origin}/login?error=oauth`)
+}
+```
+
+Supabase の管理画面（Authentication の URL Configuration）の Redirect URLs に、`https://（自分のドメイン）/auth/callback` と、開発用の `http://localhost:3000/auth/callback` を登録しておきます。登録していない戻り先は無視され、多くの場合 Site URL に戻されます。
 
 ### メール/パスワードログイン
 
@@ -113,19 +228,37 @@ router.push('/login')
 router.refresh()
 ```
 
+`router` は `next/navigation` の `useRouter()` で取ったものです。`router.refresh()` でサーバー側の表示を読み直し、ログアウト後の画面に古いユーザーの情報が残らないようにします。
+
+### 動いたかの確かめ方
+
+1. ログアウトした状態で `/input` を開くと、`/login` に移る
+2. `/terms` と `/privacy` は、ログアウトしたままでも開ける
+3. ログインした後に `/login` を開くと、`/input` に移る
+4. Google でログインすると、`/auth/callback` を経由して `/input` が開く
+
 ## 注意点・ハマりポイント
 
 - **`@supabase/ssr`** を使ってください。`@supabase/auth-helpers-nextjs` は非推奨です
-- **`getUser()`** を使ってください。`getSession()` はトークン検証をスキップするため非推奨です
-- **matcher設定**: 静的ファイル（画像・CSS等）をミドルウェアから除外しないとパフォーマンスが低下します
-- **Confirm email**: <Term>Supabase</Term> Freeプランはメール送信レート制限があるため、開発時はConfirm emailを無効にすると楽です
+- **`getUser()`** を使ってください。`getSession()` は Cookie の中身をそのまま信じるので、サーバー側の判定に使ってはいけません。2026年12月時点の Supabase のドキュメントでは、署名を手元で確かめられる `getClaims()` を使う例になっています
+- **キーの名前**: 新しく作った Supabase のプロジェクトでは、`anon` キーの代わりに「Publishable key」（`sb_publishable_...`）を使う形が案内されています。その場合は環境変数を `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` などにして、コードの読み込み先も合わせます
+- **matcher設定**: 静的ファイル（画像・CSS等）をミドルウェアから除外しないと、ファイル1つごとに認証の確認が走って遅くなります
+- **パスの判定は区切りまで見る**: `startsWith('/login')` だけだと `/login-help` のような別のページも当てはまります。上のコードでは、`/login` そのものか `/login/` で始まるときだけ当てはまるようにしています
+- **Confirm email**: <Term>Supabase</Term> の標準のメール送信は、送れる回数が少なく制限されています。開発中は Confirm email（登録時の確認メール）を無効にすると試しやすくなります。本番では有効に戻します
+
+## 使う場面／使わない場面
+
+- 使う：ほとんどのページがログイン必須で、例外（規約・プライバシーなど）が少ないアプリ
+- 使わない：大半が公開ページで、一部だけログインが必要なサイト。その場合は、守りたいページやデータの取得処理の中で確かめる方が分かりやすくなります
+- ミドルウェアは「入口の確認」です。データそのものは、Supabase の <Term>RLS</Term>（行単位のアクセス制限）でも守っておきます
 
 ## 実際の活用事例
 
-このテクニックは、作業時間管理Webアプリ「[らくログタスク](https://rakulog-app.vercel.app)」で実際に使用しています。メール/パスワードとGoogle <Term>OAuth</Term>の2方式でログインを実装し、`/privacy` と `/terms` は認証不要で公開しています。
+このテクニックは、作業時間管理Webアプリ「[らくログタスク](https://rakulog-app.vercel.app)」で使用しています。メール/パスワードとGoogle <Term>OAuth</Term>の2方式でログインを実装し、`/privacy` と `/terms` は認証不要で公開しています。
 
 ## まとめ
 
-- <Term>Next.js</Term> <Term>Middleware</Term>で **全ページの認証チェックを一元管理** できる
-- 公開ページ（利用規約等）は `isPublicPage` で除外する
-- `@supabase/ssr` + `getUser()` が現在の推奨パターン
+- <Term>Next.js</Term> <Term>Middleware</Term>（Next.js 16 以降は Proxy）で **全ページの認証チェックを一か所にまとめられる**
+- 公開ページ（利用規約等）は `PUBLIC_PATHS` に並べて除外する
+- リダイレクトするときは、更新された Cookie を写してから返す
+- Google ログインは `/auth/callback` で `code` を引き換えてから、メインページへ送る

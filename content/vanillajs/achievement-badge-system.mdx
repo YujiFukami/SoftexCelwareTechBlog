@@ -3,15 +3,23 @@ title: "実績バッジシステムをlocalStorage + Supabase併用で実装す�
 category: "vanillajs"
 slug: "achievement-badge-system"
 tags: ["バニラJS", "Supabase", "ゲーミフィケーション", "localStorage", "バッジ"]
-description: "ゲスト時はlocalStorage、ログイン後はSupabaseに同期する実績バッジシステム。トースト通知付き。"
+description: "ゲスト時はlocalStorage、ログイン後はSupabaseに保存する実績バッジシステム。ゲスト中に取ったバッジはログイン時にまとめて送ります。トースト通知付き。"
 date: "2026-04-17"
+updated: "2026-12-23"
 ---
 
 ## はじめに
 
 ゲームアプリにゲーミフィケーション（バッジ・実績アンロック）を追加したい、でもログインを強制したくない、でもログイン後はデバイス間で引き継ぎたい…という複合要件はよくあります。
 
-**ゲスト時はメモリ+localStorage、ログイン時は<Term>Supabase</Term>にINSERT** の併用パターンで、シームレスに両対応できます。
+**ゲスト時は<Term>localStorage</Term>（ブラウザ内の保存領域）、ログイン時は<Term>Supabase</Term>のテーブルに保存** する併用パターンで、どちらにも対応できます。ゲスト中に取ったバッジは、ログインしたときにまとめてデータベースへ送ります。
+
+**この記事の前提**
+
+- 対象：ログインしなくても遊べるWebゲームや学習アプリに、バッジ（実績）機能を付けたい人
+- 必要なもの：ゲスト部分はブラウザだけで動きます。ログイン部分は Supabase のプロジェクトと、ブラウザ用の supabase-js（v2）
+- 動かす場所：ブラウザの JavaScript（フレームワーク不要）。テーブル定義は Supabase の SQL Editor で実行します
+- 確認した時期：2026年12月（ゲスト部分は Chrome で動作を確認。Supabase 部分は公式ドキュメントの書き方に合わせた例です）
 
 ## こんな場面で使えます
 
@@ -22,51 +30,84 @@ date: "2026-04-17"
 
 ## 実装コード
 
-### アーキテクチャ
+### 全体の流れ
 
 ```
-バッジアンロック
-  ├── ゲスト → メモリ（Set）に保持、離脱で消える
-  └── ログイン済み → Supabase の achievements テーブルに INSERT
-                     ↑ 重複チェックで既アンロックはスキップ
+バッジアンロック（unlock）
+  ├── まずメモリの Set で取得済みか確認 → 取得済みなら何もしない
+  ├── トーストで通知（保存を待たない）
+  ├── ゲスト     → localStorage に保存（ブラウザを閉じても残る）
+  └── ログイン済み → Supabase の achievements テーブルに保存
+                     ↑ 同じバッジが2回入らないよう unique 制約で防ぐ
+
+ログインした後の読み込み（load）
+  ├── Supabase から取得済みバッジを読む
+  └── ゲスト中に localStorage に貯めた分を Supabase へ送り、送れたら消す
 ```
+
+コードの中の `Auth` と `DB` は、アプリ側で用意するものです。
+
+- `Auth`：ログイン状態を持つオブジェクト。`Auth.isLoggedIn`（ログイン中か）と `Auth.user.id`（Supabase のユーザーID）を使います
+- `DB`：`supabase.createClient(プロジェクトURL, 公開用のキー)` で作った Supabase のクライアント
 
 ### バッジ定義
 
 ```javascript
 const BADGE_DEFS = [
-  { id: 'first_correct', icon: '⭐' },  // 初めて正解
-  { id: 'combo_5',       icon: '🔥' },  // 5連続正解
-  { id: 'combo_10',      icon: '💥' },  // 10連続正解
-  { id: 'accuracy_90',   icon: '🎯' },  // 正答率90%以上
-  { id: 'top10',         icon: '🥇' },  // ランキングTop10
-  // ...
+  { id: 'first_correct', icon: '⭐', name: 'はじめての正解' },
+  { id: 'combo_5',       icon: '🔥', name: '5連続正解' },
+  { id: 'combo_10',      icon: '💥', name: '10連続正解' },
+  { id: 'accuracy_90',   icon: '🎯', name: '正答率90%以上' },
+  { id: 'wpm_30',        icon: '⚡', name: '速度30以上' },
+  { id: 'top10',         icon: '🥇', name: 'ランキングTop10' },  // ランキング処理側から unlock('top10') を呼ぶ
 ];
 ```
+
+`check()` で判定するバッジは、ここに必ず定義しておきます。定義がないバッジは、トーストが出ません。
 
 ### Achievements モジュール（IIFE）
 
 ```javascript
 const Achievements = (() => {
-  let _unlocked = new Set();
+  const STORAGE_KEY = 'achievements-guest';
+  const _unlocked = new Set(readLocal());   // ゲスト中に取ったバッジを読み戻す
 
+  function readLocal() {
+    try { return JSON.parse(localStorage.getItem(STORAGE_KEY)) ?? []; }
+    catch { return []; }
+  }
+  function saveLocal() {
+    localStorage.setItem(STORAGE_KEY, JSON.stringify([..._unlocked]));
+  }
+
+  // ログイン済みなら DB のバッジを読み込み、ゲスト中に取った分を DB へ送る
   async function load() {
     if (!Auth.isLoggedIn) return;
-    const { data } = await DB.from('achievements')
+    const { data, error } = await DB.from('achievements')
       .select('badge_id')
       .eq('user_id', Auth.user.id);
-    if (data) data.forEach(r => _unlocked.add(r.badge_id));
+    if (error) { console.error(error); return; }
+    data.forEach(r => _unlocked.add(r.badge_id));
+
+    const guestIds = readLocal();
+    if (guestIds.length === 0) return;
+    const { error: syncError } = await DB.from('achievements').upsert(
+      guestIds.map(id => ({ user_id: Auth.user.id, badge_id: id })),
+      { onConflict: 'user_id,badge_id', ignoreDuplicates: true }
+    );
+    if (!syncError) localStorage.removeItem(STORAGE_KEY);   // 送れたらゲスト分は消す
   }
 
   async function unlock(badgeId) {
-    if (_unlocked.has(badgeId)) return;     // ★ 重複スキップ
+    if (_unlocked.has(badgeId)) return;     // ★ 取得済みなら何もしない
     _unlocked.add(badgeId);
-    showToast(badgeId);                     // 即座にUI通知
-    if (!Auth.isLoggedIn) return;           // ゲストはここで終了
-    await DB.from('achievements').insert({
-      user_id: Auth.user.id,
-      badge_id: badgeId
-    }).single();
+    showToast(badgeId);                     // ★ 保存を待たずに通知
+    if (!Auth.isLoggedIn) { saveLocal(); return; }   // ゲストはブラウザに保存
+    const { error } = await DB.from('achievements').upsert(
+      { user_id: Auth.user.id, badge_id: badgeId },
+      { onConflict: 'user_id,badge_id', ignoreDuplicates: true }
+    );
+    if (error) console.error(error);
   }
 
   async function check(context) {
@@ -85,6 +126,8 @@ const Achievements = (() => {
 })();
 ```
 
+保存には `insert` ではなく、`ignoreDuplicates: true` を付けた `upsert` を使っています。すでに同じバッジが入っていた場合に、エラーにせず何もしないで済ませるためです（SQL の `ON CONFLICT DO NOTHING` にあたります）。
+
 ### トースト通知（右下スライドイン）
 
 ```javascript
@@ -97,7 +140,7 @@ function showToast(badgeId) {
     <span class="achievement-toast__icon">${def.icon}</span>
     <div>
       <div class="achievement-toast__label">Achievement Unlocked!</div>
-      <div class="achievement-toast__name">${I18N.t(`badge.${badgeId}.name`)}</div>
+      <div class="achievement-toast__name">${def.name}</div>
     </div>`;
   document.body.appendChild(toast);
   setTimeout(() => toast.classList.add('show'), 50);  // アニメーション発火
@@ -107,6 +150,8 @@ function showToast(badgeId) {
   }, 3500);
 }
 ```
+
+多言語対応のアプリでは、`def.name` の部分を翻訳関数の呼び出し（例：`` I18N.t(`badge.${badgeId}.name`) ``）に置き換えます。`innerHTML` に入れる文字は、自分で用意した定義や翻訳だけにします。ユーザーが入力した文字を入れる場合は `textContent` を使います。
 
 ```css
 .achievement-toast {
@@ -128,7 +173,11 @@ function showToast(badgeId) {
 .achievement-toast.show { transform: translateX(0); }
 ```
 
+`--card-bg` と `--primary` は、アプリ側で決めている色の変数です（例：`:root { --card-bg: #1f2937; --primary: #f59e0b; }`）。
+
 ### Supabase テーブル定義
+
+Supabase の SQL Editor で実行します。
 
 ```sql
 create table achievements (
@@ -143,10 +192,12 @@ alter table achievements enable row level security;
 create policy "own" on achievements using (auth.uid() = user_id);
 ```
 
+最後の2行は <Term>RLS</Term>（行単位のアクセス制限）の設定で、ログインした本人の行だけを読み書きできるようにしています。`for` を書かないポリシーは、読み込み・追加・更新・削除のすべてに効きます。Supabase のドキュメントでは、`to authenticated` を付けたり、`auth.uid()` を `(select auth.uid())` と書いたりする形も勧められています。
+
 ### 呼び出し例
 
 ```javascript
-// ページ初期化時
+// ページ初期化時（ログイン状態が分かった後に呼ぶ）
 await Achievements.load();
 
 // 正解処理後
@@ -158,20 +209,107 @@ await Achievements.check({
 });
 ```
 
+ログイン直後にも `Achievements.load()` を呼ぶと、ゲスト中に取ったバッジがその場でデータベースへ送られます。
+
+### 完全な例（ゲストのまま試す）
+
+Supabase なしで、ゲストの動きだけを確かめる例です。`Auth` を「ログインしていない」状態の仮のオブジェクトにしています。`badge-demo.html` などの名前で保存し、ブラウザで開きます。
+
+```html
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<title>実績バッジの動作確認（ゲスト）</title>
+<style>
+  :root { --card-bg: #1f2937; --primary: #f59e0b; }
+  .achievement-toast {
+    position: fixed;
+    bottom: 24px; right: 24px;
+    background: var(--card-bg);
+    color: #fff;
+    border: 1px solid var(--primary);
+    border-radius: 14px;
+    padding: 14px 18px;
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    box-shadow: 0 8px 24px rgba(0,0,0,.4);
+    transform: translateX(120%);
+    transition: transform .35s cubic-bezier(.34,1.56,.64,1);
+    z-index: 9999;
+    min-width: 250px;
+  }
+  .achievement-toast.show { transform: translateX(0); }
+  .achievement-toast__icon { font-size: 28px; }
+</style>
+</head>
+<body>
+  <button id="answer">正解した（連続正解を1増やす）</button>
+  <button id="reset">記録を消す</button>
+  <p id="state"></p>
+
+<script>
+// ゲストで試すための仮の Auth と DB（本番ではアプリの認証処理と Supabase クライアントに置き換える）
+const Auth = { isLoggedIn: false, user: null };
+const DB = null;
+
+const BADGE_DEFS = [
+  { id: 'first_correct', icon: '⭐', name: 'はじめての正解' },
+  { id: 'combo_5',       icon: '🔥', name: '5連続正解' },
+  { id: 'combo_10',      icon: '💥', name: '10連続正解' },
+  { id: 'accuracy_90',   icon: '🎯', name: '正答率90%以上' },
+  { id: 'wpm_30',        icon: '⚡', name: '速度30以上' },
+];
+
+// ここに上の「Achievements モジュール」と「showToast」をそのまま貼る
+
+// 画面の動き
+let combo = 0;
+function render() {
+  document.getElementById('state').textContent =
+    `連続正解 ${combo} ／ 取得済み：` + BADGE_DEFS.filter(b => Achievements.has(b.id)).map(b => b.icon).join(' ');
+}
+document.getElementById('answer').addEventListener('click', async () => {
+  combo++;
+  await Achievements.check({ correct: combo, combo, accuracy: 100, wpm: 0 });
+  render();
+});
+document.getElementById('reset').addEventListener('click', () => {
+  localStorage.removeItem('achievements-guest');
+  location.reload();
+});
+
+Achievements.load().then(render);
+</script>
+</body>
+</html>
+```
+
+「ここに…貼る」の行に、上の `Achievements` と `showToast` のコードを貼ってから開きます。「正解した」を1回押すと ⭐ と 🎯 のトーストが右下から出て、5回目で 🔥 が出れば成功です。ページを再読み込みしても「取得済み」の表示が残り、同じバッジのトーストは二度と出ません（localStorage に残っているため）。この動きは、2026年12月に Chrome で確かめました。
+
 ## 注意点・ハマりポイント
 
-- **`Set` で即座に重複チェック**: DB問い合わせを待たずメモリで弾くことで、UX的に即時応答できます
-- **`unique(user_id, badge_id)` でDB側も二重防御**: メモリセットが失われた場合でも重複挿入を防げます
-- **ゲストでも `unlock()` を通す**: `showToast()` の後に `if (!Auth.isLoggedIn) return` とすれば、ログインチェックでUIが阻害されません
-- **トーストの `setTimeout 50ms`**: DOM追加直後の `classList.add('show')` はアニメーションが効かないことがあります。50ms遅らせると確実にトランジションが発火
-- **cubic-bezier の `(.34,1.56,.64,1)`**: 行き過ぎて戻るバネ感のある自然な動き
+- **`Set` で即座に重複チェック**: DB問い合わせを待たずメモリで弾くことで、すぐに反応できます
+- **`unique(user_id, badge_id)` でDB側も二重防御**: 別の端末で同じバッジを取った場合など、メモリの確認をすり抜けても重複行はできません
+- **ゲストでも `unlock()` を通す**: トーストを出してから `Auth.isLoggedIn` で分けるので、ログインしていなくても通知は同じように出ます
+- **ログアウト時の扱い**: ログイン中のバッジは localStorage に入れていません。ただしメモリの `Set` には残るので、ログアウトしたらページを再読み込みするなどして消します
+- **localStorage はブラウザごと**: ゲストのバッジは、そのブラウザでしか見えません。別のブラウザやシークレットモードでは引き継がれません
+- **トーストの `setTimeout 50ms`**: DOM追加の直後に `classList.add('show')` すると、最初の位置が描かれる前に終わりの位置になり、アニメーションが効かないことがあります。少し遅らせるとトランジションが動きます（`requestAnimationFrame` を2回重ねる方法もあります）
+- **cubic-bezier の `(.34,1.56,.64,1)`**: 2番目の値が1を超えているので、少し行き過ぎて戻る、バネのような動きになります
+
+## 使う場面／使わない場面
+
+- 使う：ログインしなくても遊べるアプリで、ログインした人だけ端末間で引き継げれば十分なとき
+- 使わない：ランキングの賞品など、バッジを不正に取られると困る場合。ブラウザ側の判定は書き換えられるので、判定はサーバー側（Edge Functions やデータベースの関数など）で行います
+- バッジが数個で、端末間の引き継ぎも要らないなら、localStorage だけで足ります
 
 ## 実際の活用事例
 
-このテクニックは、モールス信号学習アプリ「[KochSprint モールス道場](https://morse-master-psi.vercel.app)」（[GitHub](https://github.com/YujiFukami/morse-master)）で実際に使用しています。9種類のバッジ（コンボ/精度/進捗/特殊/ランキング系）でゲスト・ログイン両対応し、ログイン後は全デバイスで実績が引き継がれます。
+このテクニックは、モールス信号学習アプリ「[KochSprint モールス道場](https://morse-master-psi.vercel.app)」（[GitHub](https://github.com/YujiFukami/morse-master)）で使用しています。9種類のバッジ（コンボ/精度/進捗/特殊/ランキング系）でゲスト・ログイン両対応し、ログイン後は全デバイスで実績が引き継がれます。
 
 ## まとめ
 
 - **メモリSet + DB unique制約** の二重防御で重複アンロックを防ぐ
-- ゲストはトースト表示のみ、ログインでDB保存という **段階的データ永続化**
+- ゲストは localStorage、ログイン後は Supabase に保存し、ログイン時にゲスト分をまとめて送る
 - バネ感のあるcubic-bezierで **達成感のあるアニメーション**

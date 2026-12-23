@@ -5,13 +5,21 @@ slug: "vanilla-i18n"
 tags: ["バニラJS", "i18n", "多言語対応", "localStorage", "data属性"]
 description: "静的HTML + バニラJSでビルド不要の軽量i18nを実装。data-i18n属性とlocalStorageで12言語対応も可能。"
 date: "2026-04-17"
+updated: "2026-12-23"
 ---
 
 ## はじめに
 
-静的HTML + バニラJSで作ったWebアプリを多言語対応したい、でも `next-intl` や `i18next` のようなフレームワーク依存は避けたい、という場面は意外と多いですよね。
+静的HTML + バニラJS（フレームワークを使わない素のJavaScript）で作ったWebアプリを多言語対応したい、でも `next-intl` や `i18next` のようなライブラリやビルドの仕組みは持ち込みたくない、という場面は意外と多いですよね。i18n は「internationalization（国際化）」の略で、画面の文字を言語ごとに切り替えられるようにすることです。
 
-特にGitHub Pages や <Term>Vercel</Term> の静的ホスティングにそのままアップするような軽量アプリだと、ビルドステップを挟むだけで一気に複雑になります。実は、`data-i18n` 属性 + シンプルなJSエンジンだけで、**ビルド不要の多言語対応** が実現できます。
+特にGitHub Pages や <Term>Vercel</Term> の静的ホスティングにそのままアップするような軽量アプリだと、ビルドステップを挟むだけで一気に複雑になります。実は、HTMLに `data-i18n` 属性で「翻訳キー」を書き、数十行のJSで差し替えるだけで、**ビルド不要の多言語対応** が実現できます。
+
+**この記事の前提**
+
+- 対象：HTMLとJSだけで作った小さなWebアプリやツールに、言語切替を後から付けたい人
+- 必要な知識：DOM操作（`querySelectorAll`・`textContent`）の基本
+- 動かす場所：ブラウザ。ファイルを `<script>` で読み込むだけで、Node.js やビルドは使いません
+- 確認した時期：2026年12月（デスクトップ版の Chrome で、下の完全な使用例が動くことを確認）
 
 ## こんな場面で使えます
 
@@ -34,6 +42,8 @@ date: "2026-04-17"
 - `data-i18n` → `textContent` を差し替え
 - `data-i18n-placeholder` → `placeholder` 属性を差し替え
 - `data-i18n-title` → `title` 属性を差し替え
+
+`app.title` のような文字列が「翻訳キー」です。言語ごとの辞書に「キー → その言語の文」を登録しておき、JSがキーを見て文を入れ替えます。
 
 ### i18nエンジン（`i18n.js`）
 
@@ -86,6 +96,16 @@ const I18n = (() => {
 })();
 ```
 
+各メソッドの役割は次の通りです。
+
+| メソッド | 役割 |
+|---|---|
+| `register(lang, dict)` | 言語ごとの辞書を登録する。同じ言語を何度呼んでも足し合わせる |
+| `t(key, params)` | キーから今の言語の文を返す。辞書に無いキーは、キーの文字列をそのまま返す |
+| `applyToDOM()` | `data-i18n` 系の属性が付いた要素を、今の言語の文に書き換える |
+| `setLang(lang)` | 言語を切り替えて保存し、画面を書き換えて `langchange` イベントを出す |
+| `init()` | 保存済みの言語 → ブラウザの言語 → `ja` の順で言語を決めて、画面に反映する |
+
 ### 各言語ファイル（例：`en.js`）
 
 ```javascript
@@ -96,6 +116,8 @@ I18n.register('en', {
   // ...
 });
 ```
+
+`{{n}}` の部分は、`t()` の第2引数で渡した値に置き換わります。
 
 ### 動的テキストでの使い方
 
@@ -108,39 +130,128 @@ document.addEventListener('langchange', () => {
 });
 ```
 
+## 完全な使用例
+
+次の4つのファイルを同じフォルダに置き、`index.html` をブラウザで開くと、日本語と英語を切り替えられる文字数カウンターが動きます。`i18n.js` は上のエンジンをそのまま保存します。
+
+`ja.js`
+
+```javascript
+I18n.register('ja', {
+  'app.title': '文字数カウンター',
+  'app.count': '{{n}} 文字',
+  'app.placeholder': 'ここに文章を入力',
+});
+```
+
+`en.js`
+
+```javascript
+I18n.register('en', {
+  'app.title': 'Character Counter',
+  'app.count': '{{n}} characters',
+  'app.placeholder': 'Type your text here',
+});
+```
+
+`index.html`
+
+```html
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8">
+  <title>i18n demo</title>
+</head>
+<body>
+  <select id="lang-select"></select>
+  <h1 data-i18n="app.title">文字数カウンター</h1>
+  <textarea id="text" data-i18n-placeholder="app.placeholder" placeholder="ここに文章を入力"></textarea>
+  <p id="count"></p>
+
+  <!-- 読み込む順番：エンジン → 辞書 → アプリ本体 -->
+  <script src="i18n.js"></script>
+  <script src="ja.js"></script>
+  <script src="en.js"></script>
+  <script>
+    // セレクタに出す言語名（どの言語で表示中でも、各言語の自分の名前で出す）
+    const LANG_NAMES = { ja: '日本語', en: 'English' };
+    const text = document.getElementById('text');
+    const count = document.getElementById('count');
+    const sel = document.getElementById('lang-select');
+
+    function updateCount() {
+      count.textContent = I18n.t('app.count', { n: text.value.length });
+    }
+
+    I18n.init();
+
+    Object.entries(LANG_NAMES).forEach(([lang, name]) => {
+      const opt = document.createElement('option');
+      opt.value = lang;
+      opt.textContent = name;
+      sel.appendChild(opt);
+    });
+    sel.value = I18n.lang;
+    sel.addEventListener('change', () => I18n.setLang(sel.value));
+
+    text.addEventListener('input', updateCount);
+    document.addEventListener('langchange', updateCount);
+    updateCount();
+  </script>
+</body>
+</html>
+```
+
+開いた直後は「0 文字」と出ます。セレクタで English を選ぶと、見出しが「Character Counter」、入力欄の薄い案内文が「Type your text here」に変わり、文字数の表示も「3 characters」のように英語になれば成功です。ページを開き直しても、最後に選んだ言語のまま表示されます（<Term>localStorage</Term> に保存しているため）。
+
 ## 使い方・カスタマイズ
 
 ### 言語セレクタの作り方
 
+上の使用例のように、セレクタに出す言語名は別に一覧を持たせるのが簡単です。
+
 ```javascript
+const LANG_NAMES = { ja: '日本語', en: 'English', fr: 'Français' };
 const sel = document.getElementById('lang-select');
-Object.keys(locales).forEach(lang => {
+Object.entries(LANG_NAMES).forEach(([lang, name]) => {
   const opt = document.createElement('option');
   opt.value = lang;
-  opt.textContent = I18n.t('lang.name');
+  opt.textContent = name;
   sel.appendChild(opt);
 });
+sel.value = I18n.lang;   // 今の言語を選択済みにする
 sel.addEventListener('change', () => I18n.setLang(sel.value));
 ```
+
+`opt.textContent = I18n.t('lang.name')` のように書くと、`t()` は「今表示中の言語」の文を返すので、すべての選択肢が同じ名前になってしまいます。言語名は各言語の自分の呼び名（English、Français など）で固定して出すのが一般的です。
 
 ### 言語の自動検出順
 
 1. `localStorage.getItem('lang')` — 前回選んだ言語
-2. `navigator.language` — ブラウザの言語設定
+2. `navigator.language` — ブラウザの言語設定（`en-US` なら、`-` より前の `en` を使う）
 3. デフォルト（`ja` など）
 
 ## 注意点・ハマりポイント
 
+- **元の言語（日本語）の辞書も登録する**: `t()` は辞書に無いキーをそのまま返します。`ja` を登録し忘れると、日本語のブラウザで開いたときに画面が `app.title` のようなキーの文字列に置き換わります
 - **`langchange` イベント**: JS で動的に設定したテキスト（<Term>Canvas</Term>描画ラベル等）は `applyToDOM()` では更新されません。カスタムイベントでフックを用意しましょう
 - **テンプレート変数**: `{{n}}` 形式は正規表現1行で実装可能。`{{0}}` のような数値キーでもOK
-- **SEO対応**: `<meta property="og:locale:alternate">` で全言語のlocaleを列挙すると、検索エンジンの多言語認識が向上します
+- **地域つきの言語コード**: `init()` は `navigator.language` の `-` より前だけを見ます。中国語の簡体字と繁体字を `zh-CN`・`zh-TW` のように分けて登録する場合、ブラウザの言語が `zh-TW` でも `zh` で探すので見つからず、既定の言語になります。分けて登録するなら、まず `navigator.language` そのままで探し、無ければ `-` より前で探すように書き換えます
+- **検索エンジン向けの多言語対応は別の話**: この方式は1つのURLの中でJSが文字を差し替えるので、検索エンジンには主に最初に表示される言語のページとして扱われると考えた方が安全です。言語ごとに検索に載せたい場合は、言語ごとに別のURLを用意して <Term>hreflang</Term> を書く方法が Google の案内している形です。`<meta property="og:locale:alternate">` は <Term>OGP</Term>（SNSでリンクを共有したときの表示）向けの情報で、検索の多言語対応の代わりにはなりません
 
 ## 実際の活用事例
 
 このテクニックは、「[イラストロジック自動解答Web版](https://nonogram-solver-creator.vercel.app/)」（[GitHub](https://github.com/YujiFukami/nonogram-solver-creator)）で実際に使用しています。日本語・英語・ロシア語・韓国語・フランス語・イタリア語・ドイツ語・スペイン語・トルコ語・中国語（簡体/繁体）・ポーランド語の **12言語対応** をビルドツール不要で実現しています。
+
+## 使いどころ
+
+- **向く場面**：画面の文字が数十〜数百か所くらいの、静的ホスティングの小さなツールやゲーム。HTMLを書き換えずに、属性を足すだけで後から多言語にしたいとき
+- **向かない場面**：言語ごとに検索結果に載せたいサイト（言語別のURLとhreflangが要ります）、複数形の変化や日付・数値の書式など言語ごとの細かい規則が多いアプリ（i18next などのライブラリや、ブラウザ標準の `Intl` を使う方が楽です）
 
 ## まとめ
 
 - `data-i18n` 属性 + JSエンジンで **ビルド不要の多言語対応** が可能
 - `localStorage` + `navigator.language` で前回選択/ブラウザ言語を自動検出
 - `langchange` イベントで動的テキストも言語切替に追従できる
+- 元の言語の辞書も登録し、言語名は各言語の自分の呼び名で出す

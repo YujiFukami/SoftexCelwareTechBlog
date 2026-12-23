@@ -5,13 +5,21 @@ slug: "mobile-tap-grid"
 tags: ["バニラJS", "モバイル対応", "UX", "ソフトキーボード", "UI"]
 description: "モバイルで <input>のキーボード開閉によるUX低下を回避。A-Z/0-9ボタングリッドを画面内に配置するパターン。"
 date: "2026-04-17"
+updated: "2026-12-23"
 ---
 
 ## はじめに
 
 モバイルで `<input type="text">` を使うと、フォーカス時にソフトキーボードが開いてしまいます。問題が出るたびにキーボードを閉じて再度タップ…というフローは、特にゲーム形式（クイズ、モールス解読など）で致命的にストレスです。
 
-`inputmode="none"` は一部ブラウザで動かないことがあるので、もっと確実な方法として **画面内にA-Z / 0-9ボタングリッドを配置** するパターンを紹介します。
+入力欄に `inputmode="none"` を付けるとキーボードを出さないようにできますが、ブラウザや端末によって動きが揃わないことがあり、入力欄にフォーカスが当たるたびに画面がずれることもあります。そこで、入力欄を使わずに **画面内にA-Z / 0-9ボタングリッドを配置** し、ボタンを押した文字をJSで受け取るパターンを紹介します。
+
+**この記事の前提**
+
+- 対象：スマホで1文字ずつ答える形のクイズやゲームを、Webアプリで作っている人
+- 必要な知識：JavaScript でボタンを作る（`createElement`・`addEventListener`）基本と、CSS の <Term>CSS Grid</Term>
+- 動かす場所：ブラウザ。パソコンでは物理キーボード、幅1024px以下の画面ではボタンで入力する作りです
+- 確認した時期：2026年12月（デスクトップ版の Chrome で、画面幅を狭くして下の完全な使用例が動くことを確認）
 
 ## こんな場面で使えます
 
@@ -123,20 +131,79 @@ buildCharGrid('char-input-grid',
 );
 ```
 
+`handleAnswer`・`currentInput`・`updateDisplay` はアプリ側で用意するものです。1つ目の関数がボタンの文字を1文字ずつ受け取り、2つ目の関数が ⌫ を押したときに呼ばれます。
+
+## 完全な使用例
+
+次の内容を `grid.html` として保存し、ブラウザで開きます。パソコンではそのままキーボードで英数字を打ち、スマホ（またはブラウザの幅を1024px以下に狭めた画面）ではボタンを押します。押した文字が上の欄に並び、⌫ や Backspace キーで1文字消えれば成功です。
+
+```html
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>tap grid demo</title>
+<style>
+  :root {
+    --card-border: #cbd5e1; --card-bg: #fff; --text: #111;
+    --primary: #2563eb; --primary-dim: #dbeafe; --error: #dc2626;
+  }
+  body { font-family: sans-serif; max-width: 480px; margin: 24px auto; padding: 0 12px; }
+  #answer { font: 700 2rem monospace; min-height: 2.5rem; border-bottom: 2px solid #999; margin-bottom: 16px; }
+
+  /* ここに上の「CSS」をそのまま貼る */
+</style>
+</head>
+<body>
+  <div id="answer"></div>
+  <div id="char-input-grid" class="char-input-grid"></div>
+
+<script>
+// ここに上の buildCharGrid 関数をそのまま貼る
+
+let currentInput = '';
+const answer = document.getElementById('answer');
+function updateDisplay() { answer.textContent = currentInput; }
+function addChar(ch) { currentInput += ch; updateDisplay(); }
+function backspace() { currentInput = currentInput.slice(0, -1); updateDisplay(); }
+
+// スマホ：画面内のボタンで入力
+buildCharGrid('char-input-grid', addChar, backspace);
+
+// パソコン：物理キーボードで入力
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Backspace') { backspace(); return; }
+  if (/^[a-z0-9]$/i.test(e.key)) addChar(e.key.toUpperCase());
+});
+</script>
+</body>
+</html>
+```
+
+入力欄（`<input>`）を1つも置いていないので、どこを押してもソフトキーボードは開きません。物理キーボードの入力は、ページ全体の `keydown` で受け取っています。
+
 ## 注意点・ハマりポイント
 
 - **デスクトップではキーボード入力を優先**: `display: none` で非表示にして、物理キーボードで入力できるように
 - **`-webkit-tap-highlight-color: transparent`**: iOSの青いタップハイライトを消すとネイティブアプリ感が出ます
 - **`transform: scale(.92)`**: 押下時のアニメーションで「押した感」を演出
 - **コールバック方式**: `onChar`, `onBackspace` でページ固有ロジックと分離すると、複数ページで再利用しやすい
-- **9列グリッド**: A-Z (26) + 0-9 (10) + ⌫ (1) = 37個で3行強に収まる
+- **9列グリッド**: A-Z (26) + 0-9 (10) + ⌫ (1) = 37個なので、9列だと5行（4行が埋まり、5行目は ⌫ だけ）になります。⌫ を4行目の終わりに収めたいなら、数字を1つ減らすか、列数を変えて行数を調整します
+- **`form` の中に置くときは `type="button"` に**: `<button>` は `form` の中では送信ボタンとして働くので、押すたびにフォームが送信されます。`buildCharGrid` の中で `btn.type = 'button'` を付けておくと安全です
+- **「スマホかどうか」を幅で決めている**: `max-width: 1024px` は画面の幅だけを見るので、キーボード付きのタブレットでもボタンが出ます。指で操作する端末かどうかで切り替えたい場合は、`@media (pointer: coarse)` を使う方法もあります
 
 ## 実際の活用事例
 
 このテクニックは、モールス信号学習アプリ「[KochSprint モールス道場](https://morse-master-psi.vercel.app)」（[GitHub](https://github.com/YujiFukami/morse-master)）のタイムアタック・ワードチャレンジ・コッホトレーナー3ページで共通利用しています。モバイルでもソフトキーボードで画面が隠れず、快適に回答操作ができます。
 
+## 使いどころ
+
+- **向く場面**：答えが英数字1文字ずつで、入力が何度も続くクイズやゲーム。キーボードで画面の下半分が隠れると困るとき
+- **向かない場面**：日本語や長い文章の入力（漢字変換や予測変換が使えないので、普通の入力欄の方が向きます）。パスワードやメールアドレスなど、ブラウザの自動入力や支援技術の読み上げに頼りたい欄
+
 ## まとめ
 
-- 画面内タップグリッドで **ソフトキーボードを完全回避**
+- 入力欄を置かず画面内のタップグリッドで受けるので、**ソフトキーボードが開かない**
 - デスクトップは物理キーボード、モバイルはタップグリッドで **最適入力** を提供
 - コールバック方式で **複数ページでの再利用** が容易
