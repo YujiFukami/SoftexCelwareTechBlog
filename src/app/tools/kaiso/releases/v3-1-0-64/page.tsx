@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { KaisoGuidePage, KaisoImage, KaisoNote, KaisoSection } from "@/components/KaisoToolNav";
+import { FeatureEditionBadges } from "@/components/KaisoEditionBadges";
 
 const downloadUrl = "https://yujifukami.github.io/IKI-Kaiso-VSTO/";
 
@@ -61,7 +62,7 @@ export default function KaisoReleaseV31064Page() {
         <div className="grid gap-3 md:grid-cols-2">
           {newFeatures.map((f) => (
             <Link key={f.href} href={f.href} className="block rounded-lg border border-gray-200 bg-white p-4 hover:border-blue-300 hover:bg-blue-50">
-              <p className="mb-1 font-bold text-blue-700">{f.title}</p>
+              <p className="mb-1 flex flex-wrap items-center gap-2 font-bold text-blue-700">{f.title}<FeatureEditionBadges href={f.href} /></p>
               <p className="text-sm leading-6 text-gray-700">{f.text}</p>
             </Link>
           ))}
@@ -73,7 +74,7 @@ export default function KaisoReleaseV31064Page() {
         />
       </KaisoSection>
 
-      <KaisoSection id="ribbon" title="リボンの絵を新しくしました">
+      <KaisoSection id="ribbon" title="リボンの絵を新しくしました" edition="#shared">
         <p>
           リボンのボタンの絵を、グループごとの色でそろえて描き直しました。
           ［数式の流れ］［シートの地図］［列の番号］［ロックしたセル］［隠した行・列］［使い方モード］は、<strong>オンの間ボタンが押された形</strong>になり、
@@ -94,7 +95,7 @@ export default function KaisoReleaseV31064Page() {
         />
       </KaisoSection>
 
-      <KaisoSection id="dpi" title="拡大率の違う画面でのずれを直しました">
+      <KaisoSection id="dpi" title="拡大率の違う画面でのずれを直しました" edition="#shared">
         <p>
           Windows の表示の拡大率が、いちばん目の画面と違う画面（例：125%）に Excel を置いたとき、
           ［ボタンのマクロ］の光らせる枠や［列の番号］などの重ね表示がずれていたのを直しました。
@@ -108,7 +109,7 @@ export default function KaisoReleaseV31064Page() {
         />
       </KaisoSection>
 
-      <KaisoSection id="fixes" title="そのほかの更新">
+      <KaisoSection id="fixes" title="そのほかの更新" edition="#shared">
         <ul className="list-disc space-y-3 pl-5">
           <li>
             <strong>関係図の矢印の強調</strong>：モジュールやプロシージャを押すと、そこへ入る矢印を赤、出る矢印を青の動く点線で光らせ、関係ない矢印を薄くします。
@@ -131,7 +132,7 @@ export default function KaisoReleaseV31064Page() {
         </ul>
       </KaisoSection>
 
-      <KaisoSection title="更新のしかた">
+      <KaisoSection title="更新のしかた" edition="/tools/kaiso/install">
         <p>
           Excel を起動すると自動で新しい版を確かめます。すぐ更新したいときは、リボンの「階層化」タブの「更新確認」を押してください。更新の後は Excel を開き直します。
         </p>

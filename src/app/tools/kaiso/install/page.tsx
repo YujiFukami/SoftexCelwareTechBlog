@@ -1,11 +1,13 @@
 import type { Metadata } from "next";
 import Link from "next/link";
-import { KaisoImage, KaisoToolNav } from "@/components/KaisoToolNav";
+import { KaisoImage, KaisoInstallSwitch, KaisoToolNav } from "@/components/KaisoToolNav";
+import { editions } from "@/lib/kaisoEditions";
+import { PageEditionBadges } from "@/components/KaisoPageEditionBadges";
 
 export const metadata: Metadata = {
-  title: "階層化フォームのインストール手順",
+  title: "階層化フォームのインストール手順（VSTO 版）",
   description:
-    "VSTOアドイン「階層化フォーム」をインストールするための証明書登録、Excel設定、setup.exe実行、起動確認の手順です。",
+    "階層化フォームの VSTO 版をインストールするための証明書登録、Excel設定、setup.exe実行、起動確認、更新、アンインストールの手順です。",
 };
 
 const requirements = [
@@ -28,16 +30,22 @@ export default function KaisoInstallPage() {
 
       <header className="mb-8">
         <p className="mb-2 text-sm font-medium text-blue-600">Install</p>
-        <h1 className="mb-4 text-3xl font-bold text-gray-900 md:text-4xl">
-          階層化フォームのインストール手順
+        <div className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-2">
+          <h1 className="text-3xl font-bold text-gray-900 md:text-4xl">
+          階層化フォームのインストール手順（VSTO 版）
         </h1>
+          <PageEditionBadges />
+        </div>
         <p className="max-w-3xl text-base leading-8 text-gray-700">
           自己署名証明書の登録、Excelの開発タブ表示、マクロセキュリティ設定、
           setup.exeの実行、起動確認までを順番に進めます。
+          VSTO 版は、入れた後は Excel を起動したときに新しい版を知らせ、ボタン 1 つで更新できます。
         </p>
       </header>
 
       <KaisoToolNav />
+
+      <KaisoInstallSwitch current="vsto" />
 
       <section className="mb-10 rounded-lg border border-gray-200 p-5">
         <h2 className="mb-3 text-xl font-bold text-gray-900">動作要件</h2>
@@ -106,6 +114,17 @@ export default function KaisoInstallPage() {
             Excelを開き、リボンに「階層化」タブが表示されていれば導入完了です（v3.1.0.57 までは、開発タブの中の「階層化フォーム」グループでした）。
           </p>
           <KaisoImage src="/tools/kaiso/images/02-11.jpg" alt="階層化フォームの起動ボタン" caption="「フォームを開く」ボタンが表示されます（画面は v3.1.0.57 までの開発タブのものです。v3.1.0.58 からは専用の「階層化」タブにあります）。" />
+        </div>
+
+        <div id="update" className="scroll-mt-24">
+          <h2 className="mb-3 text-2xl font-bold text-gray-900">
+            更新
+          </h2>
+          <p className="mb-4 text-sm leading-7 text-gray-700">
+            新しい版が出ると、Excel を起動したときに知らせが出ます。リボンの［更新確認］を押すと、新しい setup.exe を落として入れ直します。
+            知らせを見逃したときも、［更新確認］でいつでも確かめられます。
+            手で入れ直すときは、<a href={editions.vsto.downloadUrl} target="_blank" rel="noopener noreferrer" className="text-blue-700 underline">配布ページ（VSTO 版）</a>の setup.exe を STEP 4 と同じ手順で実行します。
+          </p>
         </div>
 
         <div>

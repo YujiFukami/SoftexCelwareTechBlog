@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { KaisoImage, KaisoToolNav } from "@/components/KaisoToolNav";
+import { PageEditionBadges } from "@/components/KaisoPageEditionBadges";
 
 export const metadata: Metadata = {
   title: "階層化フォームの解析・読み込み",
@@ -17,7 +18,10 @@ export default function KaisoAnalysisPage() {
       </nav>
       <header className="mb-8">
         <p className="mb-2 text-sm font-medium text-blue-600">Analyze</p>
-        <h1 className="mb-4 text-3xl font-bold text-gray-900 md:text-4xl">解析・読み込み</h1>
+        <div className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-2">
+          <h1 className="text-3xl font-bold text-gray-900 md:text-4xl">解析・読み込み</h1>
+          <PageEditionBadges />
+        </div>
         <p className="max-w-3xl text-base leading-8 text-gray-700">
           階層化フォームは、Excelブックを開いた時点で自動解析するのではなく、読み込み / 更新ボタンで明示的に解析します。ブックを編集した後は再度更新してください。
         </p>

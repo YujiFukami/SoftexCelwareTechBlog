@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Link from "next/link";
 import { KaisoImage, KaisoToolNav } from "@/components/KaisoToolNav";
+import { PageEditionBadges } from "@/components/KaisoPageEditionBadges";
 
 export const metadata: Metadata = {
   title: "階層化フォーム 5分クイックスタート",
@@ -29,9 +30,12 @@ export default function KaisoQuickstartPage() {
 
       <header className="mb-8">
         <p className="mb-2 text-sm font-medium text-blue-600">Quick Start</p>
-        <h1 className="mb-4 text-3xl font-bold text-gray-900 md:text-4xl">
+        <div className="mb-4 flex flex-wrap items-center gap-x-3 gap-y-2">
+          <h1 className="text-3xl font-bold text-gray-900 md:text-4xl">
           5分クイックスタート
         </h1>
+          <PageEditionBadges />
+        </div>
         <p className="max-w-3xl text-base leading-8 text-gray-700">
           インストール後、Excelブックを開いてから、解析結果を確認し、目的のプロシージャを探すまでの最短手順です。
         </p>
