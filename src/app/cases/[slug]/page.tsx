@@ -60,11 +60,11 @@ export default async function CaseDetailPage({ params }: Props) {
   return (
     <div className="mx-auto max-w-4xl px-4 py-10">
       <nav className="mb-6 flex items-center gap-1 text-sm text-gray-500">
-        <Link href="/" className="hover:text-blue-600">
+        <Link prefetch={false} href="/" className="hover:text-blue-600">
           Home
         </Link>
         <span>/</span>
-        <Link href="/cases" className="hover:text-blue-600">
+        <Link prefetch={false} href="/cases" className="hover:text-blue-600">
           開発事例
         </Link>
       </nav>
@@ -126,7 +126,7 @@ export default async function CaseDetailPage({ params }: Props) {
           </a>
         )}
         {caseStudy.toolGuideUrl && (
-          <Link
+          <Link prefetch={false}
             href={caseStudy.toolGuideUrl}
             className="rounded border border-blue-200 px-4 py-2 text-sm font-medium text-blue-700 hover:bg-blue-50"
           >
@@ -233,7 +233,7 @@ export default async function CaseDetailPage({ params }: Props) {
             <ul className="space-y-2 text-sm">
               {caseStudy.relatedCases.map((item) => (
                 <li key={item.slug}>
-                  <Link href={`/cases/${item.slug}`} className="text-blue-700 underline underline-offset-4">
+                  <Link prefetch={false} href={`/cases/${item.slug}`} className="text-blue-700 underline underline-offset-4">
                     {item.title}
                   </Link>
                 </li>
@@ -248,7 +248,7 @@ export default async function CaseDetailPage({ params }: Props) {
           </h2>
           <div className="grid gap-3 md:grid-cols-2">
             {caseStudy.relatedArticles.map((article) => (
-              <Link
+              <Link prefetch={false}
                 key={article.href}
                 href={article.href}
                 className="block rounded-lg border border-gray-200 p-4 hover:border-blue-300 hover:bg-blue-50/40"

@@ -96,9 +96,9 @@ export default function RakulogTaskToolPage() {
   return (
     <div className="mx-auto max-w-5xl px-4 py-10">
       <nav className="mb-6 flex items-center gap-1 text-sm text-gray-500">
-        <Link href="/" className="hover:text-blue-600">Home</Link>
+        <Link prefetch={false} href="/" className="hover:text-blue-600">Home</Link>
         <span>/</span>
-        <Link href="/tools" className="hover:text-blue-600">公開ツール</Link>
+        <Link prefetch={false} href="/tools" className="hover:text-blue-600">公開ツール</Link>
       </nav>
 
       <header className="mb-8">
@@ -117,10 +117,10 @@ export default function RakulogTaskToolPage() {
           <a href={officialArticleUrl} target="_blank" rel="noopener noreferrer" className="rounded border border-blue-200 px-5 py-2.5 text-sm font-medium text-blue-700 hover:bg-blue-50">
             公式紹介記事を見る
           </a>
-          <Link href="/cases/rakulog-task" className="rounded border border-gray-200 px-5 py-2.5 text-sm font-medium text-gray-700 hover:bg-gray-50">
+          <Link prefetch={false} href="/cases/rakulog-task" className="rounded border border-gray-200 px-5 py-2.5 text-sm font-medium text-gray-700 hover:bg-gray-50">
             開発事例を見る
           </Link>
-          <Link href="#release-notes" className="rounded border border-gray-200 px-5 py-2.5 text-sm font-medium text-gray-700 hover:bg-gray-50">
+          <Link prefetch={false} href="#release-notes" className="rounded border border-gray-200 px-5 py-2.5 text-sm font-medium text-gray-700 hover:bg-gray-50">
             更新履歴を見る
           </Link>
         </div>
@@ -131,7 +131,7 @@ export default function RakulogTaskToolPage() {
         <div className="divide-y divide-blue-100 rounded bg-white ring-1 ring-blue-100">
           {releaseNotes.map((release) => (
             <div key={release.version} className="grid gap-2 px-4 py-3 text-sm md:grid-cols-[7rem_9rem_1fr] md:items-start">
-              <Link href={release.href} className="font-bold text-blue-700 hover:underline">
+              <Link prefetch={false} href={release.href} className="font-bold text-blue-700 hover:underline">
                 {release.version}
               </Link>
               <p className="text-gray-500">{release.date}</p>
@@ -178,7 +178,7 @@ export default function RakulogTaskToolPage() {
         </p>
         <div className="grid gap-3 md:grid-cols-2">
           {relatedArticles.map((article) => (
-            <Link key={article.href} href={article.href} className="rounded bg-white p-4 text-sm font-medium text-blue-700 ring-1 ring-blue-100 hover:bg-blue-50">
+            <Link prefetch={false} key={article.href} href={article.href} className="rounded bg-white p-4 text-sm font-medium text-blue-700 ring-1 ring-blue-100 hover:bg-blue-50">
               {article.title}
             </Link>
           ))}

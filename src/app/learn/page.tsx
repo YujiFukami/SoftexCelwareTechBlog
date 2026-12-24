@@ -25,7 +25,7 @@ export default function LearnPage() {
         <div className="grid gap-4 md:grid-cols-2">
           {learningTracks.map((track) =>
             track.status === "available" ? (
-              <Link
+              <Link prefetch={false}
                 key={track.slug}
                 href={`/learn/${track.slug}`}
                 className="rounded border border-blue-200 p-5 transition-colors hover:bg-blue-50"
@@ -67,13 +67,13 @@ export default function LearnPage() {
           特定の実装方法や専門用語を探す場合は、記事一覧・検索・用語集も利用できます。
         </p>
         <div className="flex flex-wrap gap-3">
-          <Link href="/articles" className="text-sm font-medium text-blue-600 hover:text-blue-700">
+          <Link prefetch={false} href="/articles" className="text-sm font-medium text-blue-600 hover:text-blue-700">
             技術記事を見る &rarr;
           </Link>
-          <Link href="/search" className="text-sm font-medium text-blue-600 hover:text-blue-700">
+          <Link prefetch={false} href="/search" className="text-sm font-medium text-blue-600 hover:text-blue-700">
             サイト内検索 &rarr;
           </Link>
-          <Link href="/terms" className="text-sm font-medium text-blue-600 hover:text-blue-700">
+          <Link prefetch={false} href="/terms" className="text-sm font-medium text-blue-600 hover:text-blue-700">
             用語集を見る &rarr;
           </Link>
         </div>

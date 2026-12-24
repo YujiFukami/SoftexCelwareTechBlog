@@ -104,7 +104,7 @@ export default function KnowledgeFlowPage() {
           実務で使った技術をカテゴリ別に整理しています。気になる記事からご覧ください。
         </p>
         <div className="flex flex-col sm:flex-row gap-3">
-          <Link
+          <Link prefetch={false}
             href="/articles"
             className="inline-flex justify-center rounded bg-blue-600 px-5 py-2.5 text-sm font-medium text-white hover:bg-blue-700 transition-colors"
           >

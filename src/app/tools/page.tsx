@@ -82,7 +82,7 @@ export default function ToolsPage() {
 
       <section className="grid gap-4 md:grid-cols-2">
         {tools.map((tool) => (
-          <Link
+          <Link prefetch={false}
             key={tool.href}
             href={tool.href}
             className="group block rounded-lg border border-gray-200 p-5 transition-colors hover:border-blue-300 hover:bg-blue-50/40"

@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { SearchItem, SearchItemType } from "@/lib/search";
 
 const typeLabels: Record<SearchItemType, string> = {
@@ -40,8 +40,32 @@ function scoreItem(item: SearchItem, terms: string[]): number {
   }, 0);
 }
 
-export default function SearchClient({ items }: { items: SearchItem[] }) {
+// 索引（全記事の本文を含む）は public/search-index.json にある。
+// ページに埋め込むとページが重くなり Vercel の ISR Reads を使うため、開いたときに読み込む。
+export default function SearchClient() {
+  const [items, setItems] = useState<SearchItem[]>([]);
+  const [status, setStatus] = useState<"loading" | "ready" | "error">("loading");
   const [query, setQuery] = useState("");
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch("/search-index.json")
+      .then((res) => {
+        if (!res.ok) throw new Error(String(res.status));
+        return res.json() as Promise<SearchItem[]>;
+      })
+      .then((data) => {
+        if (cancelled) return;
+        setItems(data);
+        setStatus("ready");
+      })
+      .catch(() => {
+        if (!cancelled) setStatus("error");
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
   const [type, setType] = useState<"all" | SearchItemType>("all");
 
   const queryTerms = useMemo(() => normalizeQuery(query), [query]);
@@ -106,7 +130,15 @@ export default function SearchClient({ items }: { items: SearchItem[] }) {
         )}
       </div>
 
-      {visibleResults.length === 0 ? (
+      {status === "loading" ? (
+        <p className="rounded-lg border border-dashed border-gray-300 p-8 text-center text-sm text-gray-500">
+          検索の準備をしています…
+        </p>
+      ) : status === "error" ? (
+        <p className="rounded-lg border border-dashed border-red-200 p-8 text-center text-sm text-red-600">
+          検索の準備に失敗しました。ページを読み込み直してください。
+        </p>
+      ) : visibleResults.length === 0 ? (
         <div className="rounded-lg border border-dashed border-gray-300 p-8 text-center">
           <p className="text-sm font-medium text-gray-700">一致する項目がありません。</p>
           <p className="mt-2 text-sm text-gray-500">
@@ -116,7 +148,7 @@ export default function SearchClient({ items }: { items: SearchItem[] }) {
       ) : (
         <div className="grid gap-3">
           {visibleResults.map((item) => (
-            <Link
+            <Link prefetch={false}
               key={item.id}
               href={item.href}
               className="rounded-lg border border-gray-200 bg-white p-4 shadow-sm transition hover:border-blue-300 hover:shadow-md"

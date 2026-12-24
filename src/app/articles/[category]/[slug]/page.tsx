@@ -127,15 +127,15 @@ export default async function ArticlePage({ params }: Props) {
       />
       {/* Breadcrumb */}
       <nav className="text-sm text-gray-500 mb-6 flex items-center gap-1">
-        <Link href="/" className="hover:text-blue-600">
+        <Link prefetch={false} href="/" className="hover:text-blue-600">
           Home
         </Link>
         <span>/</span>
-        <Link href="/articles" className="hover:text-blue-600">
+        <Link prefetch={false} href="/articles" className="hover:text-blue-600">
           記事
         </Link>
         <span>/</span>
-        <Link
+        <Link prefetch={false}
           href={`/articles/${meta.category}`}
           className="hover:text-blue-600"
         >
@@ -203,7 +203,7 @@ export default async function ArticlePage({ params }: Props) {
             <p className="mt-1 text-sm leading-6 text-gray-600">
               VBA部品集では、汎用プロシージャ・関数を用途別に整理しています。
             </p>
-            <Link
+            <Link prefetch={false}
               href="/vba-parts"
               className="mt-4 inline-flex rounded bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700"
             >

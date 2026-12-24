@@ -16,11 +16,11 @@ export default function VbaPartsPage() {
   return (
     <div className="mx-auto max-w-5xl px-4 py-10">
       <nav className="mb-5 text-sm text-gray-500">
-        <Link href="/" className="hover:text-blue-600">
+        <Link prefetch={false} href="/" className="hover:text-blue-600">
           Home
         </Link>
         <span className="mx-2">/</span>
-        <Link href="/articles/vba" className="hover:text-blue-600">
+        <Link prefetch={false} href="/articles/vba" className="hover:text-blue-600">
           Excel VBA記事
         </Link>
         <span className="mx-2">/</span>
@@ -37,13 +37,13 @@ export default function VbaPartsPage() {
           必要な部品を探し、解説、依存する処理、注意点、コピー可能な実装コードを確認できます。
         </p>
         <div className="mt-5 flex flex-wrap gap-3">
-          <Link
+          <Link prefetch={false}
             href="/articles/vba/vba-componentization-technique"
             className="rounded bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700"
           >
             部品化の考え方を読む
           </Link>
-          <Link
+          <Link prefetch={false}
             href="/articles/vba"
             className="rounded border border-gray-200 px-4 py-2 text-sm font-medium text-gray-700 hover:border-blue-300 hover:bg-blue-50"
           >

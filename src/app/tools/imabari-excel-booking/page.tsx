@@ -161,11 +161,11 @@ export default function ImabariExcelBookingToolPage() {
   return (
     <div className="mx-auto max-w-5xl px-4 py-10">
       <nav className="mb-6 flex items-center gap-1 text-sm text-gray-500">
-        <Link href="/" className="hover:text-blue-600">
+        <Link prefetch={false} href="/" className="hover:text-blue-600">
           Home
         </Link>
         <span>/</span>
-        <Link href="/tools" className="hover:text-blue-600">
+        <Link prefetch={false} href="/tools" className="hover:text-blue-600">
           公開ツール
         </Link>
       </nav>
@@ -309,7 +309,7 @@ export default function ImabariExcelBookingToolPage() {
         </p>
         <div className="grid gap-4 md:grid-cols-2">
           {implementationArticles.map((article) => (
-            <Link
+            <Link prefetch={false}
               key={article.href}
               href={article.href}
               className="rounded-lg border border-gray-200 p-5 hover:border-emerald-300 hover:bg-emerald-50/50"

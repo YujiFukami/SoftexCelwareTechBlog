@@ -5,14 +5,12 @@ import { useMemo, useState } from "react";
 
 type DayArticleMap = Record<string, ArticleMeta[]>;
 
+// 一覧ページから渡す項目は、カレンダーで使うものだけにする（ページを軽くするため）
 interface ArticleMeta {
   title: string;
   category: string;
   slug: string;
-  tags: string[];
-  description: string;
   date: string;
-  image?: string;
 }
 
 const monthNames = [
@@ -223,7 +221,7 @@ export default function ArticleUpdateCalendar({
             </h3>
             <div className="mt-3 grid gap-2">
               {selectedArticles.map((article) => (
-                <Link
+                <Link prefetch={false}
                   key={`${article.category}-${article.slug}`}
                   href={`/articles/${article.category}/${article.slug}`}
                   className="rounded border border-gray-200 bg-white p-3 transition hover:border-blue-300 hover:shadow-sm"

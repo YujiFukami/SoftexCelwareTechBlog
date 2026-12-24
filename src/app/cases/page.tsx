@@ -37,7 +37,7 @@ export default function CasesPage() {
 
       <section aria-label="開発事例一覧" className="grid items-start gap-6 md:grid-cols-2">
         {cases.map((caseStudy) => (
-          <Link
+          <Link prefetch={false}
             key={caseStudy.slug}
             href={`/cases/${caseStudy.slug}`}
             className="group block min-w-0 overflow-hidden rounded-lg border border-gray-200 transition-colors hover:border-blue-300 hover:bg-blue-50/40"

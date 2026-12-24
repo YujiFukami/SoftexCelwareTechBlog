@@ -64,11 +64,11 @@ export default function ShibushishiIkutsuPage() {
   return (
     <div className="mx-auto max-w-5xl px-4 py-10">
       <nav className="mb-8 flex items-center gap-2 text-sm text-gray-500">
-        <Link href="/" className="hover:text-blue-600">
+        <Link prefetch={false} href="/" className="hover:text-blue-600">
           Home
         </Link>
         <span>/</span>
-        <Link href="/tools" className="hover:text-blue-600">
+        <Link prefetch={false} href="/tools" className="hover:text-blue-600">
           公開ツール
         </Link>
       </nav>
@@ -103,7 +103,7 @@ export default function ShibushishiIkutsuPage() {
           >
             GitHubを見る
           </a>
-          <Link
+          <Link prefetch={false}
             href={spreadsheetDbArticleUrl}
             className="rounded border border-gray-200 px-5 py-2.5 text-sm font-medium text-gray-700 hover:bg-gray-50"
           >
@@ -285,7 +285,7 @@ export default function ShibushishiIkutsuPage() {
           <p>
             実装時は、ブラウザから直接GASを呼び出さず、Webアプリ側APIで中継して
             API_TOKENを隠す構成にします。詳しい設計は
-            <Link
+            <Link prefetch={false}
               href={spreadsheetDbArticleUrl}
               className="mx-1 font-medium text-blue-600 hover:text-blue-700"
             >

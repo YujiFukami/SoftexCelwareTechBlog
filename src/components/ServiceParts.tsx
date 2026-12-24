@@ -73,11 +73,11 @@ export function PriceAndSteps() {
 export function ServiceBreadcrumb({ current }: { current?: string }) {
   return (
     <nav className="mb-6 flex items-center gap-1 text-sm text-gray-500">
-      <Link href="/" className="hover:text-blue-600">Home</Link>
+      <Link prefetch={false} href="/" className="hover:text-blue-600">Home</Link>
       <span>/</span>
       {current ? (
         <>
-          <Link href="/services" className="hover:text-blue-600">ご依頼・ご相談</Link>
+          <Link prefetch={false} href="/services" className="hover:text-blue-600">ご依頼・ご相談</Link>
           <span>/</span>
           <span className="text-gray-700">{current}</span>
         </>

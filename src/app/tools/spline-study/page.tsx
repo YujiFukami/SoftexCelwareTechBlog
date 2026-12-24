@@ -76,11 +76,11 @@ export default function SplineStudyToolPage() {
   return (
     <div className="mx-auto max-w-5xl px-4 py-10">
       <nav className="mb-8 flex items-center gap-2 text-sm text-gray-500">
-        <Link href="/" className="hover:text-blue-600">
+        <Link prefetch={false} href="/" className="hover:text-blue-600">
           Home
         </Link>
         <span>/</span>
-        <Link href="/tools" className="hover:text-blue-600">
+        <Link prefetch={false} href="/tools" className="hover:text-blue-600">
           公開ツール
         </Link>
       </nav>
@@ -157,7 +157,7 @@ export default function SplineStudyToolPage() {
         </h2>
         <div className="grid gap-3 md:grid-cols-2">
           {featureArticles.map((article) => (
-            <Link
+            <Link prefetch={false}
               key={article.href}
               href={article.href}
               className="rounded-lg border border-gray-200 p-4 text-sm font-medium text-blue-700 hover:border-blue-300 hover:bg-blue-50/40"

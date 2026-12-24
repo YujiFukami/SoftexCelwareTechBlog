@@ -88,7 +88,7 @@ export default function CTA({ category, tags }: { category?: string; tags?: stri
         「こんなことできる？」というご相談だけでもお気軽にどうぞ。ご相談とお見積りは無料です。
       </p>
       <div className="flex flex-wrap items-center gap-3">
-        <Link
+        <Link prefetch={false}
           href={servicePath}
           data-cta={`article_service_${name}`}
           className="inline-block text-sm text-white bg-blue-600 hover:bg-blue-700 px-5 py-2 rounded transition-colors"

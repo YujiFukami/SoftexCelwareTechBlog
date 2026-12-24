@@ -1,5 +1,4 @@
 import SearchClient from "@/components/SearchClient";
-import { getSearchItems } from "@/lib/search";
 import type { Metadata } from "next";
 
 export const metadata: Metadata = {
@@ -8,8 +7,6 @@ export const metadata: Metadata = {
 };
 
 export default function SearchPage() {
-  const items = getSearchItems();
-
   return (
     <div className="mx-auto max-w-5xl px-4 py-10">
       <div className="mb-6">
@@ -18,7 +15,7 @@ export default function SearchPage() {
           技術記事、用語集、開発事例を横断して検索できます。実装方法を探すときは技術名、考え方を探すときは用語や作業名で検索してください。
         </p>
       </div>
-      <SearchClient items={items} />
+      <SearchClient />
     </div>
   );
 }

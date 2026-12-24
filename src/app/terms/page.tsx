@@ -62,7 +62,7 @@ export default function TermsPage() {
               <h3 className="font-semibold text-gray-900 mb-3">{category}</h3>
               <div className="flex flex-wrap gap-2">
                 {categoryTerms.map((term) => (
-                  <Link
+                  <Link prefetch={false}
                     key={term.slug}
                     href={`/terms/${term.slug}`}
                     className="rounded bg-gray-100 px-2.5 py-1 text-sm text-gray-700 hover:bg-blue-50 hover:text-blue-700"
@@ -88,7 +88,7 @@ export default function TermsPage() {
                 </h3>
                 <div className="mt-4 grid gap-3 md:grid-cols-2">
                   {group.map((term) => (
-                    <Link
+                    <Link prefetch={false}
                       key={term.slug}
                       href={`/terms/${term.slug}`}
                       className="block rounded-lg border border-gray-200 p-4 hover:border-blue-300 hover:bg-blue-50/40"

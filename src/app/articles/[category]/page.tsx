@@ -49,7 +49,7 @@ export default async function CategoryPage({ params }: Props) {
                 汎用プロシージャ・関数を、配列、セル操作、入力支援、図形、開発支援などの用途別に整理しています。
               </p>
             </div>
-            <Link
+            <Link prefetch={false}
               href="/vba-parts"
               className="shrink-0 rounded bg-blue-600 px-4 py-2 text-center text-sm font-medium text-white hover:bg-blue-700"
             >

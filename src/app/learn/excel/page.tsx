@@ -15,9 +15,9 @@ export default function ExcelLearningPage() {
   return (
     <div className="mx-auto max-w-5xl px-4 py-10">
       <nav className="mb-6 text-sm text-gray-500">
-        <Link href="/" className="hover:text-blue-600">Home</Link>
+        <Link prefetch={false} href="/" className="hover:text-blue-600">Home</Link>
         <span className="mx-2">/</span>
-        <Link href="/learn" className="hover:text-blue-600">学ぶ</Link>
+        <Link prefetch={false} href="/learn" className="hover:text-blue-600">学ぶ</Link>
         <span className="mx-2">/</span>
         Excel
       </nav>
@@ -35,7 +35,7 @@ export default function ExcelLearningPage() {
 
       <section>
         <h2 className="mb-4 text-xl font-bold text-gray-900">講座一覧</h2>
-        <Link
+        <Link prefetch={false}
           href="/learn/excel/beginner"
           className="block rounded border border-blue-200 p-5 transition-colors hover:bg-blue-50"
         >
@@ -59,13 +59,13 @@ export default function ExcelLearningPage() {
       <section className="mt-12 border-t border-gray-200 pt-8">
         <h2 className="mb-3 text-xl font-bold text-gray-900">関連する実践情報</h2>
         <div className="flex flex-wrap gap-4 text-sm">
-          <Link href="/articles/vba" className="font-medium text-blue-600 hover:text-blue-700">
+          <Link prefetch={false} href="/articles/vba" className="font-medium text-blue-600 hover:text-blue-700">
             Excel VBAの記事 &rarr;
           </Link>
-          <Link href="/tools/kaiso" className="font-medium text-blue-600 hover:text-blue-700">
+          <Link prefetch={false} href="/tools/kaiso" className="font-medium text-blue-600 hover:text-blue-700">
             Excel VBA解析ツール &rarr;
           </Link>
-          <Link href="/terms" className="font-medium text-blue-600 hover:text-blue-700">
+          <Link prefetch={false} href="/terms" className="font-medium text-blue-600 hover:text-blue-700">
             用語集 &rarr;
           </Link>
         </div>

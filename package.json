@@ -3,7 +3,9 @@
   "version": "0.1.0",
   "private": true,
   "scripts": {
+    "predev": "node --experimental-strip-types --no-warnings scripts/search-index/build.mjs",
     "dev": "next dev",
+    "prebuild": "node --experimental-strip-types --no-warnings scripts/search-index/build.mjs",
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
@@ -34,5 +36,8 @@
     "sharp": "^0.34.5",
     "tailwindcss": "^4",
     "typescript": "^5"
+  },
+  "engines": {
+    "node": ">=22.6.0"
   }
 }

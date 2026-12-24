@@ -97,11 +97,11 @@ export default function RakulogTaskBeta058Page() {
   return (
     <div className="mx-auto max-w-5xl px-4 py-10">
       <nav className="mb-6 flex items-center gap-1 text-sm text-gray-500">
-        <Link href="/" className="hover:text-blue-600">Home</Link>
+        <Link prefetch={false} href="/" className="hover:text-blue-600">Home</Link>
         <span>/</span>
-        <Link href="/tools" className="hover:text-blue-600">公開ツール</Link>
+        <Link prefetch={false} href="/tools" className="hover:text-blue-600">公開ツール</Link>
         <span>/</span>
-        <Link href="/tools/rakulog-task" className="hover:text-blue-600">
+        <Link prefetch={false} href="/tools/rakulog-task" className="hover:text-blue-600">
           らくログタスク
         </Link>
       </nav>
@@ -249,7 +249,7 @@ SELECT COUNT(*) FROM task_name_suggestions;
         </p>
         <div className="grid gap-3 md:grid-cols-2">
           {relatedTechArticles.map((article) => (
-            <Link
+            <Link prefetch={false}
               key={article.href}
               href={article.href}
               className="rounded bg-white p-4 text-sm font-medium text-blue-700 ring-1 ring-blue-100 hover:bg-blue-50"
@@ -265,7 +265,7 @@ SELECT COUNT(*) FROM task_name_suggestions;
         <div className="divide-y divide-gray-100">
           {releaseLinks.map((release) => (
             <div key={release.version} className="grid gap-2 py-3 text-sm md:grid-cols-[7rem_1fr]">
-              <Link href={release.href} className="font-bold text-blue-700 hover:underline">
+              <Link prefetch={false} href={release.href} className="font-bold text-blue-700 hover:underline">
                 {release.version}
               </Link>
               <p className="leading-6 text-gray-700">{release.summary}</p>

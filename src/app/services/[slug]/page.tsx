@@ -116,7 +116,7 @@ export default async function ServicePage({ params }: Props) {
         <p className="leading-8 text-gray-700">{service.fit}</p>
         <p className="mt-3 leading-8 text-gray-700">{service.notFit}</p>
         <p className="mt-3 text-sm">
-          <Link href="/services" className="text-blue-600 hover:underline">
+          <Link prefetch={false} href="/services" className="text-blue-600 hover:underline">
             どれで作るのがよいかの目安を見る &rarr;
           </Link>
         </p>
@@ -130,7 +130,7 @@ export default async function ServicePage({ params }: Props) {
           <ul className="space-y-3">
             {cases.map((c) => (
               <li key={c.slug}>
-                <Link href={`/cases/${c.slug}`} className="group block rounded-lg border border-gray-200 p-4 hover:border-blue-300">
+                <Link prefetch={false} href={`/cases/${c.slug}`} className="group block rounded-lg border border-gray-200 p-4 hover:border-blue-300">
                   <span className="font-semibold text-gray-900 group-hover:text-blue-700">{c.title}</span>
                   <span className="mt-1 block text-sm leading-7 text-gray-600">{c.summary}</span>
                 </Link>
@@ -148,7 +148,7 @@ export default async function ServicePage({ params }: Props) {
         <ul className="list-disc space-y-2 pl-6">
           {articles.map((a) => (
             <li key={a.slug}>
-              <Link href={`/articles/${a.category}/${a.slug}`} className="text-blue-600 hover:underline">
+              <Link prefetch={false} href={`/articles/${a.category}/${a.slug}`} className="text-blue-600 hover:underline">
                 {a.title}
               </Link>
             </li>
@@ -156,7 +156,7 @@ export default async function ServicePage({ params }: Props) {
         </ul>
         <div className="mt-4 flex flex-wrap gap-2">
           {service.articleCategories.map((c) => (
-            <Link key={c.href} href={c.href} className="rounded bg-gray-100 px-3 py-1 text-sm text-gray-700 hover:bg-blue-50 hover:text-blue-700">
+            <Link prefetch={false} key={c.href} href={c.href} className="rounded bg-gray-100 px-3 py-1 text-sm text-gray-700 hover:bg-blue-50 hover:text-blue-700">
               {c.label} &rarr;
             </Link>
           ))}
@@ -182,7 +182,7 @@ export default async function ServicePage({ params }: Props) {
         <h2 className="mb-3 text-lg font-bold text-gray-900">ほかのご依頼</h2>
         <div className="flex flex-wrap gap-2">
           {others.map((s) => (
-            <Link key={s.slug} href={`/services/${s.slug}`} className="rounded border border-gray-200 px-3 py-1 text-sm text-gray-700 hover:border-blue-300 hover:text-blue-700">
+            <Link prefetch={false} key={s.slug} href={`/services/${s.slug}`} className="rounded border border-gray-200 px-3 py-1 text-sm text-gray-700 hover:border-blue-300 hover:text-blue-700">
               {s.name}
             </Link>
           ))}

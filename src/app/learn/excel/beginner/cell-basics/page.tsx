@@ -105,13 +105,13 @@ export default function CellBasicsLessonPage() {
   return (
     <article className="mx-auto max-w-4xl px-4 py-10">
       <nav className="mb-6 text-sm text-gray-500">
-        <Link href="/" className="hover:text-blue-600">Home</Link>
+        <Link prefetch={false} href="/" className="hover:text-blue-600">Home</Link>
         <span className="mx-2">/</span>
-        <Link href="/learn" className="hover:text-blue-600">学ぶ</Link>
+        <Link prefetch={false} href="/learn" className="hover:text-blue-600">学ぶ</Link>
         <span className="mx-2">/</span>
-        <Link href="/learn/excel" className="hover:text-blue-600">Excel</Link>
+        <Link prefetch={false} href="/learn/excel" className="hover:text-blue-600">Excel</Link>
         <span className="mx-2">/</span>
-        <Link href="/learn/excel/beginner" className="hover:text-blue-600">
+        <Link prefetch={false} href="/learn/excel/beginner" className="hover:text-blue-600">
           初心者向け
         </Link>
       </nav>
@@ -304,13 +304,13 @@ export default function CellBasicsLessonPage() {
       <section className="mb-10 border-t border-gray-200 pt-8">
         <h2 className="mb-4 text-2xl font-bold text-gray-900">次に調べる</h2>
         <div className="flex flex-wrap gap-4 text-sm">
-          <Link href="/terms" className="font-medium text-blue-600 hover:text-blue-700">
+          <Link prefetch={false} href="/terms" className="font-medium text-blue-600 hover:text-blue-700">
             用語集で確認する &rarr;
           </Link>
-          <Link href="/articles/vba" className="font-medium text-blue-600 hover:text-blue-700">
+          <Link prefetch={false} href="/articles/vba" className="font-medium text-blue-600 hover:text-blue-700">
             Excel VBAの記事を見る &rarr;
           </Link>
-          <Link href="/search" className="font-medium text-blue-600 hover:text-blue-700">
+          <Link prefetch={false} href="/search" className="font-medium text-blue-600 hover:text-blue-700">
             サイト内検索を使う &rarr;
           </Link>
         </div>

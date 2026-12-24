@@ -39,3 +39,6 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# サイト内検索の索引（npm run build の直前に作る）
+/public/search-index.json

@@ -48,13 +48,13 @@ export default function ExcelWorkbookSheetCellLessonPage() {
   return (
     <article className="mx-auto max-w-4xl px-4 py-10">
       <nav className="mb-6 text-sm text-gray-500">
-        <Link href="/" className="hover:text-blue-600">Home</Link>
+        <Link prefetch={false} href="/" className="hover:text-blue-600">Home</Link>
         <span className="mx-2">/</span>
-        <Link href="/learn" className="hover:text-blue-600">学ぶ</Link>
+        <Link prefetch={false} href="/learn" className="hover:text-blue-600">学ぶ</Link>
         <span className="mx-2">/</span>
-        <Link href="/learn/excel" className="hover:text-blue-600">Excel</Link>
+        <Link prefetch={false} href="/learn/excel" className="hover:text-blue-600">Excel</Link>
         <span className="mx-2">/</span>
-        <Link href="/learn/excel/beginner" className="hover:text-blue-600">初心者向け</Link>
+        <Link prefetch={false} href="/learn/excel/beginner" className="hover:text-blue-600">初心者向け</Link>
       </nav>
 
       <header className="mb-10 border-b border-gray-200 pb-8">

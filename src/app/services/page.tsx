@@ -90,7 +90,7 @@ export default function ServicesPage() {
                 <tr key={c.slug} className="border-b border-gray-200">
                   <td className="py-3 pr-4 text-gray-700">{c.when}</td>
                   <td className="py-3">
-                    <Link href={`/services/${c.slug}`} className="font-medium text-blue-600 hover:underline">
+                    <Link prefetch={false} href={`/services/${c.slug}`} className="font-medium text-blue-600 hover:underline">
                       {c.tool}
                     </Link>
                   </td>
@@ -109,7 +109,7 @@ export default function ServicesPage() {
         <h2 className="mb-4 text-xl font-bold text-gray-900">対応しているご依頼</h2>
         <div className="grid gap-4 md:grid-cols-2">
           {services.map((s) => (
-            <Link
+            <Link prefetch={false}
               key={s.slug}
               href={`/services/${s.slug}`}
               className="group block rounded-lg border border-gray-200 p-5 transition-colors hover:border-blue-300 hover:bg-blue-50/40"
@@ -135,9 +135,9 @@ export default function ServicesPage() {
           <li>Excel VBAの開発で培った技術をまとめた書籍を、技術評論社から出版（2024年）。</li>
           <li>
             作ったものの一部は
-            <Link href="/cases" className="text-blue-600 hover:underline">開発事例</Link>
+            <Link prefetch={false} href="/cases" className="text-blue-600 hover:underline">開発事例</Link>
             で、使っている技術は
-            <Link href="/articles" className="text-blue-600 hover:underline">技術記事</Link>
+            <Link prefetch={false} href="/articles" className="text-blue-600 hover:underline">技術記事</Link>
             で公開しています。
           </li>
         </ul>

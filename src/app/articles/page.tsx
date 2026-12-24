@@ -24,7 +24,7 @@ export default function ArticlesPage() {
               再利用できる汎用プロシージャ・関数を、目的別に検索できます。
             </p>
           </div>
-          <Link
+          <Link prefetch={false}
             href="/vba-parts"
             className="shrink-0 rounded bg-blue-600 px-4 py-2 text-center text-sm font-medium text-white hover:bg-blue-700"
           >
@@ -32,7 +32,10 @@ export default function ArticlesPage() {
           </Link>
         </div>
       </section>
-      <ArticleUpdateCalendar articles={articles} categoryLabels={categoryLabels} />
+      <ArticleUpdateCalendar
+        articles={articles.map(({ title, category, slug, date }) => ({ title, category, slug, date }))}
+        categoryLabels={categoryLabels}
+      />
       {articles.length === 0 ? (
         <p className="text-gray-500 text-sm">記事を準備中です。</p>
       ) : (

@@ -3,7 +3,7 @@ import { categoryLabels, type ArticleMeta } from "@/lib/articles";
 
 export default function ArticleCard({ article }: { article: ArticleMeta }) {
   return (
-    <Link
+    <Link prefetch={false}
       href={`/articles/${article.category}/${article.slug}`}
       className="block border border-gray-200 rounded-lg p-5 hover:border-blue-300 hover:shadow-sm transition-all"
     >

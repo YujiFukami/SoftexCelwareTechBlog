@@ -210,7 +210,7 @@ export default function VbaPartsExplorer({
 
               <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
                 {categoryArticles.map((article) => (
-                  <Link
+                  <Link prefetch={false}
                     key={`${article.category}/${article.slug}`}
                     href={`/articles/${article.category}/${article.slug}`}
                     className="block rounded-lg border border-gray-200 bg-white p-4 shadow-sm transition hover:border-blue-300 hover:shadow-md"

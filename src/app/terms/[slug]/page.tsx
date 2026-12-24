@@ -61,7 +61,7 @@ function LinkedTermText({
     <>
       {segments.map((segment, index) =>
         segment.term ? (
-          <Link
+          <Link prefetch={false}
             key={`${segment.term.slug}-${index}`}
             href={`/terms/${segment.term.slug}`}
             className="text-blue-700 underline decoration-blue-200 underline-offset-4 hover:decoration-blue-600"
@@ -87,11 +87,11 @@ export default async function TermDetailPage({ params }: Props) {
   return (
     <div className="mx-auto max-w-3xl px-4 py-10">
       <nav className="mb-6 flex items-center gap-1 text-sm text-gray-500">
-        <Link href="/" className="hover:text-blue-600">
+        <Link prefetch={false} href="/" className="hover:text-blue-600">
           Home
         </Link>
         <span>/</span>
-        <Link href="/terms" className="hover:text-blue-600">
+        <Link prefetch={false} href="/terms" className="hover:text-blue-600">
           用語集
         </Link>
       </nav>
@@ -141,7 +141,7 @@ export default async function TermDetailPage({ params }: Props) {
             <h2 className="mb-3 text-xl font-bold text-gray-900">関連用語</h2>
             <div className="flex flex-wrap gap-2">
               {relatedTerms.map((related) => (
-                <Link
+                <Link prefetch={false}
                   key={related.slug}
                   href={`/terms/${related.slug}`}
                   className="rounded bg-gray-100 px-3 py-1.5 text-sm text-gray-700 hover:bg-blue-50 hover:text-blue-700"

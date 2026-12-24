@@ -19,37 +19,37 @@ export default function Footer() {
             </p>
           </div>
           <div className="flex flex-wrap items-center justify-center gap-4">
-            <Link
+            <Link prefetch={false}
               href="/learn"
               className="text-xs text-blue-600 hover:text-blue-700 transition-colors"
             >
               学ぶ
             </Link>
-            <Link
+            <Link prefetch={false}
               href="/articles"
               className="text-xs text-blue-600 hover:text-blue-700 transition-colors"
             >
               記事
             </Link>
-            <Link
+            <Link prefetch={false}
               href="/knowledge-flow"
               className="text-xs text-blue-600 hover:text-blue-700 transition-colors"
             >
               知識資産化
             </Link>
-            <Link
+            <Link prefetch={false}
               href="/cases"
               className="text-xs text-blue-600 hover:text-blue-700 transition-colors"
             >
               開発事例
             </Link>
-            <Link
+            <Link prefetch={false}
               href="/terms"
               className="text-xs text-blue-600 hover:text-blue-700 transition-colors"
             >
               用語集
             </Link>
-            <Link
+            <Link prefetch={false}
               href="/about"
               className="text-xs text-blue-600 hover:text-blue-700 transition-colors"
             >

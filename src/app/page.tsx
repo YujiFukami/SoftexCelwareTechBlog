@@ -22,19 +22,19 @@ export default function HomePage() {
           GAS・Next.js・Electron・Python・WPF・VSTOなどの実践ノウハウを発信しています。
         </p>
         <div className="mt-6 flex flex-col sm:flex-row justify-center gap-3">
-          <Link
+          <Link prefetch={false}
             href="/learn"
             className="inline-flex justify-center rounded bg-blue-600 px-5 py-2.5 text-sm font-medium text-white hover:bg-blue-700 transition-colors"
           >
             体系的に学ぶ
           </Link>
-          <Link
+          <Link prefetch={false}
             href="/articles"
             className="inline-flex justify-center rounded border border-blue-200 px-5 py-2.5 text-sm font-medium text-blue-700 hover:bg-blue-50 transition-colors"
           >
             技術記事を調べる
           </Link>
-          <Link
+          <Link prefetch={false}
             href="/cases"
             className="inline-flex justify-center rounded border border-gray-200 px-5 py-2.5 text-sm font-medium text-gray-700 hover:bg-gray-50 transition-colors"
           >
@@ -73,7 +73,7 @@ export default function HomePage() {
               description: "公開中のWebアプリや開発支援ツールを利用できます。",
             },
           ].map((item) => (
-            <Link
+            <Link prefetch={false}
               key={item.href}
               href={item.href}
               className="border-b border-gray-200 py-4 transition-colors hover:border-blue-300"
@@ -90,7 +90,7 @@ export default function HomePage() {
       <section className="mb-10">
         <div className="flex flex-wrap justify-center gap-3">
           {categories.map((cat) => (
-            <Link
+            <Link prefetch={false}
               key={cat}
               href={`/articles/${cat}`}
               className="text-sm border border-blue-200 text-blue-600 hover:bg-blue-50 px-4 py-2 rounded-full transition-colors"
@@ -115,14 +115,14 @@ export default function HomePage() {
               再利用判断をMarkdownで整理し、AI開発でも人間の確認でも使いやすい形に残します。
               その一部を、読者にも分かる技術記事として公開しています。
             </p>
-            <Link
+            <Link prefetch={false}
               href="/knowledge-flow"
               className="inline-flex text-sm font-medium text-blue-600 hover:text-blue-700"
             >
               このブログの作り方を見る &rarr;
             </Link>
           </div>
-          <Link href="/knowledge-flow" className="block group">
+          <Link prefetch={false} href="/knowledge-flow" className="block group">
             <Image
               src="/knowledge-flow.png"
               alt="開発現場から知識資産化、技術記事公開、次の開発への再利用までの流れ"
@@ -140,7 +140,7 @@ export default function HomePage() {
             <p className="text-sm font-medium text-blue-600 mb-2">Portfolio</p>
             <h2 className="text-2xl font-bold text-gray-900">開発事例</h2>
           </div>
-          <Link
+          <Link prefetch={false}
             href="/cases"
             className="text-sm font-medium text-blue-600 hover:text-blue-700"
           >
@@ -149,7 +149,7 @@ export default function HomePage() {
         </div>
         <div className="grid gap-4 md:grid-cols-3">
           {cases.map((caseStudy) => (
-            <Link
+            <Link prefetch={false}
               key={caseStudy.slug}
               href={`/cases/${caseStudy.slug}`}
               className="block rounded-lg border border-gray-200 p-4 hover:border-blue-300 hover:bg-blue-50/40"
@@ -172,7 +172,7 @@ export default function HomePage() {
             <p className="text-sm font-medium text-blue-600 mb-2">Tools</p>
             <h2 className="text-2xl font-bold text-gray-900">公開ツール</h2>
           </div>
-          <Link
+          <Link prefetch={false}
             href="/tools"
             className="text-sm font-medium text-blue-600 hover:text-blue-700"
           >
@@ -180,7 +180,7 @@ export default function HomePage() {
           </Link>
         </div>
         <div className="grid gap-4 md:grid-cols-3">
-          <Link
+          <Link prefetch={false}
             href="/tools/kaiso"
             className="block rounded-lg border border-gray-200 p-4 hover:border-blue-300 hover:bg-blue-50/40"
           >
@@ -195,7 +195,7 @@ export default function HomePage() {
               インストール手順と使い方をまとめています。
             </p>
           </Link>
-          <Link
+          <Link prefetch={false}
             href="/tools/spline-study"
             className="block rounded-lg border border-gray-200 p-4 hover:border-blue-300 hover:bg-blue-50/40"
           >
@@ -210,7 +210,7 @@ export default function HomePage() {
               式・行列・グラフで確認できる学習用ツールです。
             </p>
           </Link>
-          <Link
+          <Link prefetch={false}
             href="/tools/coconala-fee-calculator"
             className="block rounded-lg border border-gray-200 p-4 hover:border-blue-300 hover:bg-blue-50/40"
           >
@@ -233,7 +233,7 @@ export default function HomePage() {
           <p className="text-gray-500 text-sm">記事を準備中です。</p>
         ) : (
           <div className="grid gap-4 md:grid-cols-2">
-            {articles.map((article) => (
+            {articles.slice(0, 12).map((article) => (
               <ArticleCard
                 key={`${article.category}-${article.slug}`}
                 article={article}
@@ -241,6 +241,11 @@ export default function HomePage() {
             ))}
           </div>
         )}
+        <p className="mt-6 text-center">
+          <Link prefetch={false} href="/articles" className="text-sm font-medium text-blue-600 hover:underline">
+            すべての記事を見る（{articles.length}本） &rarr;
+          </Link>
+        </p>
       </section>
     </div>
   );

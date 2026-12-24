@@ -12,11 +12,11 @@ export default function ExcelBeginnerCoursePage() {
   return (
     <div className="mx-auto max-w-5xl px-4 py-10">
       <nav className="mb-6 text-sm text-gray-500">
-        <Link href="/" className="hover:text-blue-600">Home</Link>
+        <Link prefetch={false} href="/" className="hover:text-blue-600">Home</Link>
         <span className="mx-2">/</span>
-        <Link href="/learn" className="hover:text-blue-600">学ぶ</Link>
+        <Link prefetch={false} href="/learn" className="hover:text-blue-600">学ぶ</Link>
         <span className="mx-2">/</span>
-        <Link href="/learn/excel" className="hover:text-blue-600">Excel</Link>
+        <Link prefetch={false} href="/learn/excel" className="hover:text-blue-600">Excel</Link>
         <span className="mx-2">/</span>
         初心者向け
       </nav>
@@ -38,7 +38,7 @@ export default function ExcelBeginnerCoursePage() {
           {excelBeginnerCourse.lessons.map((lesson) => (
             <li key={lesson.slug}>
               {lesson.status === "available" ? (
-                <Link
+                <Link prefetch={false}
                   href={`/learn/excel/beginner/${lesson.slug}`}
                   className="grid gap-2 px-2 py-5 transition-colors hover:bg-blue-50 sm:grid-cols-[3rem_1fr_auto] sm:items-center"
                 >

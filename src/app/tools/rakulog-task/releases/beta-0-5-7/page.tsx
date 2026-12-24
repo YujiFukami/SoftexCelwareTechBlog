@@ -79,11 +79,11 @@ export default function RakulogTaskBeta057Page() {
   return (
     <div className="mx-auto max-w-5xl px-4 py-10">
       <nav className="mb-6 flex items-center gap-1 text-sm text-gray-500">
-        <Link href="/" className="hover:text-blue-600">Home</Link>
+        <Link prefetch={false} href="/" className="hover:text-blue-600">Home</Link>
         <span>/</span>
-        <Link href="/tools" className="hover:text-blue-600">公開ツール</Link>
+        <Link prefetch={false} href="/tools" className="hover:text-blue-600">公開ツール</Link>
         <span>/</span>
-        <Link href="/tools/rakulog-task" className="hover:text-blue-600">
+        <Link prefetch={false} href="/tools/rakulog-task" className="hover:text-blue-600">
           らくログタスク
         </Link>
       </nav>
@@ -215,7 +215,7 @@ export default function RakulogTaskBeta057Page() {
         </p>
         <div className="grid gap-3 md:grid-cols-2">
           {relatedTechArticles.map((article) => (
-            <Link
+            <Link prefetch={false}
               key={article.href}
               href={article.href}
               className="rounded bg-white p-4 text-sm font-medium text-blue-700 ring-1 ring-blue-100 hover:bg-blue-50"

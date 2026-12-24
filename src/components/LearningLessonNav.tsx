@@ -25,7 +25,7 @@ function LessonLink({
   }
 
   return (
-    <Link
+    <Link prefetch={false}
       href={`/learn/excel/beginner/${lesson.slug}`}
       className="min-h-20 rounded border border-blue-200 p-4 text-sm text-blue-700 transition-colors hover:bg-blue-50"
     >
@@ -47,7 +47,7 @@ export default function LearningLessonNav({
       className="mt-12 grid gap-3 sm:grid-cols-[1fr_auto_1fr]"
     >
       <LessonLink lesson={previous} direction="previous" />
-      <Link
+      <Link prefetch={false}
         href="/learn/excel/beginner"
         className="flex min-h-20 items-center justify-center rounded border border-gray-200 px-4 text-sm font-medium text-gray-700 transition-colors hover:bg-gray-50"
       >

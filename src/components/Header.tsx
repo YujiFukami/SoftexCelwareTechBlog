@@ -18,7 +18,7 @@ export default function Header() {
   return (
     <header className="border-b border-gray-200 bg-white sticky top-0 z-50">
       <div className="mx-auto max-w-5xl px-4 py-3 flex items-center justify-between">
-        <Link href="/" className="flex items-center gap-2 group">
+        <Link prefetch={false} href="/" className="flex items-center gap-2 group">
           <Image
             src="/logo.png"
             alt="Softex Celware"
@@ -32,7 +32,7 @@ export default function Header() {
 
         <nav className="hidden md:flex items-center gap-5">
           {navItems.map((item) => (
-            <Link
+            <Link prefetch={false}
               key={item.href}
               href={item.href}
               className="text-sm text-gray-600 hover:text-blue-600 transition-colors"
@@ -40,7 +40,7 @@ export default function Header() {
               {item.label}
             </Link>
           ))}
-          <Link
+          <Link prefetch={false}
             href="/search"
             className="p-1.5 text-gray-600 transition-colors hover:text-blue-600"
             aria-label="サイト内検索"
@@ -61,7 +61,7 @@ export default function Header() {
               />
             </svg>
           </Link>
-          <Link
+          <Link prefetch={false}
             href="/services"
             className="text-sm text-white bg-blue-600 hover:bg-blue-700 px-4 py-1.5 rounded transition-colors"
           >
@@ -102,7 +102,7 @@ export default function Header() {
       {menuOpen && (
         <nav className="md:hidden border-t border-gray-200 bg-white px-4 py-3 space-y-3">
           {navItems.map((item) => (
-            <Link
+            <Link prefetch={false}
               key={item.href}
               href={item.href}
               className="block text-sm text-gray-600 hover:text-blue-600"
@@ -111,14 +111,14 @@ export default function Header() {
               {item.label}
             </Link>
           ))}
-          <Link
+          <Link prefetch={false}
             href="/search"
             className="block text-sm text-gray-600 hover:text-blue-600"
             onClick={() => setMenuOpen(false)}
           >
             検索
           </Link>
-          <Link
+          <Link prefetch={false}
             href="/services"
             className="block text-sm text-blue-600 font-medium"
             onClick={() => setMenuOpen(false)}
