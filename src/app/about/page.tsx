@@ -50,7 +50,7 @@ export default function AboutPage() {
         </h2>
         <p className="text-sm text-gray-600 mb-4">
           業務の自動化やシステム開発のご相談は、公式サイトからお気軽にお問い合わせください。
-          累計750件超の対応実績があります。
+          累計900件超の対応実績があります（2026年10月時点）。
         </p>
         <a
           href="https://www.softex-celware.com/"
