@@ -1,4 +1,5 @@
 import type { Metadata } from "next";
+import { contactHref } from "@/lib/services";
 
 export const metadata: Metadata = {
   title: "About",
@@ -49,16 +50,17 @@ export default function AboutPage() {
           お仕事のご依頼・ご相談
         </h2>
         <p className="text-sm text-gray-600 mb-4">
-          業務の自動化やシステム開発のご相談は、公式サイトからお気軽にお問い合わせください。
+          業務の自動化やシステム開発のご相談は、無料相談フォームからお気軽にお問い合わせください。
           累計900件超の対応実績があります（2026年10月時点）。
         </p>
         <a
-          href="https://www.softex-celware.com/"
+          href={contactHref("about", "about_page")}
+          data-cta="about_consult"
           target="_blank"
           rel="noopener noreferrer"
           className="inline-block text-sm text-white bg-blue-600 hover:bg-blue-700 px-5 py-2 rounded transition-colors"
         >
-          公式サイトへ &rarr;
+          無料で相談する（オンライン可） &rarr;
         </a>
       </section>
     </div>

@@ -4,6 +4,7 @@ import Image from "next/image";
 import CaseVideo from "@/components/CaseVideo";
 import { notFound } from "next/navigation";
 import { getAllCases, getCaseBySlug } from "@/lib/cases";
+import { contactHref } from "@/lib/services";
 import { DEFAULT_OG_IMAGE, SITE_NAME, TWITTER_CARD } from "@/lib/seo";
 
 type Props = {
@@ -273,12 +274,13 @@ export default async function CaseDetailPage({ params }: Props) {
             GAS・Webアプリ・Excel VBAの業務改善ツール開発に対応しています。
           </p>
           <a
-            href="https://www.softex-celware.com/"
+            href={contactHref(`case_${caseStudy.slug}`, "case_page")}
+            data-cta={`case_consult_${caseStudy.slug}`}
             target="_blank"
             rel="noopener noreferrer"
             className="inline-block rounded bg-blue-600 px-4 py-2 text-sm font-medium text-white hover:bg-blue-700"
           >
-            相談する
+            無料で相談する（オンライン可）
           </a>
         </section>
       </article>

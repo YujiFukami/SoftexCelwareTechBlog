@@ -1,6 +1,7 @@
 import type { Metadata } from "next";
 import Image from "next/image";
 import Link from "next/link";
+import { contactHref } from "@/lib/services";
 
 export const metadata: Metadata = {
   title: "知識資産化の仕組み",
@@ -111,7 +112,8 @@ export default function KnowledgeFlowPage() {
             記事一覧を見る
           </Link>
           <a
-            href="https://www.softex-celware.com/"
+            href={contactHref("knowledge_flow", "knowledge_flow")}
+            data-cta="knowledge_flow_consult"
             target="_blank"
             rel="noopener noreferrer"
             className="inline-flex justify-center rounded border border-blue-200 bg-white px-5 py-2.5 text-sm font-medium text-blue-700 hover:bg-blue-50 transition-colors"
