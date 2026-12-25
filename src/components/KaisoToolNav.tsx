@@ -73,6 +73,7 @@ const toolGroups = [
     items: [
       { href: "/tools/kaiso/releases/v3-1-0-59#help-mode", label: "使い方\nモード", icon: I("helpMode") },
       { href: "/tools/kaiso/features/feedback", label: "ご意見・\nご要望", icon: I("feedback") },
+      { href: "/tools/kaiso/features/whats-new", label: "更新\n情報", icon: I("whatsNew") },
     ],
   },
 ];
