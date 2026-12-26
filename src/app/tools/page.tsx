@@ -33,6 +33,14 @@ const tools = [
     tags: ["Excel", "VBA", "VSTO", "コード解析"],
   },
   {
+    href: "/tools/manual-maker",
+    title: "マニュアルメーカー",
+    category: "Excel アドイン（Excel-DNA）",
+    description:
+      "画面を撮って貼り、赤い枠と説明を付けて、PDF にするまでを Excel の中でできる、画面写真つきの手順書を作るアドインです。",
+    tags: ["Excel", "Excel-DNA", "手順書", "スクリーンショット"],
+  },
+  {
     href: "/tools/spline-study",
     title: "スプライン補間学習計算ツール",
     category: "数値計算学習Webアプリ",
