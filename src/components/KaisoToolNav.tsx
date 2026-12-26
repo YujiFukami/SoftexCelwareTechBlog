@@ -21,7 +21,7 @@ const pages = [
   { href: "/tools/kaiso/customize", label: "設定" },
   { href: "/tools/kaiso/vba-api", label: "VBA連携" },
   { href: "/tools/kaiso/troubleshoot", label: "FAQ" },
-  { href: "/tools/kaiso/releases/v3-1-0-65", label: "更新情報" },
+  { href: "/tools/kaiso/releases/v3-1-0-66", label: "更新情報" },
 ];
 
 // リボンの「階層化」タブの道具。本物のリボンと同じグループ・順番・絵で並べる (2026-12-22 深見さんの要望)
