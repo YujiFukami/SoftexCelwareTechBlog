@@ -4,16 +4,18 @@ import { MmPager } from "../MmNav";
 // 原稿：マニュアルメーカーの解説ページの下書き (keys.html) から写した物
 export const metadata: Metadata = {
   title: "キーの一覧・設定・困ったとき - マニュアルメーカー",
-  description: "ショートカットキーの初めの値と変え方、よくある質問です。",
+  description: "ショートカットキーの初めの値と変え方、ご意見の送り方、よくある質問です。",
 };
 
 export default function ManualMakerKeysPage() {
   return (
     <>
       <h1>キーの一覧・設定・困ったとき</h1>
-      <p className="mm-lead">ショートカットキーの初めの値と変え方、よくある質問です。</p>
+      <p className="mm-lead">ショートカットキーの初めの値と変え方、ご意見の送り方、よくある質問です。</p>
       <div className="toc"><ul><li><a href="#list">キーの一覧</a></li>
 <li><a href="#config">線の太さとキーを変える</a></li>
+<li><a href="#onoff">ショートカットキーをまとめてオフにする</a></li>
+<li><a href="#feedback">ご意見・ご要望を送る</a></li>
 <li><a href="#faq">困ったとき</a></li>
 <li><a href="#hole">おまけ：ブラックホール</a></li>
 </ul>
@@ -23,7 +25,8 @@ export default function ManualMakerKeysPage() {
 <h3>スクショ</h3>
 <table><tbody><tr><th>機能</th><th>キー</th><th>同じキーの Excel 標準の動き</th></tr>
 <tr><td>図シートを追加</td><td>なし</td><td></td></tr>
-<tr><td>スクショを貼る</td><td><kbd>Ctrl+Shift+I</kbd></td><td></td></tr>
+<tr><td>スクショを貼る</td><td>なし</td><td></td></tr>
+<tr><td>外に保存</td><td>なし</td><td></td></tr>
 <tr><td>フォルダ</td><td>なし</td><td></td></tr>
 <tr><td>整理</td><td>なし</td><td></td></tr>
 <tr><td>つなぎ直す</td><td>なし</td><td></td></tr>
@@ -82,7 +85,7 @@ export default function ManualMakerKeysPage() {
 <div className="note"><p>ボタンにカーソルを合わせると、今のキーが出ます。ボタンを押したあとも、下の欄にしばらくキーが出ます。</p>
 </div>
 <h2 id="config">線の太さとキーを変える</h2>
-<figure><img src="/tools/manual-maker/images/k1.png" width={1100} height={470} loading="lazy" alt="設定・使い方のグループのボタン" decoding="async" /></figure>
+<figure><img src="/tools/manual-maker/images/k1.png" width={926} height={309} loading="lazy" alt="設定・使い方のグループのボタン" decoding="async" /></figure>
 <ol><li>［設定・使い方］の［太さとキー］を押す</li>
 <li>キーを変える機能の行を選ぶ</li>
 <li>使いたいキーを、そのまま押す</li>
@@ -97,6 +100,43 @@ export default function ManualMakerKeysPage() {
 <li>［すべて初めの値に戻す］で、初めの値に戻せます</li>
 </ul>
 <p>設定は、この PC のどのブックでも同じになります。</p>
+<h2 id="onoff">ショートカットキーをまとめてオフにする</h2>
+<p>このアドインのキーが Excel 標準のキーと重なって困るときは、まとめてオフにできます。</p>
+<figure><img src="/tools/manual-maker/images/k3.png" width={700} height={310} loading="lazy" alt="キーを使うのボタンの、オンのときとオフのとき" decoding="async" /></figure>
+<ol><li>［設定・使い方］の［キーを使う］を押す（ボタンの色が消えます）</li>
+</ol>
+<ul><li>オフの間は、このアドインのキーがすべて外れ、<kbd>Ctrl+P</kbd> や <kbd>Ctrl+R</kbd> なども Excel 標準の動きに戻ります</li>
+<li>ボタンは、いつもどおり使えます</li>
+<li>もう一度押すと、オンに戻ります。自分で決めたキーも、そのまま残っています</li>
+</ul>
+<p>重なって困るキーが1つか2つなら、<a href="#config">［太さとキー］</a>でそのキーだけを変える方法もあります。</p>
+<h2 id="feedback">ご意見・ご要望を送る</h2>
+<p>欲しい機能や、うまく動かない所を、作った人に送れます。スクショも付けられます。</p>
+<figure><img src="/tools/manual-maker/images/k6.png" width={926} height={309} loading="lazy" alt="ご意見・ご要望のボタン" decoding="async" /></figure>
+<ol><li>［設定・使い方］の［ご意見・ご要望］を押す</li>
+<li>種類を選んで、内容を書く（1,900 字まで）</li>
+<li>スクショを付けるときは、画面を撮ってから、この窓で <kbd>Ctrl+V</kbd> を押す（5枚まで）</li>
+<li>［送る内容を確かめる］を押す</li>
+</ol>
+<figure><img src="/tools/manual-maker/images/fb1.png" width={636} height={679} loading="lazy" alt="ご意見・ご要望の窓に内容を書いた画面" decoding="async" /></figure>
+<ol start={5}><li>出てきた内容を確かめて［送る］を押す</li>
+</ol>
+<figure><img src="/tools/manual-maker/images/fb2.png" width={636} height={679} loading="lazy" alt="送る内容を確かめる画面" decoding="async" /><figcaption>この写真では、送り主の番号を書き換え、下の表の「決まった文字」の行を吹き出しで隠しています</figcaption></figure>
+<div className="warn"><p>スクショに、お客様の情報・個人の情報・パスワードが写っていないかを、送る前に確かめてください。</p>
+</div>
+<table><tbody><tr><th>送る物</th><th>内容</th></tr>
+<tr><td>種類と内容</td><td>書いたとおりに送ります</td></tr>
+<tr><td>スクショ</td><td>付けたときだけ。縮めて、撮った日時などの情報を消してから送ります</td></tr>
+<tr><td>連絡先</td><td>書いたときだけ</td></tr>
+<tr><td>版の情報</td><td>アドイン・Excel・Windows の版。チェックを外すと送りません</td></tr>
+<tr><td>送り主の番号</td><td>この PC で初めて送るときに作った乱数。名前や PC の名前は入っていません</td></tr>
+<tr><td>決まった文字</td><td>アドインに書いてある、全員同じ文字。このほかに、この窓では聞いていない「応援について」の欄が「答えない」で付きます</td></tr>
+</tbody></table>
+<p>ブックの中身・ブックの場所・Windows のユーザー名・PC の名前は送りません。</p>
+<ul><li>送れるのは、1分に1件、1日に5件までです</li>
+<li>書いている途中で窓を閉じても、文は残ります。付けたスクショは、Excel を閉じるまで残ります</li>
+<li>送れなかったときは、理由が出ます。書いた内容は残っています</li>
+</ul>
 <h2 id="faq">困ったとき</h2>
 <h3>画像が出ない</h3>
 <p>ブックの名前や場所を変えたあとなら、［つなぎ直す］で直せます。くわしくは<a href="/tools/manual-maker/screenshot#relink">画像が出なくなったとき</a>を見てください。</p>
@@ -104,6 +144,10 @@ export default function ManualMakerKeysPage() {
 <p>ブックを一度保存してください。保存してあるときは、画面を撮り直してから、もう一度押してください。</p>
 <h3>Ctrl+P で印刷が開かない</h3>
 <p>図形のあるシートでは、画像の出力になります。印刷は［ファイル］→［印刷］から開けます。［太さとキー］で別のキーに変えることもできます。</p>
+<h3>キーが Excel 標準のキーと重なって困る</h3>
+<p>［キーを使う］を押してオフにすると、このアドインのキーがすべて外れます。くわしくは<a href="#onoff">まとめてオフにする</a>を見てください。</p>
+<h3>画像を貼ったら、ブックが重くなった</h3>
+<p><kbd>Ctrl+V</kbd> で貼った画像は、ブックの中に入ります。<a href="/tools/manual-maker/screenshot#extern">［外に保存］</a>を押すと、まとめて外に出せます。</p>
 <h3>人に渡したら画像が出ないと言われた</h3>
 <p>ブックだけでは画像が出ません。<a href="/tools/manual-maker/export#pdf">PDF に出力</a>して渡してください。</p>
 <h3>PDF に出力できない</h3>
@@ -112,8 +156,12 @@ export default function ManualMakerKeysPage() {
 <p>［目次］の［目印］［区切り線］が押された状態になっているかを見てください。目次に登録した画像が無いシートには出ません。</p>
 <h3>マクロの設定は要りますか</h3>
 <p>「VBA プロジェクト オブジェクト モデルへのアクセスを信頼する」の設定は要りません。</p>
+<h3>Excel を起動するたびに、タブが消えている</h3>
+<p>ファイルをダブルクリックで開いただけだと、Excel を閉じるまでしか使えません。<a href="/tools/manual-maker/install#always">［常に読み込む］</a>を押してください。</p>
 <h3>リボンにタブが出なくなった</h3>
-<p>置いたファイルを移したり消したりしていないかを見てください。場所を変えたときは、<a href="/tools/manual-maker/install#register">STEP 4</a> で登録し直します。</p>
+<p>置いたファイルを移したり消したりしていないかを見てください。場所を変えたときは、<a href="/tools/manual-maker/install#always">STEP 4</a> をもう一度します。</p>
+<h3>新しい版に入れ替えられない</h3>
+<p>アドインを置いたフォルダに書き込めないときや、インターネットにつながらないときは、入れ替えられません。今の版はそのまま使えます。<a href="/tools/manual-maker/install#manual">手で入れ替える</a>こともできます。</p>
 <h3>ボタンの使い方を知りたい</h3>
 <p><a href="/tools/manual-maker#helpmode">使い方モード</a>にしてからボタンを押すと、そのボタンの説明が開きます。</p>
 <h3>使い方をもう一度練習したい</h3>

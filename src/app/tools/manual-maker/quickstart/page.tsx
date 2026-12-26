@@ -35,9 +35,10 @@ export default function ManualMakerQuickstartPage() {
 <h2 id="s2">2. スクショを貼る</h2>
 <ol><li>手順書にのせたい画面を撮る（例：<kbd>Win+Shift+S</kbd> で範囲を選ぶ）</li>
 <li>図シートで、画像の左上にするセルを選ぶ</li>
-<li>［スクショを貼る］を押す（<kbd>Ctrl+Shift+I</kbd>）</li>
+<li>［スクショを貼る］を押す</li>
 </ol>
 <figure><img src="/tools/manual-maker/images/q2.png" width={952} height={670} loading="lazy" alt="スクショを貼った画面" decoding="async" /></figure>
+<p>いつもの貼り付け（<kbd>Ctrl+V</kbd>）でもかまいません。その画像はブックの中に入るので、あとで<a href="/tools/manual-maker/screenshot#extern">［外に保存］</a>を押すと、まとめて外に出してブックを軽くできます。</p>
 <h2 id="s3">3. 見てほしい所を赤い枠で囲む</h2>
 <ol><li>囲みたい所のセルを選ぶ</li>
 <li>［赤い図形］の［赤い四角］を押す</li>

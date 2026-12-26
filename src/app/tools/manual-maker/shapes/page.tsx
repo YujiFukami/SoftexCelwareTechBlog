@@ -46,7 +46,7 @@ export default function ManualMakerShapesPage() {
 <figure><img src="/tools/manual-maker/images/f_arrow.png" width={927} height={168} loading="lazy" alt="矢印の向きを押すたびの変わり方" decoding="async" /></figure>
 <h2 id="callout">吹き出しと文字</h2>
 <p>吹き出しは、Excel の［挿入］→［図形］か、<a href="#palette">図形パレット</a>に足した標準の図形で描きます。描いたあとに使うボタンは、次の所にあります。</p>
-<figure><img src="/tools/manual-maker/images/f_ribbon.png" width={928} height={204} loading="lazy" alt="吹き出し・文字、選択・移動、図形パレットのグループのボタン" decoding="async" /></figure>
+<figure><img src="/tools/manual-maker/images/f_ribbon.png" width={940} height={204} loading="lazy" alt="吹き出し・文字、選択・移動、図形パレットのグループのボタン" decoding="async" /></figure>
 <h3>吹き出しの向き</h3>
 <figure><img src="/tools/manual-maker/images/f_callout.png" width={927} height={297} loading="lazy" alt="吹き出しの先が八か所を回る順番" decoding="async" /></figure>
 <p>吹き出しを選んで［吹き出しの向き］を押すたびに（<kbd>Ctrl+G</kbd>）、先が時計回りに8か所を動きます。四角・角丸四角・円・雲の吹き出しで使えます。</p>

@@ -3,6 +3,9 @@
 import Link from "next/link";
 import { usePathname } from "next/navigation";
 
+// 配布ページ (左の一覧の「ダウンロード」の行き先)
+const MM_DOWNLOAD_URL = "https://yujifukami.github.io/IKI-ManualMaker/";
+
 // マニュアルメーカーの解説ページの並び (原稿の左の一覧と同じ順)
 export const mmPages = [
   { name: "index", href: "/tools/manual-maker", label: "概要" },
@@ -20,6 +23,9 @@ export function MmSideNav() {
   return (
     <nav className="mm-side" aria-label="ページ一覧">
       <b>マニュアルメーカー</b>
+      <a className="get" href={MM_DOWNLOAD_URL} target="_blank" rel="noopener noreferrer">
+        ダウンロード
+      </a>
       {mmPages.map((p) => {
         const now = pathname === p.href;
         return (

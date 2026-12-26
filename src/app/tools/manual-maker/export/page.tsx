@@ -24,7 +24,7 @@ export default function ManualMakerExportPage() {
 <tr><td>セル範囲の画像</td><td>1ページだけ、または一部をメールやチャットに貼る</td></tr>
 <tr><td>図形の画像</td><td>説明を付けた画面を1枚だけ使う</td></tr>
 </tbody></table>
-<div className="warn"><p>ブックだけを渡すと、相手の PC では画像が出ません。画像はブックの隣のフォルダにあるためです。</p>
+<div className="warn"><p>ブックだけを渡すと、相手の PC では、外に保存した画像が出ません。画像はブックの隣のフォルダにあるためです。</p>
 </div>
 <figure><img src="/tools/manual-maker/images/e1.png" width={792} height={280} loading="lazy" alt="渡すのグループの、PDFに出力・セル範囲・図形のボタン" decoding="async" /></figure>
 <h2 id="pdf">PDF に出力する</h2>
