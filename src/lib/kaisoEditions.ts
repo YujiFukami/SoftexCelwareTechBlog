@@ -99,7 +99,7 @@ export const editionFeatures: EditionFeature[] = [
   { href: "/tools/kaiso/features/cell-color", title: "セルの色", group: "リボンの道具", ...both },
   { href: "/tools/kaiso/releases/v3-1-0-59#help-mode", title: "使い方モード", group: "リボンの道具", ...both },
   { href: "/tools/kaiso/features/feedback", title: "ご意見・ご要望", group: "リボンの道具", ...both },
-  { href: "/tools/kaiso/features/whats-new", title: "更新情報", group: "リボンの道具", vsto: { since: "3.1.0.66" }, dna: {} },
+  { href: "/tools/kaiso/features/whats-new", title: "更新情報", group: "リボンの道具", vsto: { since: "3.1.0.67" }, dna: {} },
 
   // 入れ方・更新・VBA など (機能の外の所。版によって違う)
   {

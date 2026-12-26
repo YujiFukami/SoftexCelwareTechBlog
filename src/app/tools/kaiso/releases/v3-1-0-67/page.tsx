@@ -6,19 +6,19 @@ import { editions } from "@/lib/kaisoEditions";
 const { vsto, dna } = editions;
 
 export const metadata: Metadata = {
-  title: "階層化フォーム v3.1.0.66 更新内容",
+  title: "階層化フォーム v3.1.0.67 更新内容",
   description:
-    "階層化フォーム v3.1.0.66 の更新内容です。リボンエディターで、ボタンのアイコンに好きな画像を使えるようになりました。リボンの「ヘルプ」に［更新情報］ボタンを足し、新しいボタンを指して教える案内も見られるようにしました。",
+    "階層化フォーム v3.1.0.67 の更新内容です。リボンエディターで、ボタンのアイコンに好きな画像を使えるようになりました。リボンの「ヘルプ」に［更新情報］ボタンを足し、新しいボタンを指して教える案内も見られるようにしました。",
 };
 
-export default function KaisoReleaseV31066Page() {
+export default function KaisoReleaseV31067Page() {
   return (
     <KaisoGuidePage
       eyebrow="Release Notes"
-      title="階層化フォーム v3.1.0.66 更新内容"
+      title="階層化フォーム v3.1.0.67 更新内容"
       lead={
         <p>
-          v3.1.0.66 では、<strong>リボンエディターで、ボタンのアイコンに好きな画像を使える</strong>ようになりました。
+          v3.1.0.67 では、<strong>リボンエディターで、ボタンのアイコンに好きな画像を使える</strong>ようになりました。
           また、リボンの「ヘルプ」に<strong>［更新情報］ボタン</strong>を足しました。更新のときに出る知らせを、あとからもう一度見られます。
         </p>
       }
@@ -66,6 +66,7 @@ export default function KaisoReleaseV31066Page() {
           <Link href="/tools/kaiso/install/dna#update" className="text-blue-700 hover:underline">{dna.name}の更新の手順</Link>
           で xll ファイルを置き換えます。
         </p>
+        <p className="text-sm text-gray-600">v3.1.0.66 は、中身の変わらない版です（v3.1.0.65 と同じです）。</p>
         <KaisoNote title="以前の更新情報">
           <Link href="/tools/kaiso/releases/v3-1-0-65" className="text-blue-700 hover:underline">v3.1.0.65 更新内容</Link>
           {" ・ "}
